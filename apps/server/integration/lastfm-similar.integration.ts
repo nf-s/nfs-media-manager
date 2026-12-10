@@ -5,6 +5,7 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { env } from '@/env'
+import { getJobActivityStage } from '@repo/schemas/job'
 import { LastfmSuggestionSchema } from '@repo/schemas/tidal'
 import { albumNameKey } from '@/lib/album-import-candidates'
 import { artistNameKey } from '@/lib/lastfm-album-matching'
@@ -38,13 +39,23 @@ vi.mock('@/plugins/registry', () => ({
 vi.mock('@/lib/provider-secrets', () => ({
   resolveProviderSecrets: () => ({ ...secrets }),
 }))
+/** Held steps of a read, so a test can look at it while it is open. */
+const held = vi.hoisted(
+  (): { lastfm: Promise<void> | null; musicbrainz: Promise<void> | null } => ({
+    lastfm: null,
+    musicbrainz: null,
+  }),
+)
 // No local MusicBrainz database here; its lookups have their own tests.
 vi.mock('@/services/musicbrainz-local/lookup', () => ({
-  lookupMusicBrainzLocalRecordings: async () => ({
-    status: 'unavailable',
-    reason: 'not-configured',
-    retryAfterMs: null,
-  }),
+  lookupMusicBrainzLocalRecordings: async () => {
+    if (held.musicbrainz) await held.musicbrainz
+    return {
+      status: 'unavailable',
+      reason: 'not-configured',
+      retryAfterMs: null,
+    }
+  },
 }))
 
 import {
@@ -53,6 +64,7 @@ import {
   refreshLastfmSimilar,
 } from '@/services/lastfm-similar'
 import { importLastfmLibraryTracks } from '@/services/lastfm-library-tracks'
+import { getJob } from '@/services/jobs'
 import { getJobProviderResponse } from '@/services/provider-response-history'
 import { linkScrobblesToTracks } from '@/services/track-links'
 import { removeScrobbleTrackMatch } from '@/services/track-merges'
@@ -84,6 +96,7 @@ function mockLastfm() {
     if (url.searchParams.get('method') !== 'track.getSimilar')
       throw new Error('Unexpected method')
     asked.push(url)
+    if (held.lastfm) await held.lastfm
     const key = `${url.searchParams.get('artist')}|${url.searchParams.get('track')}`
     const answer = answers.get(key) ?? []
     if (!Array.isArray(answer)) return Response.json(answer)
@@ -205,6 +218,8 @@ beforeEach(async () => {
   secrets['apiKey'] = apiKey
   answers = new Map()
   asked = []
+  held.lastfm = null
+  held.musicbrainz = null
   request.mockReset()
   mockLastfm()
   await fixture.delete(schema.scrapeJob)
@@ -325,6 +340,38 @@ it('reads one page in the request, stores it with its response and maps it to li
   expect(asked).toHaveLength(1)
   expect(again.items[3]?.library?.id).toBe('later')
   expect(again.job?.jobId).toBe(result.job?.jobId)
+})
+
+it('shows the running read and its step while the request is still open', async () => {
+  answers.set('Seed Band|Seed Song', [
+    { name: 'Unknown Song', artist: 'Unknown Band' },
+  ])
+  let releaseLastfm = () => {}
+  let releaseMusicBrainz = () => {}
+  held.lastfm = new Promise((resolve) => (releaseLastfm = resolve))
+  held.musicbrainz = new Promise((resolve) => (releaseMusicBrainz = resolve))
+  const read = refreshLastfmSimilar({ id: seed }, userId)
+
+  // Waiting on Last.fm: the job row is already there, running.
+  await vi.waitFor(() => expect(asked).toHaveLength(1))
+  const [row] = await fixture.select().from(schema.scrapeJob)
+  const jobId = row?.id ?? ''
+  expect((await getJob(jobId))?.status).toBe('running')
+  const open = await getLastfmSimilar({ id: seed })
+  expect(open.job).toMatchObject({ jobId, status: 'running' })
+
+  // Waiting on MusicBrainz: the job says which step it is on.
+  releaseLastfm()
+  await vi.waitFor(async () =>
+    expect(
+      getJobActivityStage((await getJob(jobId))?.options ?? {})?.stage,
+    ).toBe('Looking up similar tracks in MusicBrainz'),
+  )
+  expect((await getLastfmSimilar({ id: seed })).job?.status).toBe('running')
+
+  releaseMusicBrainz()
+  const result = await read
+  expect(result.job).toMatchObject({ jobId, status: 'succeeded' })
 })
 
 it('settles several matches by duration and leaves a standing tie unmapped', async () => {

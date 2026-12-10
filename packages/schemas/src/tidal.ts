@@ -591,14 +591,39 @@ export const TidalSimilarItemSchema = TidalSuggestionSchema.extend({
 })
 export type TidalSimilarItem = z.infer<typeof TidalSimilarItemSchema>
 
+/** A step a similar read runs in its request, as its job records it. */
+export const SimilarReadStepSchema = z.enum([
+  'tidal',
+  'lastfm',
+  'musicbrainz',
+  'sonovault',
+])
+export type SimilarReadStep = z.infer<typeof SimilarReadStepSchema>
+
 export const TidalSimilarJobSchema = z.object({
   jobId: z.string(),
   status: JobStatusSchema,
   errorMessage: z.string().nullable(),
   createdAt: dateTime,
   finishedAt: dateTime.nullable(),
+  /**
+   * For a TIDAL or Last.fm read: the steps its record shows it ran or is
+   * running, the provider's own first.
+   */
+  steps: z.array(SimilarReadStepSchema).max(4).optional(),
 })
 export type TidalSimilarJob = z.infer<typeof TidalSimilarJobSchema>
+
+/**
+ * The lookups a similar read queued, by task: the Sonovault and the Spotify
+ * job of the item, each the one still queued or running, else the latest.
+ */
+export const SimilarLookupJobsSchema = z.object({
+  sonovault: TidalSimilarJobSchema.nullable(),
+  spotify: TidalSimilarJobSchema.nullable(),
+})
+export type SimilarLookupJobs = z.infer<typeof SimilarLookupJobsSchema>
+const noLookupJobs: SimilarLookupJobs = { sonovault: null, spotify: null }
 
 /**
  * Where the TIDAL ID of a read came from: TIDAL's own match or album job, or
@@ -637,7 +662,8 @@ export type TidalSimilarUnmatched = z.infer<typeof TidalSimilarUnmatchedSchema>
  * TIDAL album job or track match has linked the item to TIDAL; `matchJob` is
  * the latest of those, and `unmatched` says why a track is not matched when
  * it is known. `job` is the latest TIDAL similar read and `lookupJob` the
- * latest Spotify lookup. `readAt` is null until a read has succeeded, and
+ * latest Spotify or Sonovault lookup; `lookupJobs` has each of the two.
+ * `readAt` is null until a read has succeeded, and
  * `source` says where the TIDAL ID of that read came from.
  */
 export const TidalSimilarSchema = z.object({
@@ -648,6 +674,7 @@ export const TidalSimilarSchema = z.object({
   unmatched: TidalSimilarUnmatchedSchema.nullable(),
   job: TidalSimilarJobSchema.nullable(),
   lookupJob: TidalSimilarJobSchema.nullable(),
+  lookupJobs: SimilarLookupJobsSchema.default(noLookupJobs),
   readAt: dateTime.nullable(),
   source: TidalSimilarSourceSchema.nullable(),
   items: z.array(TidalSimilarItemSchema).max(TIDAL_SIMILAR_TRACK_LIMIT),
@@ -786,7 +813,8 @@ export type LastfmSimilarItem = z.infer<typeof LastfmSimilarItemSchema>
  * the list, or the read just made; `response` is its stored Last.fm
  * response, the evidence for the list. `lookupJob` is the Sonovault or
  * Spotify lookup the reads queued: one still queued or running, else the
- * latest. `readAt` is null until a read has succeeded; an empty list is a
+ * latest; `lookupJobs` has one of each. While a read runs, `job` is that
+ * read. `readAt` is null until a read has succeeded; an empty list is a
  * result.
  */
 export const LastfmSimilarSchema = z.object({
@@ -795,6 +823,7 @@ export const LastfmSimilarSchema = z.object({
   itemId: z.string(),
   job: TidalSimilarJobSchema.nullable(),
   lookupJob: TidalSimilarJobSchema.nullable().default(null),
+  lookupJobs: SimilarLookupJobsSchema.default(noLookupJobs),
   readAt: dateTime.nullable(),
   response: z.object({ jobId: id, responseId: id }).nullable(),
   items: z.array(LastfmSimilarItemSchema).max(LASTFM_SIMILAR_LIMIT),

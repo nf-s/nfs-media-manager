@@ -964,15 +964,26 @@ test('Match on TIDAL shows one status through request, job and result', async ({
   } finally {
     release()
   }
+  // Once the job is returned, the button keeps its label, disabled, and the
+  // job's indicator beside it shows its state.
+  const matchButton = page.getByRole('button', {
+    name: 'Match on TIDAL',
+    exact: true,
+  })
   await expect(
-    page.getByRole('button', { name: 'TIDAL match queued' }),
+    page.getByRole('link', { name: 'Queued. Open job: Match on TIDAL' }),
   ).toBeVisible()
+  await expect(matchButton).toBeDisabled()
   await expect(
-    page.getByText('TIDAL match queued', { exact: true }),
+    page.getByRole('link', { name: /Open job: Match on TIDAL$/ }),
   ).toHaveCount(1)
+  await expect(page.getByText(/^Matching on TIDAL/)).toHaveCount(0)
   complete = true
-  await expect(page.getByRole('button', { name: 'No match' })).toBeVisible()
-  await expect(page.getByRole('link', { name: 'Match job' })).toBeVisible()
+  await expect(page.getByText('Not on TIDAL', { exact: true })).toBeVisible()
+  await expect(
+    page.getByRole('link', { name: 'Done. Open job: Match on TIDAL' }),
+  ).toBeVisible()
+  await expect(matchButton).toBeEnabled()
 })
 
 test('a failed Similar request displays the server explanation once', async ({
@@ -985,7 +996,10 @@ test('a failed Similar request displays the server explanation once', async ({
   })
   await openTrackSimilar(page)
   await page.getByRole('button', { name: 'Read again from TIDAL' }).click()
-  await expect(page.getByRole('button', { name: /Read failed/ })).toBeVisible()
+  // The read can be asked for again once its request has failed.
+  await expect(
+    page.getByRole('button', { name: 'Read again from TIDAL' }),
+  ).toBeEnabled()
   await expect(
     page.getByRole('alert').filter({ hasText: message }),
   ).toBeVisible()
@@ -1034,6 +1048,8 @@ test('a first read shows recommendations while the catalog save is pending', asy
                   finishedAt: null,
                   errorMessage: null,
                   status: 'running',
+                  // A running read's record has only the TIDAL step so far.
+                  steps: ['tidal'],
                 }
               : null,
           items: phase === 'saving' ? saved.items : [],
@@ -1049,7 +1065,9 @@ test('a first read shows recommendations while the catalog save is pending', asy
     expect(phase).toBe('unread')
     await read.click()
     await expect(
-      page.getByText('Received from TIDAL · updating library matches'),
+      page.getByRole('link', {
+        name: 'Running. Open job: Read from TIDAL: received from TIDAL, updating library matches',
+      }),
     ).toBeVisible()
     const suggestion = page.getByRole('row', { name: /Tidal Basin Edit/ })
     await expect(suggestion).toBeVisible()

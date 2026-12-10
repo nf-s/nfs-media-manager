@@ -16,6 +16,7 @@ import {
   type TidalSimilar,
   type TidalSimilarUnmatched,
 } from '@repo/schemas/tidal'
+import { JobSchema } from '@repo/schemas/job'
 import { TrackDetailSchema } from '@repo/schemas/tracks'
 import {
   CollectionSimilarSchema,
@@ -215,6 +216,26 @@ test('Similar playback changes invalidate only the affected Browse pages and tra
   }
 })
 
+/** The job indicator that opens the named job, showing `word`. */
+function opens(word: string, name: string) {
+  const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`aria-label="${escape(word)}\\. Open job: ${escape(name)}"`)
+}
+
+/** The opening tag of the button with this accessible name. */
+function buttonTag(html: string, label: string) {
+  const tag = html
+    .match(/<button[^>]*>/g)
+    ?.find((button) => button.includes(`aria-label="${label}"`))
+  assert.ok(tag, label)
+  return tag
+}
+
+/** The job indicators' links in the markup. */
+function jobLinks(html: string) {
+  return html.match(/<a[^>]*class="ds-job"[^>]*>/g) ?? []
+}
+
 function render(element: React.ReactNode, client = new QueryClient()) {
   try {
     return renderToStaticMarkup(
@@ -330,23 +351,24 @@ test('a completed match request displays the actual match outcome', () => {
           items: [],
         })}
         requesting={false}
-        requestCompleted
         onRequest={() => {}}
       />,
     )
   }
-  assert.match(
-    outcome('failed'),
-    /data-feedback="failed"[^>]*>.*?Match failed · retry/,
-  )
-  assert.match(
-    outcome('cancelled'),
-    /data-feedback="cancelled"[^>]*>.*?Match cancelled/,
-  )
-  assert.match(
-    outcome('failed', { reason: 'not-found', isrc: 'QZFX22800001' }),
-    /data-feedback="done"[^>]*>.*?No match/,
-  )
+  // The match job's state shows in its indicator only; Match on TIDAL stays
+  // enabled to try again.
+  const failed = outcome('failed')
+  assert.match(failed, opens('Failed', 'Match on TIDAL'))
+  assert.match(failed, /Not matched on TIDAL/)
+  assert.match(failed, /<button[^>]*>Match on TIDAL</)
+  assert.doesNotMatch(failed, /data-feedback|disabled=""[^>]*>Match on TIDAL/)
+  assert.match(outcome('cancelled'), opens('Cancelled', 'Match on TIDAL'))
+  const notFound = outcome('failed', {
+    reason: 'not-found',
+    isrc: 'QZFX22800001',
+  })
+  assert.match(notFound, /Not on TIDAL/)
+  assert.match(notFound, opens('Failed', 'Match on TIDAL'))
 })
 
 test('albums start in Grid and tracks in Table, with the three views of Browse', () => {
@@ -525,32 +547,133 @@ test('the counts say which TIDAL ID the list was read with', () => {
   )
 })
 
-test('a Similar operation displays its current phase once', () => {
-  const cases: [string, string][] = [
-    [body({ matchJob: job('running') }), 'Matching on TIDAL'],
+test('a Similar job shows its state once, in its indicator', () => {
+  const cases: [string, RegExp][] = [
+    [body({ matchJob: job('running') }), opens('Running', 'Match on TIDAL')],
     [
       body({ job: job('running'), readAt: null, items: [] }),
-      'Reading from TIDAL',
+      opens('Running', 'Read from TIDAL'),
     ],
-    [body({ lookupJob: job('running') }), 'Finding on Spotify'],
+    [
+      body({ lookupJobs: { sonovault: null, spotify: job('running') } }),
+      opens('Running', 'Spotify lookup'),
+    ],
   ]
-  for (const [state, label] of cases) {
-    const visible = state.replace(/<[^>]*>/g, '')
-    assert.equal(visible.split(label).length - 1, 1, label)
+  for (const [html, indicator] of cases) {
+    assert.equal(
+      html.match(new RegExp(indicator.source, 'g'))?.length,
+      1,
+      String(indicator),
+    )
+    assert.doesNotMatch(
+      html,
+      /data-feedback|Matching on|Reading from|Finding on/,
+    )
   }
 })
 
-test('a running Spotify lookup keeps the received counts beside its status', () => {
-  const html = body({ lookupJob: job('running') })
-  assert.match(html, /Finding on Spotify/)
+test('a running Spotify lookup keeps the received counts beside its indicator', () => {
+  const html = body({
+    lookupJobs: { sonovault: null, spotify: job('running') },
+  })
+  assert.match(html, /<dt>Spotify lookup<\/dt>/)
   assert.match(html, /4 from TIDAL ·/)
   assert.match(html, /Spotify album/)
+})
+
+test('a queued Sonovault job shows as Sonovault, not Spotify', () => {
+  const html = body({
+    lookupJob: job('queued'),
+    lookupJobs: { sonovault: job('queued'), spotify: job('succeeded') },
+  })
+  assert.match(html, /<dt>Sonovault lookup<\/dt>/)
+  assert.match(html, opens('Queued', 'Sonovault lookup'))
+  assert.doesNotMatch(html, /Spotify lookup/)
+})
+
+test('a Sonovault and a Spotify lookup both pending show both', () => {
+  const html = body({
+    lookupJobs: { sonovault: job('running'), spotify: job('queued') },
+  })
+  assert.match(html, opens('Running', 'Sonovault lookup'))
+  assert.match(html, opens('Queued', 'Spotify lookup'))
+  assert.ok(html.indexOf('Sonovault lookup') < html.indexOf('Spotify lookup'))
+})
+
+test('a lookup held back by a rate limit shows Waiting from its job', () => {
+  const client = new QueryClient()
+  const queued = { ...job('queued'), jobId: 'example-held' }
+  client.setQueryData(['jobs', 'detail', 'example-held'], {
+    ...JobSchema.parse({
+      id: 'example-held',
+      provider: 'spotify',
+      status: 'queued',
+      createdAt,
+      startedAt: null,
+      finishedAt: null,
+      errorMessage: null,
+      scope: { mediaType: 'track', mediaItemIds: [], limit: 1 },
+      options: {},
+      confirmBroadRun: false,
+      items: [],
+      logs: [],
+    }),
+    waiting: {
+      reason: 'rate-limit',
+      until: null,
+      detail: 'Spotify is rate limited.',
+    },
+  })
+  const html = render(
+    <components.SimilarBody
+      similar={similar({ lookupJobs: { sonovault: null, spotify: queued } })}
+      requesting={false}
+      onRequest={() => assert.fail('Rendering must not request')}
+    />,
+    client,
+  )
+  assert.match(html, opens('Waiting', 'Spotify lookup'))
+  assert.match(
+    html,
+    /title="Spotify is rate limited\.\nOpen job: Spotify lookup"/,
+  )
+})
+
+test('a failed lookup and a failed read show Failed from their jobs, with Read again to retry', () => {
+  const lookup = body({
+    lookupJobs: { sonovault: null, spotify: job('failed') },
+  })
+  assert.match(lookup, opens('Failed', 'Spotify lookup'))
+  const read = body({ job: job('failed') })
+  assert.match(read, opens('Failed', 'Read from TIDAL'))
+  assert.match(read, /Example failure\./)
+  assert.doesNotMatch(buttonTag(read, 'Read again from TIDAL'), /disabled=""/)
+})
+
+test('a failed lookup from an earlier read is not shown under a newer read', () => {
+  const later = new Date(Date.parse(createdAt) + 60_000).toISOString()
+  const newerRead = { ...job('succeeded'), createdAt: later }
+  const earlier = body({
+    job: newerRead,
+    lookupJobs: { sonovault: job('failed'), spotify: job('queued') },
+  })
+  assert.doesNotMatch(earlier, /Sonovault lookup/)
+  // A lookup still at work is shown whichever read queued it.
+  assert.match(earlier, opens('Queued', 'Spotify lookup'))
+  const current = body({
+    job: newerRead,
+    lookupJobs: {
+      sonovault: { ...job('failed'), createdAt: later },
+      spotify: null,
+    },
+  })
+  assert.match(current, opens('Failed', 'Sonovault lookup'))
 })
 
 test('a pending refresh preserves saved rows, and a failed first save preserves received tracks', () => {
   const active = body({ kind: 'track', job: job('running') })
   assert.match(active, /Library album/)
-  assert.match(active, /Reading from TIDAL/)
+  assert.match(active, opens('Running', 'Read from TIDAL and Sonovault'))
   const failed = body({ kind: 'track', job: job('failed'), readAt: null })
   assert.match(failed, /TIDAL returned these tracks/)
   assert.match(failed, /Missing album/)
@@ -569,13 +692,26 @@ test("a track's read names Sonovault, which maps it in the same request", () => 
   assert.match(reading('track'), /Reading from TIDAL and Sonovault/)
   assert.match(reading('track', []), /Reading from TIDAL and Sonovault/)
   assert.doesNotMatch(reading('album'), /Sonovault/)
+  // Once the read shows its job, the job's record names its steps.
+  const steps = body({
+    kind: 'track',
+    job: { ...job('succeeded'), steps: ['tidal', 'sonovault'] },
+  })
+  assert.match(steps, opens('Done', 'Read from TIDAL and Sonovault'))
+  assert.match(
+    body({ job: { ...job('succeeded'), steps: ['tidal'] } }),
+    opens('Done', 'Read from TIDAL'),
+  )
 })
 
 test('the tab says what TIDAL is doing and what is missing', () => {
-  assert.match(body({ matchJob: job('running') }), /Matching on TIDAL/)
+  assert.match(
+    body({ matchJob: job('running') }),
+    opens('Running', 'Match on TIDAL'),
+  )
   assert.match(
     body({ job: job('queued'), readAt: null, items: [] }),
-    /TIDAL read queued/,
+    opens('Queued', 'Read from TIDAL'),
   )
   // A matched album never read: Loading while the tab reads it.
   assert.match(body({ job: null, readAt: null, items: [] }), /Reading from/)
@@ -589,10 +725,12 @@ test('the tab says what TIDAL is doing and what is missing', () => {
   assert.match(unreadTrack, /Not read from TIDAL/)
   assert.match(unreadTrack, />Read from TIDAL</)
   assert.doesNotMatch(unreadTrack, /Reading from|ds-skel/)
-  assert.match(
-    body({ job: null, readAt: null, items: [] }, true),
-    /Read failed · retry/,
-  )
+  // A read refused before it had a job offers Read again; the request's
+  // error shows beside the tab.
+  const refused = body({ job: null, readAt: null, items: [] }, true)
+  assert.match(refused, /Could not read from TIDAL/)
+  assert.match(refused, /<button[^>]*>.*?Read again</)
+  assert.doesNotMatch(refused, /class="ds-job"/)
   const unmatched = body({ matched: false, job: null, readAt: null, items: [] })
   assert.match(unmatched, /Not matched on TIDAL/)
   assert.match(unmatched, /Similar albums come from TIDAL\./)
@@ -609,7 +747,7 @@ test('the tab says what TIDAL is doing and what is missing', () => {
   )
   const failed = body({ job: job('failed'), readAt: null, items: [] })
   assert.match(failed, /Example failure\./)
-  assert.match(failed, /Read failed · retry/)
+  assert.match(failed, opens('Failed', 'Read from TIDAL'))
   const empty = body({ items: [] })
   assert.match(empty, /TIDAL has no similar albums/)
   assert.match(empty, /Read 2026-01-01/)
@@ -644,7 +782,7 @@ test('an unmatched track says why, and what can be done', () => {
     )
   const review: TidalSimilarUnmatched = { reason: 'review', candidateCount: 3 }
   const rematching = unmatched({ unmatched: review, matchJob: job('running') })
-  assert.match(rematching, /data-feedback="running"/)
+  assert.match(rematching, opens('Running', 'Match on TIDAL'))
   assert.doesNotMatch(rematching, /aria-haspopup="dialog"/)
   const reviewing = unmatched({ unmatched: review }, () => undefined)
   assert.match(reviewing, /3 TIDAL tracks to review/)
@@ -671,11 +809,12 @@ test('an unmatched track says why, and what can be done', () => {
   })
   assert.match(notFound, /Not on TIDAL/)
   assert.match(notFound, /TIDAL has no track with ISRC QZFX22800001/)
-  assert.match(notFound, /href="[^"]*example-failed[^"]*"[^>]*>Match job</)
+  assert.ok(jobLinks(notFound).some((link) => link.includes('example-failed')))
+  assert.doesNotMatch(notFound, /Match job/)
   assert.match(notFound, />Match on TIDAL</)
   const running = unmatched({ matchJob: job('running'), unmatched: null })
-  assert.match(running, /Matching on TIDAL/)
-  assert.match(running, /<button[^>]*data-feedback="running"[^>]*disabled=""/)
+  assert.match(running, opens('Running', 'Match on TIDAL'))
+  assert.match(running, /<button[^>]*disabled=""[^>]*>Match on TIDAL</)
   const never = unmatched({ matchJob: null })
   assert.match(never, /Not matched on TIDAL/)
   assert.match(never, /Similar tracks come from TIDAL\./)
@@ -1227,22 +1366,59 @@ test('Last.fm playback evidence names each way a Spotify track was found', () =>
   )
 })
 
-test('the Last.fm list says while its Spotify lookup is queued or running', () => {
-  const queued = trackTab(
-    unmatchedTidal,
-    lastfmSimilar({ items: [notFound], lookupJob: job('queued') }),
-  )
-  assert.match(queued, /Spotify lookup queued/)
-  const running = trackTab(
-    unmatchedTidal,
-    lastfmSimilar({ items: [notFound], lookupJob: job('running') }),
-  )
-  assert.match(running, /Finding on Spotify…/)
+test('the Last.fm list names each lookup its read queued', () => {
+  const lookups = (sonovault: string | null, spotify: string | null) =>
+    trackTab(
+      unmatchedTidal,
+      lastfmSimilar({
+        items: [notFound],
+        lookupJobs: {
+          sonovault:
+            sonovault === null ? null : { ...job('queued'), jobId: sonovault },
+          spotify:
+            spotify === null ? null : { ...job('running'), jobId: spotify },
+        },
+      }),
+    )
+  const sonovault = lookups('example-sonovault', null)
+  assert.match(sonovault, opens('Queued', 'Sonovault lookup'))
+  assert.doesNotMatch(sonovault, /Spotify lookup/)
+  const both = lookups('example-sonovault', 'example-spotify')
+  assert.match(both, opens('Queued', 'Sonovault lookup'))
+  assert.match(both, opens('Running', 'Spotify lookup'))
   const failed = trackTab(
     unmatchedTidal,
-    lastfmSimilar({ items: [notFound], lookupJob: job('failed') }),
+    lastfmSimilar({
+      items: [notFound],
+      lookupJobs: { sonovault: null, spotify: job('failed') },
+    }),
   )
-  assert.match(failed, /Read · Spotify lookup failed/)
+  assert.match(failed, opens('Failed', 'Spotify lookup'))
+})
+
+test('a finished Last.fm read shows its job and the steps it ran, and opens it', () => {
+  const html = trackTab(
+    unmatchedTidal,
+    lastfmSimilar({
+      job: {
+        ...job('succeeded'),
+        steps: ['lastfm', 'musicbrainz', 'sonovault'],
+      },
+    }),
+  )
+  assert.match(
+    html,
+    opens('Done', 'Read from Last.fm, MusicBrainz and Sonovault'),
+  )
+  assert.ok(jobLinks(html).some((link) => link.includes('example-succeeded')))
+  const running = trackTab(
+    unmatchedTidal,
+    lastfmSimilar({
+      job: { ...job('running'), steps: ['lastfm', 'musicbrainz'] },
+    }),
+  )
+  assert.match(running, opens('Running', 'Read from Last.fm and MusicBrainz'))
+  assert.match(buttonTag(running, 'Read again from Last.fm'), /disabled=""/)
 })
 
 const sharedList = (

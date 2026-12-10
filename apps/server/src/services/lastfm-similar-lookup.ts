@@ -60,6 +60,13 @@ import {
 } from './spotify-track-search-evidence'
 import { SPOTIFY_MISS_RETRY_MS, spotifyLookupDue } from './tidal-similar'
 
+/** The activity of a Last.fm read while it asks the local MusicBrainz. */
+export const MUSICBRAINZ_SIMILAR_STAGE =
+  'Looking up similar tracks in MusicBrainz'
+/** The activity of a read or lookup while it asks Sonovault. */
+export const SONOVAULT_SIMILAR_STAGE =
+  'Matching similar tracks through Sonovault'
+
 type Reader = Pick<typeof db, 'select'>
 
 /** The local MusicBrainz lookup's deadline in a Read, and in the queued retry. */
@@ -730,8 +737,7 @@ export async function lookUpLastfmSuggestions(
     return outcome && recentlyLookedUp(outcome, now) ? [] : [index]
   })
   await context.assertActive()
-  if (pending.length)
-    await context.activity('Looking up similar tracks in MusicBrainz')
+  if (pending.length) await context.activity(MUSICBRAINZ_SIMILAR_STAGE)
   const lookedUp = new Map<number, LastfmMusicBrainzOutcome>()
   const sent = new Set<number>()
   const startedAt = Date.now()
@@ -783,7 +789,7 @@ export async function lookUpLastfmSuggestions(
   const later = sonovault.slice(SONOVAULT_BATCH)
   let sonovaultAnswered = false
   if (inRequest.length) {
-    await context.activity('Matching similar tracks through Sonovault')
+    await context.activity(SONOVAULT_SIMILAR_STAGE)
     try {
       const mapping = await mapSimilarTracksThroughSonovault(
         {
@@ -945,7 +951,7 @@ export async function runLastfmSpotifyLookup(
     const retried = new Map<string, LastfmMusicBrainzOutcome>()
     const retries = options.searches.filter(({ retry }) => retry)
     if (retries.length) {
-      await context.activity('Looking up similar tracks in MusicBrainz')
+      await context.activity(MUSICBRAINZ_SIMILAR_STAGE)
       const outcomes = await lookupLastfmRecordings(
         retries,
         LASTFM_MUSICBRAINZ_RETRY_TIMEOUT_MS,
@@ -1108,7 +1114,7 @@ export async function runLastfmSonovaultLookup(
   try {
     const options = LastfmSonovaultLookupOptionsSchema.parse(input)
     await context.assertActive()
-    await context.activity('Matching similar tracks through Sonovault', {
+    await context.activity(SONOVAULT_SIMILAR_STAGE, {
       total: options.tracks.length,
       unit: 'tracks',
     })

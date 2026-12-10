@@ -15,7 +15,9 @@ import {
   TidalSimilarSourceSchema,
   TidalSuggestionSchema,
   TidalTrackMatchReasonSchema,
+  type SimilarLookupJobs,
   type SimilarProvider,
+  type SimilarReadStep,
   type TidalSimilar,
   type TidalSimilarItem,
   type TidalSimilarJob,
@@ -1036,20 +1038,48 @@ const summarize = (job: JobRow | undefined): TidalSimilarJob | null =>
     : null
 export { jobColumns as similarJobColumns, summarize as summarizeSimilarJob }
 
+/** A read's job with the options that record the steps it ran. */
+export const similarReadColumns = { ...jobColumns, options: scrapeJob.options }
+type ReadRow = JobRow & { options: Record<string, JsonValue> }
+
+/**
+ * A TIDAL or Last.fm read's job with the steps its record shows: the
+ * provider's own, then MusicBrainz and Sonovault where the finished job
+ * stored their summary or `current` says the read is on that step now.
+ */
+export function summarizeSimilarRead(
+  read: ReadRow | undefined,
+  provider: SimilarProvider,
+  current?: SimilarReadStep,
+): TidalSimilarJob | null {
+  if (!read) return null
+  const { options, ...job } = read
+  const ran = (['musicbrainz', 'sonovault'] as const).filter(
+    (step) => step in options || step === current,
+  )
+  return {
+    ...job,
+    createdAt: job.createdAt.toISOString(),
+    finishedAt: job.finishedAt?.toISOString() ?? null,
+    steps: [provider, ...ran],
+  }
+}
+
 /**
  * The latest job of the item among the similar tasks, in the partial index's
  * order. A track's Spotify lookup is the Spotify search the read queues, or
  * a Sonovault job queued before the read did the Sonovault lookup itself.
  * Lookups a Last.fm read queued (`similarProvider` `lastfm`) belong to the
- * Last.fm list, where one still queued or running comes first, since a read
- * can queue several. Lookups an Explore Match click queued (`explore`)
- * belong to neither list.
+ * Last.fm list. With `activeFirst`, one still queued or running comes first,
+ * since a read can queue several; Last.fm lookups always come that way.
+ * Lookups an Explore Match click queued (`explore`) belong to neither list.
  */
 export async function latestSimilarJob(
   database: Pick<typeof db, 'select'>,
   tasks: readonly SimilarJobTask[],
   id: string,
   provider: SimilarProvider = 'tidal',
+  activeFirst = provider === 'lastfm',
 ) {
   const lastfm = provider === 'lastfm'
   const [job] = await database
@@ -1065,7 +1095,7 @@ export async function latestSimilarJob(
       ),
     )
     .orderBy(
-      ...(lastfm
+      ...(activeFirst
         ? [desc(sql`${scrapeJob.status} in ('queued', 'running')`)]
         : []),
       desc(scrapeJob.createdAt),
@@ -1073,6 +1103,54 @@ export async function latestSimilarJob(
     )
     .limit(1)
   return job
+}
+
+/** The item's latest TIDAL read, with the options that record its steps. */
+async function latestSimilarRead(
+  database: Pick<typeof db, 'select'>,
+  id: string,
+) {
+  const [read] = await database
+    .select(similarReadColumns)
+    .from(scrapeJob)
+    .where(
+      and(
+        sql`${scrapeJob.options}->>'task' in (${sql.raw(`'${TIDAL_SIMILAR_TASK}'`)})`,
+        sql`${scrapeJob.options}->>'itemId' = ${id}`,
+        sql`coalesce(${scrapeJob.options}->>'similarProvider', 'tidal') not in ('lastfm', 'explore')`,
+      ),
+    )
+    .orderBy(desc(scrapeJob.createdAt), desc(scrapeJob.id))
+    .limit(1)
+  return read
+}
+
+/**
+ * The item's Sonovault and Spotify lookups for one list, each the job still
+ * queued or running, else the latest.
+ */
+export async function similarLookupJobs(
+  database: Pick<typeof db, 'select'>,
+  id: string,
+  provider: SimilarProvider,
+): Promise<SimilarLookupJobs> {
+  const [sonovault, spotify] = await Promise.all([
+    latestSimilarJob(
+      database,
+      [SONOVAULT_SIMILAR_LOOKUP_TASK],
+      id,
+      provider,
+      true,
+    ),
+    latestSimilarJob(
+      database,
+      [SPOTIFY_SIMILAR_LOOKUP_TASK],
+      id,
+      provider,
+      true,
+    ),
+  ])
+  return { sonovault: summarize(sonovault), spotify: summarize(spotify) }
 }
 
 /** The latest TIDAL album job or track match of the item. */
@@ -1494,14 +1572,15 @@ async function readTidalSimilar(
 ): Promise<TidalSimilar> {
   const target = await similarTarget(db, kind, id)
   if (!target) notFound(kind)
-  const [matchJob, job, lookupJob, items] = await Promise.all([
+  const [matchJob, job, lookupJob, lookupJobs, items] = await Promise.all([
     latestMatchJob(db, kind, id),
-    latestSimilarJob(db, [TIDAL_SIMILAR_TASK], id),
+    latestSimilarRead(db, id),
     latestSimilarJob(
       db,
       [SPOTIFY_SIMILAR_LOOKUP_TASK, SONOVAULT_SIMILAR_LOOKUP_TASK],
       id,
     ),
+    similarLookupJobs(db, id, PROVIDER),
     target.items.length ? presentSimilarItems(db, kind, target, browse) : [],
   ])
   let visibleItems = items
@@ -1542,8 +1621,9 @@ async function readTidalSimilar(
     matched: target.tidalId !== null,
     matchJob: summarize(matchJob),
     unmatched,
-    job: summarize(job),
+    job: summarizeSimilarRead(job, PROVIDER),
     lookupJob: summarize(lookupJob),
+    lookupJobs,
     readAt: target.readAt?.toISOString() ?? null,
     source: target.readSource,
     items: visibleItems,

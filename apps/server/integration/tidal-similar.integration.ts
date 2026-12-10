@@ -1130,8 +1130,9 @@ describe('TIDAL similar items in the request, with offline HTTP', () => {
       kind: 'album',
       matched: true,
       readAt: expect.any(String),
-      job: { status: 'succeeded' },
+      job: { status: 'succeeded', steps: ['tidal'] },
       lookupJob: { status: 'queued' },
+      lookupJobs: { sonovault: null, spotify: { status: 'queued' } },
     })
     expect(read.items).toHaveLength(4)
     expect(read.items[0]).toMatchObject({

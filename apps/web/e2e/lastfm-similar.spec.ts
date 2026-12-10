@@ -343,7 +343,10 @@ test('a track never read from Last.fm is read only when asked', async ({
   await expect(page.getByText('Not read from Last.fm')).toBeVisible()
   expect(reads).toBe(0)
   await page.getByRole('button', { name: 'Read from Last.fm' }).click()
-  await expect(page.getByText('None found')).toBeVisible()
+  await expect(page.getByText('Last.fm has no similar tracks')).toBeVisible()
+  await expect(
+    page.getByRole('link', { name: /^Done\. Open job: Read from Last\.fm/ }),
+  ).toBeVisible()
   expect(reads).toBe(1)
 })
 
@@ -608,7 +611,11 @@ test('the Last.fm list follows its Spotify lookup and a found suggestion plays w
       createdAt,
       finishedAt: finished ? new Date().toISOString() : null,
     }
-    const listed = { ...similar, lookupJob }
+    const listed = {
+      ...similar,
+      lookupJob,
+      lookupJobs: { sonovault: null, spotify: lookupJob },
+    }
     return finished
       ? withItem(listed, title, {
           state: 'spotify',
@@ -620,11 +627,10 @@ test('the Last.fm list follows its Spotify lookup and a found suggestion plays w
   await page.goto(`/tracks/${seeds.lookups}?tab=similar&view=table`)
   const row = suggestionRow(page, title)
   const play = row.getByRole('button', { name: new RegExp(`^Play ${title}`) })
-  await expect(
-    page.getByRole('button', {
-      name: 'Finding on Spotify… · Read again from Last.fm',
-    }),
-  ).toBeVisible()
+  const lookup = page.getByRole('link', {
+    name: 'Running. Open job: Spotify lookup',
+  })
+  await expect(lookup).toBeVisible()
   if (!isMobile) await row.hover()
   await expect(play).toBeDisabled()
   await page.evaluate(() => {
@@ -643,6 +649,10 @@ test('the Last.fm list follows its Spotify lookup and a found suggestion plays w
   await expect(
     page.getByRole('button', { name: 'Read again from Last.fm', exact: true }),
   ).toBeVisible()
+  // A lookup that succeeded leaves the list.
+  await expect(
+    page.getByRole('link', { name: /Open job: Spotify lookup$/ }),
+  ).toHaveCount(0)
   await expect(page.locator('html')).toHaveAttribute(
     'data-same-document',
     'true',

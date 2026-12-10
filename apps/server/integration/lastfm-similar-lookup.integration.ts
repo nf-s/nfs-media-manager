@@ -620,6 +620,12 @@ describe('SIMILAR-14 to SIMILAR-17: Last.fm suggestions identified for playback'
       },
     })
     expect(read.lookupJob?.status).toBe('queued')
+    // Each lookup is named by its own task, and the read by its steps.
+    expect(read.lookupJobs).toMatchObject({
+      sonovault: { jobId: batch?.id, status: 'queued' },
+      spotify: { jobId: search?.id, status: 'queued' },
+    })
+    expect(read.job?.steps).toEqual(['lastfm', 'musicbrainz', 'sonovault'])
     expect(read.items.filter(({ state }) => state === 'spotify')).toHaveLength(
       19,
     )

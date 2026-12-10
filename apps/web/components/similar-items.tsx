@@ -35,8 +35,10 @@ import {
   type LastfmSpotifySource,
   type SimilarHops,
   type SimilarItem,
+  type SimilarLookupJobs,
   type SimilarLookupRow,
   type SimilarProvider,
+  type SimilarReadStep,
   type TidalSimilar,
   type TidalSimilarItem,
   type TidalSimilarJob,
@@ -85,6 +87,7 @@ import { fetchApiData } from '@/utils/api'
 import { detailPageHref } from '@/utils/detail-inspector'
 import { pageItems, property } from '@/utils/detail-placeholder'
 import { trackDetailOptions } from '@/utils/detail-queries'
+import { jobDetailOptions } from '@/utils/job-data'
 import { LASTFM_SYNC_POLL_MS } from '@/utils/lastfm-sync'
 import { invalidateManualMediaAddition } from '@/utils/manual-media-add'
 import { clientCacheStaleTime } from '@/utils/query-cache'
@@ -113,6 +116,7 @@ import {
 } from './similar-album-browser'
 import { SourcePopover } from './metadata-source-control'
 import { DetailLink } from './detail-link'
+import { JobStatusIndicator, type IndicatedJob } from './job-indicator'
 import { errorMessage } from './lastfm-sync'
 import {
   AlbumReferencePlayButton,
@@ -199,13 +203,133 @@ export function isActiveSimilarJob(job: TidalSimilarJob | null | undefined) {
   return job?.status === 'queued' || job?.status === 'running'
 }
 
+/** A Sonovault or Spotify lookup of the list is queued or running. */
+function lookupActive(lookups: SimilarLookupJobs) {
+  return (
+    isActiveSimilarJob(lookups.sonovault) || isActiveSimilarJob(lookups.spotify)
+  )
+}
+
 function anyActive(similar: TidalSimilar | undefined) {
   return Boolean(
     similar &&
     (isActiveSimilarJob(similar.matchJob) ||
       isActiveSimilarJob(similar.job) ||
-      isActiveSimilarJob(similar.lookupJob)),
+      isActiveSimilarJob(similar.lookupJob) ||
+      lookupActive(similar.lookupJobs)),
   )
+}
+
+const STEP_NAMES: Record<SimilarReadStep, string> = {
+  tidal: 'TIDAL',
+  lastfm: 'Last.fm',
+  musicbrainz: 'MusicBrainz',
+  sonovault: 'Sonovault',
+}
+const stepList = new Intl.ListFormat('en-GB', {
+  style: 'long',
+  type: 'conjunction',
+})
+
+/**
+ * What a read is called: the steps its job's record shows it ran, else the
+ * steps it runs, such as "Read from Last.fm, MusicBrainz and Sonovault".
+ */
+export function similarReadName(
+  job: TidalSimilarJob | null,
+  steps: readonly SimilarReadStep[],
+) {
+  const named = job?.steps?.length ? job.steps : steps
+  return `Read from ${stepList.format(named.map((step) => STEP_NAMES[step]))}`
+}
+
+/** A read's button while it starts, before its job is returned. */
+function readingFeedback(steps: readonly SimilarReadStep[]): ButtonFeedback {
+  return {
+    phase: 'running',
+    label: `Reading from ${stepList.format(steps.map((step) => STEP_NAMES[step]))}…`,
+  }
+}
+
+/**
+ * A Similar job's indicator. A queued job is loaded to say whether its
+ * provider holds it back, as the sync indicator does.
+ */
+function SimilarJobIndicator({
+  job,
+  name,
+}: {
+  job: TidalSimilarJob
+  name: string
+}) {
+  const { apiBaseUrl } = useConfig()
+  const queued = job.status === 'queued'
+  const current = useQuery({
+    ...jobDetailOptions(apiBaseUrl, job.jobId),
+    enabled: queued,
+  })
+  const shown: IndicatedJob =
+    queued && current.data?.status === 'queued'
+      ? { ...current.data, jobId: current.data.id }
+      : job
+  return <JobStatusIndicator job={shown} name={name} />
+}
+
+/** The control that started a job, with the job's indicator beside it. */
+function WithJob({
+  job,
+  name,
+  children,
+}: {
+  /** None while the control says what it started, before the job returns. */
+  job: TidalSimilarJob | null
+  name: string
+  children: ReactNode
+}) {
+  if (!job) return children
+  return (
+    <span className="ds-actions">
+      {children}
+      <SimilarJobIndicator job={job} name={name} />
+    </span>
+  )
+}
+
+const LOOKUP_NAMES = {
+  sonovault: 'Sonovault lookup',
+  spotify: 'Spotify lookup',
+} as const
+
+/**
+ * The lookups a read queued, each named by its step, while one is at work
+ * or did not finish. A finished lookup older than the read shown belongs to
+ * an earlier read, so it is left out.
+ */
+export function SimilarLookups({
+  lookups,
+  read,
+}: {
+  lookups: SimilarLookupJobs
+  read: TidalSimilarJob | null
+}) {
+  const since = read ? Date.parse(read.createdAt) : null
+  const items = (['sonovault', 'spotify'] as const).flatMap((step) => {
+    const job = lookups[step]
+    if (!job || job.status === 'succeeded') return []
+    if (
+      !isActiveSimilarJob(job) &&
+      since !== null &&
+      Date.parse(job.createdAt) < since
+    )
+      return []
+    return [
+      {
+        label: LOOKUP_NAMES[step],
+        value: <SimilarJobIndicator job={job} name={LOOKUP_NAMES[step]} />,
+      },
+    ]
+  })
+  return items.length ? <KeyValues items={items} /> : null
 }
 
 function similarShadowRecordings(similar?: TidalSimilar) {
@@ -294,9 +418,13 @@ export function useTidalSimilar(
 
 /**
  * The track's stored Last.fm similar tracks, mapped to library tracks and
- * Spotify, polled while its read or the lookup the read queued is at work.
+ * Spotify, polled while its read or the lookup the read queued is at work,
+ * and while a read runs in a request, whose job shows the step it is on.
  */
-export function useLastfmSimilar(id: string, enabled = true) {
+export function useLastfmSimilar(
+  id: string,
+  { enabled = true, refreshing = false } = {},
+) {
   const { apiBaseUrl } = useConfig()
   return useQuery({
     queryKey: lastfmSimilarKey(id),
@@ -307,8 +435,11 @@ export function useLastfmSimilar(id: string, enabled = true) {
       }),
     staleTime: clientCacheStaleTime,
     refetchInterval: (query) =>
+      refreshing ||
       isActiveSimilarJob(query.state.data?.job) ||
-      isActiveSimilarJob(query.state.data?.lookupJob)
+      isActiveSimilarJob(query.state.data?.lookupJob) ||
+      (query.state.data !== undefined &&
+        lookupActive(query.state.data.lookupJobs))
         ? LASTFM_SYNC_POLL_MS
         : false,
   })
@@ -329,6 +460,9 @@ export function useRefreshLastfmSimilar(id: string) {
       await client.cancelQueries({ queryKey, exact: true })
       client.setQueryData(queryKey, similar)
     },
+    // A read that failed in the request keeps its job: load it.
+    onError: () =>
+      client.invalidateQueries({ queryKey: lastfmSimilarKey(id), exact: true }),
   })
 }
 
@@ -480,6 +614,9 @@ export function useRefreshTidalSimilar(kind: TidalSimilarKind, id: string) {
       client.setQueryData(queryKey, similar)
       void invalidateChangedSimilarPlayback(client, previous, similar)
     },
+    // A match or read that failed in the request keeps its job: load it.
+    onError: () =>
+      client.invalidateQueries({ queryKey: similarKey(kind, id), exact: true }),
   })
 }
 
@@ -643,7 +780,7 @@ export function useSimilarTrackOverviewMatch(trackId: string) {
     false,
     origin?.similarMatchSource === 'tidal',
   )
-  const lastfmList = useLastfmSimilar(seedId, lastfm)
+  const lastfmList = useLastfmSimilar(seedId, { enabled: lastfm })
   const items = lastfm ? lastfmList.data?.items : tidalList.data?.items
   const item =
     origin &&
@@ -1392,14 +1529,16 @@ function UnmatchedState({
 }) {
   const { kind, matchJob, unmatched } = similar
   const match = (
-    <Button
-      size="xs"
-      disabled={requesting}
-      feedback={feedback}
-      onClick={onRequest}
-    >
-      Match on TIDAL
-    </Button>
+    <WithJob job={feedback ? null : matchJob} name="Match on TIDAL">
+      <Button
+        size="xs"
+        disabled={requesting}
+        feedback={feedback}
+        onClick={onRequest}
+      >
+        Match on TIDAL
+      </Button>
+    </WithJob>
   )
   if (!requesting && unmatched?.reason === 'review')
     return (
@@ -1430,24 +1569,16 @@ function UnmatchedState({
     return (
       <State
         size="sm"
-        title={feedback ? `Similar ${plural[kind]}` : 'Not on TIDAL'}
+        title={requesting ? `Similar ${plural[kind]}` : 'Not on TIDAL'}
         action={match}
       >
         TIDAL has no track with ISRC {unmatched.isrc}
-        {matchJob && (
-          <>
-            {' · '}
-            <DetailLink kind="job" id={matchJob.jobId} title="Open job">
-              Match job
-            </DetailLink>
-          </>
-        )}
       </State>
     )
   return (
     <State
       size="sm"
-      title={feedback ? `Similar ${plural[kind]}` : 'Not matched on TIDAL'}
+      title={requesting ? `Similar ${plural[kind]}` : 'Not matched on TIDAL'}
       action={match}
     >
       {matchJob?.status === 'failed' && matchJob.errorMessage
@@ -1462,7 +1593,6 @@ export function SimilarBody({
   similar,
   requesting,
   requestFailed = false,
-  requestCompleted = false,
   onRequest,
   onReview,
   choice,
@@ -1472,15 +1602,13 @@ export function SimilarBody({
   requesting: boolean
   /** The request failed: an unread item stops showing Loading. */
   requestFailed?: boolean
-  requestCompleted?: boolean
   onRequest: () => void
   /** Opens the review of the TIDAL tracks a match left; none until it can. */
   onReview?: () => void
   /** A track's choice of source, in the line above the list. */
   choice?: ReactNode
 }) {
-  const { kind, matched, matchJob, job, lookupJob, readAt, source, items } =
-    similar
+  const { kind, matched, matchJob, job, readAt, source, items } = similar
   const albumsSaved = useLibraryAdditionsSaved(
     kind === 'album'
       ? items.map((item) =>
@@ -1490,63 +1618,30 @@ export function SimilarBody({
   )
   const noun = plural[kind]
   // A track's read also maps its similar tracks through Sonovault.
-  const reading =
-    kind === 'track' ? 'Reading from TIDAL and Sonovault' : 'Reading from TIDAL'
+  const readSteps: SimilarReadStep[] =
+    kind === 'track' ? ['tidal', 'sonovault'] : ['tidal']
+  const readName = similarReadName(job, readSteps)
   const readingList = requesting || isActiveSimilarJob(job)
   const matching = isActiveSimilarJob(matchJob) || (requesting && !matched)
-  function currentFeedback(): ButtonFeedback | undefined {
-    if (matching)
-      return matchJob?.status === 'queued'
-        ? { phase: 'queued', label: 'TIDAL match queued' }
+  // Until the match or read the request started shows its job, the button
+  // says what it started; then the job's indicator shows its state.
+  const pending: ButtonFeedback | undefined = !requesting
+    ? undefined
+    : !matched
+      ? isActiveSimilarJob(matchJob)
+        ? undefined
         : { phase: 'running', label: 'Matching on TIDAL…' }
-    if (!matched) {
-      if (
-        requestFailed ||
-        (matchJob?.status === 'failed' &&
-          similar.unmatched?.reason !== 'not-found')
-      )
-        return { phase: 'failed', label: 'Match failed · retry' }
-      if (matchJob?.status === 'cancelled')
-        return { phase: 'cancelled', label: 'Match cancelled' }
-      return requestCompleted ? { phase: 'done', label: 'No match' } : undefined
-    }
-    if (readingList) {
-      if (job?.status === 'queued')
-        return { phase: 'queued', label: 'TIDAL read queued' }
-      return {
-        phase: 'running',
-        label:
-          items.length && !readAt
-            ? 'Received from TIDAL · updating library matches'
-            : reading + '…',
-      }
-    }
-    if (isActiveSimilarJob(lookupJob))
-      return lookupJob?.status === 'queued'
-        ? { phase: 'queued', label: 'Spotify lookup queued' }
-        : { phase: 'running', label: 'Finding on Spotify…' }
-    if (requestFailed || job?.status === 'failed')
-      return { phase: 'failed', label: 'Read failed · retry' }
-    if (job?.status === 'cancelled')
-      return { phase: 'cancelled', label: 'Read cancelled' }
-    if (lookupJob?.status === 'failed')
-      return { phase: 'partial', label: 'Read · Spotify lookup failed' }
-    if (lookupJob?.status === 'cancelled')
-      return { phase: 'partial', label: 'Read · Spotify lookup cancelled' }
-    if (requestCompleted && readAt)
-      return {
-        phase: 'done',
-        label: items.length ? `${items.length} loaded` : 'None found',
-      }
-  }
-  const feedback = currentFeedback()
+      : isActiveSimilarJob(job)
+        ? undefined
+        : readingFeedback(readSteps)
+  const readJob = pending ? null : job
   if (!matched || matching)
     return (
       <SourceLine choice={choice}>
         <UnmatchedState
           similar={similar}
           requesting={requesting || matching}
-          feedback={feedback}
+          feedback={pending}
           onRequest={onRequest}
           {...(onReview ? { onReview } : {})}
         />
@@ -1562,13 +1657,22 @@ export function SimilarBody({
   )
     return (
       <SourceLine choice={choice}>
-        <Button
-          size="xs"
-          disabled
-          feedback={feedback ?? { phase: 'pending', label: reading + '…' }}
-        >
-          Read again
-        </Button>
+        <WithJob job={readJob} name={readName}>
+          <Button
+            size="xs"
+            disabled
+            feedback={
+              readJob
+                ? undefined
+                : (pending ?? {
+                    ...readingFeedback(readSteps),
+                    phase: 'pending',
+                  })
+            }
+          >
+            Read again
+          </Button>
+        </WithJob>
         <SimilarLoading />
       </SourceLine>
     )
@@ -1579,7 +1683,7 @@ export function SimilarBody({
           size="sm"
           title="Not read from TIDAL"
           action={
-            <Button size="xs" feedback={feedback} onClick={onRequest}>
+            <Button size="xs" onClick={onRequest}>
               Read from TIDAL
             </Button>
           }
@@ -1587,22 +1691,24 @@ export function SimilarBody({
       </SourceLine>
     )
   const readAgain = (
-    <Button
-      size="xs"
-      disabled={requesting}
-      feedback={feedback}
-      onClick={onRequest}
-    >
-      <RefreshCw className="ds-i" data-size="sm" aria-hidden />
-      Read again
-    </Button>
+    <WithJob job={readJob} name={readName}>
+      <Button
+        size="xs"
+        disabled={readingList}
+        feedback={pending}
+        onClick={onRequest}
+      >
+        <RefreshCw className="ds-i" data-size="sm" aria-hidden />
+        Read again
+      </Button>
+    </WithJob>
   )
   if (!readAt && !items.length)
     return (
       <SourceLine choice={choice}>
         <State
           size="sm"
-          title={feedback ? `Similar ${noun}` : 'Could not read from TIDAL'}
+          title="Could not read from TIDAL"
           action={readAgain}
           error
         >
@@ -1615,7 +1721,7 @@ export function SimilarBody({
       <SourceLine choice={choice}>
         <State
           size="sm"
-          title={feedback ? `Similar ${noun}` : `TIDAL has no similar ${noun}`}
+          title={`TIDAL has no similar ${noun}`}
           action={readAgain}
         >
           Read {formatDate(readAt)}
@@ -1636,7 +1742,7 @@ export function SimilarBody({
           : 'Read again from TIDAL'
       }
       disabled={readingList}
-      feedback={feedback}
+      feedback={pending}
       onClick={onRequest}
     >
       <RefreshCw className="ds-i" data-size="sm" aria-hidden />
@@ -1645,7 +1751,17 @@ export function SimilarBody({
   const end = (
     <>
       {choice}
-      {refresh}
+      <WithJob
+        job={readJob}
+        name={
+          // TIDAL's list is in; the library matches are still being saved.
+          readJob?.status === 'running' && !readAt
+            ? `${readName}: received from TIDAL, updating library matches`
+            : readName
+        }
+      >
+        {refresh}
+      </WithJob>
     </>
   )
   function count(visible: number) {
@@ -1674,6 +1790,7 @@ export function SimilarBody({
       <LibraryAdditionFailures
         mutationKey={['add-similar', kind, similar.itemId]}
       />
+      <SimilarLookups lookups={similar.lookupJobs} read={similar.job} />
       {kind === 'track' ? (
         <SimilarTrackBrowser
           items={items}
@@ -1821,7 +1938,6 @@ export function LastfmSimilarBody({
   similar,
   requesting,
   requestFailed = false,
-  requestCompleted = false,
   onRequest,
   choice,
 }: {
@@ -1830,38 +1946,27 @@ export function LastfmSimilarBody({
   requesting: boolean
   /** The request failed: the track shows the failure, not the first read. */
   requestFailed?: boolean
-  requestCompleted?: boolean
   onRequest: () => void
   choice: ReactNode
 }) {
-  const { job, lookupJob, readAt, items, response } = similar
-  function currentFeedback(): ButtonFeedback | undefined {
-    if (requesting) return { phase: 'running', label: 'Reading from Last.fm…' }
-    if (isActiveSimilarJob(lookupJob))
-      return lookupJob?.status === 'queued'
-        ? { phase: 'queued', label: 'Spotify lookup queued' }
-        : { phase: 'running', label: 'Finding on Spotify…' }
-    if (requestFailed || job?.status === 'failed')
-      return { phase: 'failed', label: 'Read failed · retry' }
-    if (job?.status === 'cancelled')
-      return { phase: 'cancelled', label: 'Read cancelled' }
-    if (lookupJob?.status === 'failed')
-      return { phase: 'partial', label: 'Read · Spotify lookup failed' }
-    if (lookupJob?.status === 'cancelled')
-      return { phase: 'partial', label: 'Read · Spotify lookup cancelled' }
-    if (requestCompleted && readAt)
-      return {
-        phase: 'done',
-        label: items.length ? `${items.length} loaded` : 'None found',
-      }
-  }
-  const feedback = currentFeedback()
-  if (!readAt && requesting)
+  const { job, readAt, items, response } = similar
+  const readingList = requesting || isActiveSimilarJob(job)
+  // Until the read the request started shows its job, the button says what
+  // it started; then the job's indicator shows its state and steps.
+  const pending: ButtonFeedback | undefined =
+    requesting && !isActiveSimilarJob(job)
+      ? readingFeedback(['lastfm'])
+      : undefined
+  const readJob = pending ? null : job
+  const readName = similarReadName(job, ['lastfm'])
+  if (!readAt && readingList)
     return (
       <SourceLine choice={choice}>
-        <Button size="xs" disabled feedback={feedback}>
-          Read again
-        </Button>
+        <WithJob job={readJob} name={readName}>
+          <Button size="xs" disabled feedback={pending}>
+            Read again
+          </Button>
+        </WithJob>
         <SimilarLoading />
       </SourceLine>
     )
@@ -1881,22 +1986,24 @@ export function LastfmSimilarBody({
       </SourceLine>
     )
   const readAgain = (
-    <Button
-      size="xs"
-      disabled={requesting}
-      feedback={feedback}
-      onClick={onRequest}
-    >
-      <RefreshCw className="ds-i" data-size="sm" aria-hidden />
-      Read again
-    </Button>
+    <WithJob job={readJob} name={readName}>
+      <Button
+        size="xs"
+        disabled={readingList}
+        feedback={pending}
+        onClick={onRequest}
+      >
+        <RefreshCw className="ds-i" data-size="sm" aria-hidden />
+        Read again
+      </Button>
+    </WithJob>
   )
   if (!readAt)
     return (
       <SourceLine choice={choice}>
         <State
           size="sm"
-          title={feedback ? 'Similar tracks' : 'Could not read from Last.fm'}
+          title="Could not read from Last.fm"
           action={readAgain}
           error
         >
@@ -1909,7 +2016,7 @@ export function LastfmSimilarBody({
       <SourceLine choice={choice}>
         <State
           size="sm"
-          title={feedback ? 'Similar tracks' : 'Last.fm has no similar tracks'}
+          title="Last.fm has no similar tracks"
           action={readAgain}
         >
           Read {formatDate(readAt)}
@@ -1924,8 +2031,8 @@ export function LastfmSimilarBody({
       icon
       aria-label="Read again from Last.fm"
       title={`Read again from Last.fm · updated ${formatDate(readAt)}`}
-      disabled={requesting}
-      feedback={feedback}
+      disabled={readingList}
+      feedback={pending}
       onClick={onRequest}
     >
       <RefreshCw className="ds-i" data-size="sm" aria-hidden />
@@ -1936,6 +2043,7 @@ export function LastfmSimilarBody({
       {job?.status === 'failed' && job.errorMessage && (
         <Notice tone="danger">{job.errorMessage}</Notice>
       )}
+      <SimilarLookups lookups={similar.lookupJobs} read={similar.job} />
       <SimilarTrackBrowser
         source="lastfm"
         items={items}
@@ -1957,7 +2065,9 @@ export function LastfmSimilarBody({
         end={
           <>
             {choice}
-            {refresh}
+            <WithJob job={readJob} name={readName}>
+              {refresh}
+            </WithJob>
           </>
         }
       >
@@ -2330,28 +2440,41 @@ function exploreGap(
   name: string,
   list: Pick<TidalSimilar | LastfmSimilar, 'job' | 'readAt'>,
   read: ExploreRead,
-  running: ButtonFeedback,
+  steps: readonly SimilarReadStep[],
 ): ExploreGap | null {
   if (list.readAt) return null
-  if (read.requesting || isActiveSimilarJob(list.job))
+  const { job } = list
+  const readName = similarReadName(job, steps)
+  if (read.requesting || isActiveSimilarJob(job)) {
+    // Until the read shows its job, the button says what it started.
+    const pending = !isActiveSimilarJob(job)
     return {
       kind: 'reading',
       text: `Not read from ${name}`,
       action: (
-        <Button size="xs" disabled feedback={running}>
-          {`Read from ${name}`}
-        </Button>
+        <WithJob job={pending ? null : job} name={readName}>
+          <Button
+            size="xs"
+            disabled
+            feedback={pending ? readingFeedback(steps) : undefined}
+          >
+            {`Read from ${name}`}
+          </Button>
+        </WithJob>
       ),
     }
-  if (list.job || read.requestFailed)
+  }
+  if (job || read.requestFailed)
     return {
       kind: 'failed',
       text: `Could not read from ${name}`,
       action: (
-        <Button size="xs" onClick={read.onRequest}>
-          <RefreshCw className="ds-i" data-size="sm" aria-hidden />
-          Read again
-        </Button>
+        <WithJob job={job} name={readName}>
+          <Button size="xs" onClick={read.onRequest}>
+            <RefreshCw className="ds-i" data-size="sm" aria-hidden />
+            Read again
+          </Button>
+        </WithJob>
       ),
     }
   return {
@@ -2447,14 +2570,7 @@ export function ExploreSimilarBody({
     }
   }
   const tidalGap: ExploreGap | null = tidal.matched
-    ? exploreGap(
-        'TIDAL',
-        tidal,
-        readTidal,
-        tidal.job?.status === 'queued'
-          ? { phase: 'queued', label: 'TIDAL read queued' }
-          : { phase: 'running', label: 'Reading from TIDAL and Sonovault…' },
-      )
+    ? exploreGap('TIDAL', tidal, readTidal, ['tidal', 'sonovault'])
     : {
         kind: 'unmatched',
         text: 'Not matched on TIDAL',
@@ -2464,10 +2580,7 @@ export function ExploreSimilarBody({
           </Button>
         ),
       }
-  const lastfmGap = exploreGap('Last.fm', lastfm, readLastfm, {
-    phase: 'running',
-    label: 'Reading from Last.fm…',
-  })
+  const lastfmGap = exploreGap('Last.fm', lastfm, readLastfm, ['lastfm'])
   const gaps = [tidalGap, lastfmGap].filter((gap) => gap !== null)
   const notices = gaps.map((gap) => (
     <Notice key={gap.text} action={gap.action}>
@@ -3068,7 +3181,6 @@ function TidalSimilarItems({
         similar={data}
         requesting={refresh.isPending}
         requestFailed={refresh.isError}
-        requestCompleted={refresh.isSuccess}
         onRequest={request}
         choice={choice}
         {...(track
@@ -3102,7 +3214,7 @@ function TidalSimilarItems({
  */
 function LastfmSimilarItems({ id, choice }: { id: string; choice: ReactNode }) {
   const refresh = useRefreshLastfmSimilar(id)
-  const similar = useLastfmSimilar(id)
+  const similar = useLastfmSimilar(id, { refreshing: refresh.isPending })
   const data = similar.data
   if (!data)
     return (
@@ -3120,7 +3232,6 @@ function LastfmSimilarItems({ id, choice }: { id: string; choice: ReactNode }) {
         similar={data}
         requesting={refresh.isPending}
         requestFailed={refresh.isError}
-        requestCompleted={refresh.isSuccess}
         onRequest={() => refresh.mutate()}
         choice={choice}
       />
@@ -3165,7 +3276,6 @@ function ListSimilarItems({ id, choice }: { id: string; choice: ReactNode }) {
         similar={data}
         requesting={refresh.isPending}
         requestFailed={refresh.isError}
-        requestCompleted={refresh.isSuccess}
         onRequest={() => mutate()}
         choice={choice}
       />
@@ -3198,7 +3308,7 @@ function ExploreSimilarItems({
   const readTidal = useRefreshTidalSimilar('track', id)
   const readLastfm = useRefreshLastfmSimilar(id)
   const tidal = useTidalSimilar('track', id, readTidal.isPending)
-  const lastfm = useLastfmSimilar(id)
+  const lastfm = useLastfmSimilar(id, { refreshing: readLastfm.isPending })
   const readTidalHops = useReadSimilarHops(id, 'tidal')
   const readLastfmHops = useReadSimilarHops(id, 'lastfm')
   const readingHops = readTidalHops.isPending || readLastfmHops.isPending

@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { isProviderItemNotFoundError } from '@repo/media-plugin-sdk'
 import { SONOVAULT_SIMILAR_LOOKUP_TASK } from '@repo/schemas/sonovault'
@@ -11,7 +11,9 @@ import {
   SPOTIFY_SIMILAR_LOOKUP_TASK,
   type LastfmSimilar,
   type LastfmSuggestion,
+  type SimilarReadStep,
 } from '@repo/schemas/tidal'
+import { getJobActivityStage } from '@repo/schemas/job'
 import { albumNameKey } from '@/lib/album-import-candidates'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
@@ -26,6 +28,8 @@ import { createTaskJob, type TaskJobContext, type TaskJobResult } from './jobs'
 import {
   lookUpLastfmSuggestions,
   mapLastfmSpotify,
+  MUSICBRAINZ_SIMILAR_STAGE,
+  SONOVAULT_SIMILAR_STAGE,
 } from './lastfm-similar-lookup'
 import { readLastfmTrackTargets } from './lastfm-track-facts'
 import { providerOperation } from './manual-add'
@@ -41,8 +45,10 @@ import {
 import { readSimilarMatchDecisions } from './similar-match-decisions'
 import {
   latestSimilarJob,
-  similarJobColumns,
+  similarLookupJobs,
+  similarReadColumns,
   summarizeSimilarJob,
+  summarizeSimilarRead,
 } from './tidal-similar'
 
 type Reader = Pick<typeof db, 'select' | 'execute'>
@@ -352,13 +358,53 @@ async function storedPage(database: Reader, id: string) {
   }
 }
 
-async function jobSummary(database: Reader, jobId: string | null) {
-  if (!jobId) return null
-  const [job] = await database
-    .select(similarJobColumns)
-    .from(scrapeJob)
-    .where(eq(scrapeJob.id, jobId))
-  return summarizeSimilarJob(job)
+/** Activities of a Last.fm read that name a step of their own. */
+const readStepStages = new Map<string, SimilarReadStep>([
+  [MUSICBRAINZ_SIMILAR_STAGE, 'musicbrainz'],
+  [SONOVAULT_SIMILAR_STAGE, 'sonovault'],
+])
+
+/**
+ * The read the list shows, with its steps: the one just made, else one of
+ * the track's still queued or running, else the read that stored the list.
+ */
+async function readSummary(
+  database: Reader,
+  id: string,
+  jobId: string | null,
+  storedJobId: string | null,
+) {
+  const [active] = jobId
+    ? []
+    : await database
+        .select(similarReadColumns)
+        .from(scrapeJob)
+        .where(
+          and(
+            inArray(scrapeJob.status, ['queued', 'running']),
+            eq(scrapeJob.provider, PROVIDER),
+            sql`${scrapeJob.options}->>'task' = ${LASTFM_SIMILAR_TASK}`,
+            sql`${scrapeJob.options}->>'itemId' = ${id}`,
+          ),
+        )
+        .orderBy(desc(scrapeJob.createdAt), desc(scrapeJob.id))
+        .limit(1)
+  const readId = jobId ?? storedJobId
+  const [read] = active
+    ? [active]
+    : readId
+      ? await database
+          .select(similarReadColumns)
+          .from(scrapeJob)
+          .where(eq(scrapeJob.id, readId))
+      : []
+  if (!read) return null
+  const stage = getJobActivityStage(read.options)?.stage
+  return summarizeSimilarRead(
+    read,
+    PROVIDER,
+    stage ? readStepStages.get(stage) : undefined,
+  )
 }
 
 /** Current review candidates for a stored Last.fm suggestion, under the caller's transaction. */
@@ -417,25 +463,27 @@ async function readLastfmSimilar(
       ),
     ),
   ]
-  const readJobId = jobId ?? page?.jobId ?? null
-  const [tracks, spotify, job, lookupJob, responseId] = await Promise.all([
-    similarTrackDetails(db, trackIds, browse),
-    mapLastfmSpotify(db, mapped),
-    jobSummary(db, readJobId),
-    latestSimilarJob(
-      db,
-      [SPOTIFY_SIMILAR_LOOKUP_TASK, SONOVAULT_SIMILAR_LOOKUP_TASK],
-      id,
-      PROVIDER,
-    ),
-    page?.jobId ? latestCatalogResponseId(db, page.jobId, PROVIDER) : null,
-  ])
+  const [tracks, spotify, job, lookupJob, lookupJobs, responseId] =
+    await Promise.all([
+      similarTrackDetails(db, trackIds, browse),
+      mapLastfmSpotify(db, mapped),
+      readSummary(db, id, jobId ?? null, page?.jobId ?? null),
+      latestSimilarJob(
+        db,
+        [SPOTIFY_SIMILAR_LOOKUP_TASK, SONOVAULT_SIMILAR_LOOKUP_TASK],
+        id,
+        PROVIDER,
+      ),
+      similarLookupJobs(db, id, PROVIDER),
+      page?.jobId ? latestCatalogResponseId(db, page.jobId, PROVIDER) : null,
+    ])
   return LastfmSimilarSchema.parse({
     provider: PROVIDER,
     kind: 'track',
     itemId: id,
     job,
     lookupJob: summarizeSimilarJob(lookupJob),
+    lookupJobs,
     readAt: page?.readAt.toISOString() ?? null,
     response:
       page?.jobId && responseId ? { jobId: page.jobId, responseId } : null,
