@@ -74,8 +74,8 @@ const HopsOptionsSchema = HopsParamsSchema.extend({
   groupKey: z.string().min(1),
   itemTitle: z.string().min(1).max(500),
 })
-const TidalListSchema = z.array(TidalSuggestionSchema)
-const LastfmListSchema = z.array(LastfmSuggestionSchema)
+export const TidalListSchema = z.array(TidalSuggestionSchema)
+export const LastfmListSchema = z.array(LastfmSuggestionSchema)
 
 /** A first-hop track: its provider key, place in the seed's list and row. */
 type Branch<Item> = {
@@ -84,13 +84,24 @@ type Branch<Item> = {
   item: Item
 }
 
+/**
+ * A track whose list is looked for: its provider key and either its row in
+ * another list or the library tracks it is, whose own full list stands for
+ * it when no branch list is stored.
+ */
+export type ListBranch<Item> = {
+  key: string
+  item?: Item
+  trackIds?: readonly string[]
+}
+
 /** A branch track's stored list, from either table, cut to the hop limit. */
 type StoredList<Item> = {
   items: Item[]
   readAt: Date
 }
 
-const tidalPosition = (item: TidalSuggestion, index: number) =>
+export const tidalPosition = (item: TidalSuggestion, index: number) =>
   item.catalogPosition ?? index + 1
 
 export async function requireSeed(database: Reader, id: string) {
@@ -214,9 +225,9 @@ async function fullLists(
  * The stored TIDAL list of each branch: one Two hops read, else the branch
  * track's own full list (its first page), so neither is asked for again.
  */
-async function storedTidalLists(
+export async function storedTidalLists(
   database: Reader,
-  branches: readonly Branch<TidalSuggestion>[],
+  branches: readonly ListBranch<TidalSuggestion>[],
 ) {
   const lists = new Map<string, StoredList<TidalSuggestion>>()
   for (const row of await branchRows(
@@ -230,18 +241,25 @@ async function storedTidalLists(
     })
   const open = branches.filter(({ key }) => !lists.has(key))
   if (!open.length) return lists
-  const mapped = await mapSuggestions(
-    database,
-    'track',
-    open.map(({ item }) => item),
+  const unmapped = open.flatMap(({ item, trackIds }) =>
+    trackIds || !item ? [] : [item],
   )
-  const ids = open.map(({ item }, index) => [
-    ...new Set(
-      [mapped[index]?.library?.id, item.catalogMediaItemId].filter(
-        (value): value is string => Boolean(value),
+  const mapped = unmapped.length
+    ? await mapSuggestions(database, 'track', unmapped)
+    : []
+  let next = 0
+  const ids = open.map(({ item, trackIds }) => {
+    if (trackIds) return [...trackIds]
+    if (!item) return []
+    const library = mapped[next++]?.library?.id
+    return [
+      ...new Set(
+        [library, item.catalogMediaItemId].filter((value): value is string =>
+          Boolean(value),
+        ),
       ),
-    ),
-  ])
+    ]
+  })
   const full = new Map(
     (await fullLists(database, 'tidal', ids.flat())).map((row) => [
       row.id,
@@ -266,9 +284,9 @@ async function storedTidalLists(
  * The stored Last.fm list of each branch: one Two hops read, else the
  * branch's library track's own Last.fm list (its first 100).
  */
-async function storedLastfmLists(
+export async function storedLastfmLists(
   database: Reader,
-  branches: readonly Branch<LastfmSuggestion>[],
+  branches: readonly ListBranch<LastfmSuggestion>[],
 ) {
   const lists = new Map<string, StoredList<LastfmSuggestion>>()
   for (const row of await branchRows(
@@ -282,22 +300,27 @@ async function storedLastfmLists(
     })
   const open = branches.filter(({ key }) => !lists.has(key))
   if (!open.length) return lists
-  const mapped = await mapLastfmSuggestions(
-    database,
-    open.map(({ item }) => item),
+  const unmapped = open.flatMap(({ item, trackIds }) =>
+    trackIds || !item ? [] : [item],
   )
+  const mapped = unmapped.length
+    ? await mapLastfmSuggestions(database, unmapped)
+    : []
+  let next = 0
+  const ids = open.map(({ item, trackIds }) => {
+    if (trackIds) return [...trackIds]
+    if (!item) return []
+    const trackId = mapped[next++]?.trackId
+    return trackId ? [trackId] : []
+  })
   const full = new Map(
-    (
-      await fullLists(
-        database,
-        'lastfm',
-        mapped.flatMap(({ trackId }) => trackId ?? []),
-      )
-    ).map((row) => [row.id, row]),
+    (await fullLists(database, 'lastfm', ids.flat())).map((row) => [
+      row.id,
+      row,
+    ]),
   )
   open.forEach(({ key }, index) => {
-    const trackId = mapped[index]?.trackId
-    const row = trackId ? full.get(trackId) : undefined
+    const row = ids[index]?.flatMap((id) => full.get(id) ?? [])[0]
     if (!row) return
     lists.set(key, {
       items: (LastfmListSchema.safeParse(row.items).data ?? []).slice(
@@ -416,25 +439,27 @@ export async function prepareLastfmSimilarHops(
 const listsRead = (count: number, total: number, noun: string) =>
   `Read ${count} of ${total} ${noun} lists.`
 
+/** How many lists a reader stored, and what stopped it when it stopped. */
+export type BranchListRead = { read: number } & (
+  | { ok: true }
+  | { ok: false; error: unknown }
+)
+
+/** Lists read so far by this job, of the lists it set out to read. */
+export type BranchListProgress = { done: number; total: number }
+
 /**
- * Two hops on TIDAL (SIMILAR-23): the first page of similar tracks of each of
- * the seed's first 20 TIDAL results not stored yet, one request each through
- * TIDAL's gate and spacing. Each list is stored as soon as it is read, with
- * what TIDAL returned and nothing else: no Sonovault or Spotify lookup. A
- * failure or rate limit stops the read and keeps the lists before it.
+ * Reads the first page of TIDAL's similar tracks of each TIDAL ID, one
+ * request each through TIDAL's gate and spacing (SIMILAR-23, SIMILAR-26).
+ * Each list is stored as soon as it is read, with what TIDAL returned and
+ * nothing else: no Sonovault or Spotify lookup. A failure or rate limit
+ * stops the read and keeps the lists before it.
  */
-export async function runTidalSimilarHops(
+export async function readTidalBranchLists(
   context: TaskJobContext,
-  input: Record<string, unknown>,
-): Promise<TaskJobResult> {
-  const options = HopsOptionsSchema.parse(input)
-  const { tidal: missing } = await missingBranches(db, 'tidal', options.itemId)
-  if (!missing.length)
-    return {
-      outcome: 'complete',
-      message: 'Every TIDAL list was already stored.',
-      noProviderRequests: true,
-    }
+  keys: readonly string[],
+  progress: BranchListProgress,
+): Promise<BranchListRead> {
   let read = 0
   try {
     await providerOperation(
@@ -461,11 +486,11 @@ export async function runTidalSimilarHops(
             beginResponseCapture: recorder('task'),
           },
         )
-        for (const branch of missing) {
+        for (const key of keys) {
           await context.assertActive()
           await context.activity('Reading TIDAL lists', {
-            done: read,
-            total: missing.length,
+            done: progress.done + read,
+            total: progress.total,
             unit: 'lists',
           })
           let suggestions: TidalSuggestion[] = []
@@ -477,7 +502,7 @@ export async function runTidalSimilarHops(
               {
                 countryCode: tidalCountry(secrets),
                 kind: 'track',
-                tidalId: branch.key,
+                tidalId: key,
                 pages: 1,
               },
               { notFoundOn404: true },
@@ -490,59 +515,46 @@ export async function runTidalSimilarHops(
           recorder.assertStored()
           await storeBranchList({
             provider: 'tidal',
-            key: branch.key,
+            key,
             items: suggestions
-              .filter(({ tidalId }) => tidalId !== branch.key)
+              .filter(({ tidalId }) => tidalId !== key)
               .slice(0, TIDAL_HOP_LIMIT),
             known,
             jobId: context.jobId,
           })
           read += 1
         }
+        await context.activity('Reading TIDAL lists', {
+          done: progress.done + read,
+          total: progress.total,
+          unit: 'lists',
+        })
       },
       context.assertActive,
       'reading similar tracks',
       context.maxSlotWaitMs,
     )
   } catch (error) {
-    if (!(await context.isActive())) return { outcome: 'stopped' }
-    return {
-      outcome: 'failed',
-      error: new Error(
-        `${listsRead(read, missing.length, 'TIDAL')} ${error instanceof Error ? error.message : 'TIDAL failed.'}`,
-        { cause: error },
-      ),
-    }
+    return { read, ok: false, error }
   }
-  return {
-    outcome: 'complete',
-    message: listsRead(read, missing.length, 'TIDAL'),
-    options: { count: read },
-  }
+  return { read, ok: true }
 }
 
+/** A Last.fm list to ask for: its path and the names Last.fm is asked by. */
+export type LastfmBranchRequest = { key: string; artist: string; track: string }
+
 /**
- * Two hops on Last.fm (SIMILAR-23): `track.getSimilar` (up to 100) for each
- * of the seed's 20 strongest Last.fm results not stored yet, through
- * Last.fm's gate, spacing and budget. Rows are looked up only in the local
- * MusicBrainz database, which is free; no Sonovault or Spotify lookup.
+ * Reads `track.getSimilar` (up to 100) for each track, through Last.fm's
+ * gate, spacing and budget (SIMILAR-23, SIMILAR-26). Rows are looked up only
+ * in the local MusicBrainz database, which is free; no Sonovault or Spotify
+ * lookup. A failure or rate limit stops the read and keeps the lists before
+ * it.
  */
-export async function runLastfmSimilarHops(
+export async function readLastfmBranchLists(
   context: TaskJobContext,
-  input: Record<string, unknown>,
-): Promise<TaskJobResult> {
-  const options = HopsOptionsSchema.parse(input)
-  const { lastfm: missing } = await missingBranches(
-    db,
-    'lastfm',
-    options.itemId,
-  )
-  if (!missing.length)
-    return {
-      outcome: 'complete',
-      message: 'Every Last.fm list was already stored.',
-      noProviderRequests: true,
-    }
+  branches: readonly LastfmBranchRequest[],
+  progress: BranchListProgress,
+): Promise<BranchListRead> {
   let read = 0
   try {
     await providerOperation(
@@ -570,11 +582,11 @@ export async function runLastfmSimilarHops(
             beginResponseCapture: recorder('task'),
           },
         )
-        for (const branch of missing) {
+        for (const branch of branches) {
           await context.assertActive()
           await context.activity('Reading Last.fm lists', {
-            done: read,
-            total: missing.length,
+            done: progress.done + read,
+            total: progress.total,
             unit: 'lists',
           })
           let suggestions: LastfmSuggestion[] = []
@@ -584,8 +596,8 @@ export async function runLastfmSimilarHops(
               { secrets, request, recordDiagnostic: () => undefined },
               'track.getSimilar',
               {
-                artist: branch.item.artists[0] ?? '',
-                track: branch.item.title,
+                artist: branch.artist,
+                track: branch.track,
                 autocorrect: '1',
                 limit: String(LASTFM_HOP_LIMIT),
               },
@@ -614,26 +626,111 @@ export async function runLastfmSimilarHops(
           })
           read += 1
         }
+        await context.activity('Reading Last.fm lists', {
+          done: progress.done + read,
+          total: progress.total,
+          unit: 'lists',
+        })
       },
       context.assertActive,
       'reading similar tracks',
       context.maxSlotWaitMs,
     )
   } catch (error) {
+    return { read, ok: false, error }
+  }
+  return { read, ok: true }
+}
+
+/**
+ * A list read's job outcome: complete with the lists read, else stopped
+ * when the job was stopped, else failed with the lists read before it.
+ */
+export async function branchListOutcome(
+  context: TaskJobContext,
+  noun: 'TIDAL' | 'Last.fm',
+  result: BranchListRead,
+  progress: BranchListProgress,
+): Promise<TaskJobResult> {
+  const read = progress.done + result.read
+  const message = listsRead(read, progress.total, noun)
+  if (!result.ok) {
     if (!(await context.isActive())) return { outcome: 'stopped' }
     return {
       outcome: 'failed',
       error: new Error(
-        `${listsRead(read, missing.length, 'Last.fm')} ${error instanceof Error ? error.message : 'Last.fm failed.'}`,
-        { cause: error },
+        `${message} ${result.error instanceof Error ? result.error.message : `${noun} failed.`}`,
+        { cause: result.error },
       ),
     }
   }
-  return {
-    outcome: 'complete',
-    message: listsRead(read, missing.length, 'Last.fm'),
-    options: { count: read },
-  }
+  return { outcome: 'complete', message, options: { count: read } }
+}
+
+/**
+ * Two hops on TIDAL (SIMILAR-23): the first page of similar tracks of each of
+ * the seed's first 20 TIDAL results not stored yet.
+ */
+export async function runTidalSimilarHops(
+  context: TaskJobContext,
+  input: Record<string, unknown>,
+): Promise<TaskJobResult> {
+  const options = HopsOptionsSchema.parse(input)
+  const { tidal: missing } = await missingBranches(db, 'tidal', options.itemId)
+  if (!missing.length)
+    return {
+      outcome: 'complete',
+      message: 'Every TIDAL list was already stored.',
+      noProviderRequests: true,
+    }
+  const progress = { done: 0, total: missing.length }
+  return branchListOutcome(
+    context,
+    'TIDAL',
+    await readTidalBranchLists(
+      context,
+      missing.map(({ key }) => key),
+      progress,
+    ),
+    progress,
+  )
+}
+
+/**
+ * Two hops on Last.fm (SIMILAR-23): `track.getSimilar` for each of the
+ * seed's 20 strongest Last.fm results not stored yet.
+ */
+export async function runLastfmSimilarHops(
+  context: TaskJobContext,
+  input: Record<string, unknown>,
+): Promise<TaskJobResult> {
+  const options = HopsOptionsSchema.parse(input)
+  const { lastfm: missing } = await missingBranches(
+    db,
+    'lastfm',
+    options.itemId,
+  )
+  if (!missing.length)
+    return {
+      outcome: 'complete',
+      message: 'Every Last.fm list was already stored.',
+      noProviderRequests: true,
+    }
+  const progress = { done: 0, total: missing.length }
+  return branchListOutcome(
+    context,
+    'Last.fm',
+    await readLastfmBranchLists(
+      context,
+      missing.map(({ key, item }) => ({
+        key,
+        artist: item.artists[0] ?? '',
+        track: item.title,
+      })),
+      progress,
+    ),
+    progress,
+  )
 }
 
 async function latestHopJob(
@@ -655,33 +752,40 @@ async function latestHopJob(
   return summarizeSimilarJob(job)
 }
 
-/** What identifies the seed in a second-hop list, so it is left out. */
-async function seedIdentity(database: Reader, id: string, title: string) {
-  const [references, [target], versions] = await Promise.all([
-    database
-      .select({
-        provider: providerReference.provider,
-        type: providerReference.referenceType,
-        id: providerReference.externalId,
-      })
-      .from(providerReference)
-      .where(
-        and(
-          eq(providerReference.mediaItemId, id),
-          inArray(providerReference.referenceType, ['isrc', 'track']),
-        ),
-      ),
-    readLastfmTrackTargets(database, [id]),
-    seedVersions(database, id),
+/**
+ * What identifies the seed, or every track of a playlist, in a list, so it
+ * is left out: their TIDAL IDs, ISRCs, Last.fm and library names, and every
+ * library track in their version groups.
+ */
+export async function trackIdentity(database: Reader, ids: readonly string[]) {
+  const [references, targets, versions] = await Promise.all([
+    ids.length
+      ? database
+          .select({
+            provider: providerReference.provider,
+            type: providerReference.referenceType,
+            id: providerReference.externalId,
+          })
+          .from(providerReference)
+          .where(
+            and(
+              inArray(providerReference.mediaItemId, [...ids]),
+              inArray(providerReference.referenceType, ['isrc', 'track']),
+            ),
+          )
+      : [],
+    readLastfmTrackTargets(database, [...ids]),
+    trackVersions(database, ids),
   ])
   const names = new Set(
-    [
-      target && similarNameKey(target.artistName, target.trackName),
-      target && similarNameKey(target.artistName, title),
-    ].filter((key): key is string => Boolean(key)),
+    targets
+      .flatMap((target) => [
+        similarNameKey(target.artistName, target.trackName),
+        similarNameKey(target.artistName, target.title),
+      ])
+      .filter((key): key is string => Boolean(key)),
   )
   return {
-    id,
     versions,
     isrcs: new Set(
       references.flatMap(({ type, id: value }) =>
@@ -697,33 +801,50 @@ async function seedIdentity(database: Reader, id: string, title: string) {
   }
 }
 
-/** The seed and every library track in its version group. */
-async function seedVersions(database: Reader, id: string) {
+/** The tracks and every library track in their version groups. */
+export async function trackVersions(database: Reader, ids: readonly string[]) {
+  if (!ids.length) return new Set<string>()
   const group = database
     .select({ group: libraryTrack.versionGroupId })
     .from(libraryTrack)
-    .where(eq(libraryTrack.mediaItemId, id))
+    .where(inArray(libraryTrack.mediaItemId, [...ids]))
   const rows = await database
     .select({ id: libraryTrack.mediaItemId })
     .from(libraryTrack)
     .where(inArray(libraryTrack.versionGroupId, group))
-  return new Set([id, ...rows.map((row) => row.id)])
+  return new Set([...ids, ...rows.map((row) => row.id)])
 }
 
-type SeedIdentity = Awaited<ReturnType<typeof seedIdentity>>
+export type TrackIdentity = Awaited<ReturnType<typeof trackIdentity>>
 
-async function presentTidalItems(
+/** A TIDAL row that is one of the tracks, by TIDAL ID, ISRC or name. */
+export function isTidalItemOf(seed: TrackIdentity, item: TidalSuggestion) {
+  return (
+    seed.tidalIds.has(item.tidalId) ||
+    Boolean(item.code && seed.isrcs.has(item.code.trim().toUpperCase())) ||
+    seed.names.has(similarNameKey(item.artists[0], item.title) ?? '')
+  )
+}
+
+/** A Last.fm row that is one of the tracks, by its MusicBrainz ISRC or name. */
+export function isLastfmItemOf(seed: TrackIdentity, item: LastfmSuggestion) {
+  const isrc =
+    item.musicbrainz?.status === 'matched'
+      ? item.musicbrainz.isrc?.toUpperCase()
+      : undefined
+  return (
+    Boolean(isrc && seed.isrcs.has(isrc)) ||
+    seed.names.has(similarNameKey(item.artists[0], item.title) ?? '')
+  )
+}
+
+export async function presentTidalItems(
   database: Reader,
-  seed: SeedIdentity,
+  seed: TrackIdentity,
   suggestions: readonly TidalSuggestion[],
   browse: boolean,
 ) {
-  const candidates = suggestions.filter(
-    (item) =>
-      !seed.tidalIds.has(item.tidalId) &&
-      !(item.code && seed.isrcs.has(item.code.trim().toUpperCase())) &&
-      !seed.names.has(similarNameKey(item.artists[0], item.title) ?? ''),
-  )
+  const candidates = suggestions.filter((item) => !isTidalItemOf(seed, item))
   const mapped = await mapSuggestions(database, 'track', candidates)
   const ids = [...new Set(mapped.flatMap((item) => item.library?.id ?? []))]
   const tracks = await similarTrackDetails(database, ids, browse)
@@ -743,23 +864,14 @@ async function presentTidalItems(
  * maps to, from one name lookup of both: a lookup costs a fixed scan of the
  * artists before its names, so the two lists share it.
  */
-async function presentLastfmItems(
+export async function presentLastfmItems(
   database: Reader,
-  seed: SeedIdentity,
+  seed: TrackIdentity,
   suggestions: readonly LastfmSuggestion[],
   own: readonly LastfmSuggestion[],
   browse: boolean,
 ) {
-  const candidates = suggestions.filter((item) => {
-    const isrc =
-      item.musicbrainz?.status === 'matched'
-        ? item.musicbrainz.isrc?.toUpperCase()
-        : undefined
-    return (
-      !(isrc && seed.isrcs.has(isrc)) &&
-      !seed.names.has(similarNameKey(item.artists[0], item.title) ?? '')
-    )
-  })
+  const candidates = suggestions.filter((item) => !isLastfmItemOf(seed, item))
   const mappedAll = await mapLastfmSuggestions(database, [
     ...candidates,
     ...own,
@@ -807,7 +919,7 @@ function branchOf<Item>(
 }
 
 /** The version group of each library track among `ids`, by track ID. */
-async function versionGroups(database: Reader, ids: readonly string[]) {
+export async function versionGroups(database: Reader, ids: readonly string[]) {
   if (!ids.length) return {}
   const rows = await database
     .select({
@@ -838,11 +950,11 @@ export async function getSimilarHops(input: {
 }): Promise<SimilarHops> {
   const browse = input.browse ?? false
   const id = itemId.parse(input.id)
-  const seed = await requireSeed(db, id)
+  await requireSeed(db, id)
   const [branches, identity, tidalJob, lastfmJob, seedTidal, seedLastfm] =
     await Promise.all([
       readSeedBranches(db, id),
-      seedIdentity(db, id, seed.title),
+      trackIdentity(db, [id]),
       latestHopJob(db, 'tidal', id),
       latestHopJob(db, 'lastfm', id),
       seedList(db, id, 'tidal'),

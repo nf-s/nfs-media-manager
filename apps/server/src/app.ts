@@ -31,6 +31,7 @@ import tracks from '@/routes/tracks'
 import playlists from '@/routes/playlists'
 import soundcharts from '@/routes/soundcharts'
 import libraryPlaylists from '@/routes/library-playlists'
+import playlistExplore from '@/routes/playlist-explore'
 import resourceSearch from '@/routes/resource-search'
 import providerSearch from '@/routes/provider-search'
 import { albumCollections, filmCollections } from '@/routes/collections'
@@ -171,6 +172,7 @@ v1ApiBase.route('/browse-selection', browseSelection)
 v1ApiBase.route('/playlists', playlists)
 v1ApiBase.route('/soundcharts', soundcharts)
 v1ApiBase.route('/library-playlists', libraryPlaylists)
+v1ApiBase.route('/playlist-explore', playlistExplore)
 v1ApiBase.route('/collections', filmCollections)
 v1ApiBase.route('/album-collections', albumCollections)
 v1ApiBase.route('/artists', artists)

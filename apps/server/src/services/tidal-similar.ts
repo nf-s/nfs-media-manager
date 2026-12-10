@@ -164,6 +164,14 @@ const kindOf = (kind: 'albums' | 'tracks'): TidalSimilarKind =>
   kind === 'albums' ? 'album' : 'track'
 
 /**
+ * A column of the outer query named with its table: drizzle writes a column
+ * in the select list of a one-table query bare, which this subquery in the
+ * select list would read as its own.
+ */
+const outerColumn = (table: string, column: string) =>
+  sql`${sql.identifier(table)}.${sql.identifier(column)}`
+
+/**
  * An explicit choice precedes an automatic track match, then an alignment.
  * Distinct IDs at the winning priority leave the seed unresolved.
  */
@@ -173,7 +181,7 @@ function currentTidalReference(kind: TidalSimilarKind) {
       case when r.metadata->>'matchReason' = 'manual' or r.metadata->>'manualOverride' = 'true' then 0
         when r.metadata->>'source' = 'tidal-track-match' then 1 else 2 end) as priority
     from provider_reference r
-    where r.media_item_id = ${mediaItem.id} and r.provider = 'tidal'
+    where r.media_item_id = ${outerColumn('media_item', 'id')} and r.provider = 'tidal'
       and r.reference_type = ${kind} and r.external_id ~ '^[0-9]{1,20}$'
       and r.metadata->>'selection' is distinct from 'alternate'
       and r.metadata->>'verified' is distinct from 'false'
@@ -191,23 +199,27 @@ const SeedReferenceSchema = z.object({
 type IdSource = TidalSimilarSource & { sonovaultResponseId: string | null }
 
 /**
- * The track's TIDAL ID from its Sonovault record (SONO-27): only a verified
+ * Each track's TIDAL ID from its Sonovault record (SONO-27): only a verified
  * record, since an unverified one may be another version of the recording,
  * and not an ID TIDAL said it does not know while the record is unchanged.
+ * A track with two such records has none.
  */
-async function sonovaultTidalId(
+async function sonovaultTidalIds(
   database: Pick<typeof db, 'select'>,
-  trackId: string,
-): Promise<IdSource | null> {
+  trackIds: readonly string[],
+): Promise<Map<string, IdSource>> {
+  const found = new Map<string, IdSource>()
+  if (!trackIds.length) return found
   const references = await database
     .select({
+      trackId: providerReference.mediaItemId,
       externalId: providerReference.externalId,
       metadata: providerReference.metadata,
     })
     .from(providerReference)
     .where(
       and(
-        eq(providerReference.mediaItemId, trackId),
+        inArray(providerReference.mediaItemId, [...trackIds]),
         eq(providerReference.provider, 'sonovault'),
         eq(providerReference.referenceType, sonovaultLinkReferenceTypes.tidal),
         sql`${providerReference.metadata}->'verified' = 'true'::jsonb
@@ -224,36 +236,90 @@ async function sonovaultTidalId(
           )`,
       ),
     )
-    .orderBy(providerReference.id)
-    .limit(2)
-  if (references.length !== 1) return null
-  const [reference] = references
-  const tidalId = TidalIdSchema.safeParse(reference?.externalId)
-  const metadata = SonovaultReferenceMetadataSchema.safeParse(
-    reference?.metadata,
-  )
-  if (!tidalId.success || !metadata.success || !metadata.data.verified)
-    return null
-  const [dead] = await database
-    .select({ id: scrapeJob.id })
+    .orderBy(providerReference.mediaItemId, providerReference.id)
+  const byTrack = new Map<string, typeof references>()
+  for (const reference of references)
+    byTrack.set(reference.trackId, [
+      ...(byTrack.get(reference.trackId) ?? []),
+      reference,
+    ])
+  const sources = [...byTrack].flatMap(([trackId, rows]) => {
+    const [reference] = rows
+    if (rows.length !== 1 || !reference) return []
+    const tidalId = TidalIdSchema.safeParse(reference.externalId)
+    const metadata = SonovaultReferenceMetadataSchema.safeParse(
+      reference.metadata,
+    )
+    if (!tidalId.success || !metadata.success || !metadata.data.verified)
+      return []
+    return [{ trackId, tidalId: tidalId.data, metadata: metadata.data }]
+  })
+  if (!sources.length) return found
+  const dead = await database
+    .select({
+      itemId: sql<string | null>`${scrapeJob.options}->>'itemId'`,
+      tidalId: sql<string | null>`${scrapeJob.options}->>'tidalId'`,
+      responseId: sql<
+        string | null
+      >`${scrapeJob.options}->>'sonovaultResponseId'`,
+    })
     .from(scrapeJob)
     .where(
       and(
         sql`${scrapeJob.options}->>'task' = ${sql.raw(`'${TIDAL_SIMILAR_TASK}'`)}`,
-        sql`${scrapeJob.options}->>'itemId' = ${trackId}`,
-        sql`${scrapeJob.options}->>'tidalId' = ${tidalId.data}`,
-        sql`${scrapeJob.options}->>'sonovaultResponseId' = ${metadata.data.responseId}`,
+        inArray(
+          sql`${scrapeJob.options}->>'itemId'`,
+          sources.map(({ trackId }) => trackId),
+        ),
         sql`${scrapeJob.options}->>'tidalIdDead' = 'true'`,
       ),
     )
-    .limit(1)
-  if (dead) return null
-  return {
-    kind: 'sonovault',
-    tidalId: tidalId.data,
-    jobId: metadata.data.jobId,
-    sonovaultResponseId: metadata.data.responseId,
+  const deadKeys = new Set(
+    dead.map(({ itemId, tidalId, responseId }) =>
+      JSON.stringify([itemId, tidalId, responseId]),
+    ),
+  )
+  for (const { trackId, tidalId, metadata } of sources)
+    if (!deadKeys.has(JSON.stringify([trackId, tidalId, metadata.responseId])))
+      found.set(trackId, {
+        kind: 'sonovault',
+        tidalId,
+        jobId: metadata.jobId,
+        sonovaultResponseId: metadata.responseId,
+      })
+  return found
+}
+
+/**
+ * The TIDAL ID of each track among `ids` that has one, by the rule a
+ * track's similar-tracks read follows: TIDAL's own match, else a verified
+ * Sonovault record's. Tracks without one are left out.
+ */
+export async function trackTidalIds(
+  database: Pick<typeof db, 'select'>,
+  ids: readonly string[],
+): Promise<Map<string, string>> {
+  const found = new Map<string, string>()
+  if (!ids.length) return found
+  const rows = await database
+    .select({ id: mediaItem.id, native: currentTidalReference('track') })
+    .from(mediaItem)
+    .where(
+      and(
+        inArray(mediaItem.id, [...ids]),
+        eq(mediaItem.mediaType, 'track'),
+        sql`${mediaItem.metadata}->>'legacyHidden' is distinct from 'true'`,
+      ),
+    )
+  const open: string[] = []
+  for (const row of rows) {
+    const native = SeedReferenceSchema.parse(row.native)
+    if (native.count === 1 && native.tidalId) found.set(row.id, native.tidalId)
+    else if (native.count === 0) open.push(row.id)
   }
+  for (const [id, source] of await sonovaultTidalIds(database, open))
+    found.set(id, source.tidalId)
+  return found
 }
 
 /**
@@ -306,7 +372,7 @@ async function similarTarget(
           sonovaultResponseId: null,
         }
       : kind === 'track' && native.count === 0
-        ? await sonovaultTidalId(database, id)
+        ? ((await sonovaultTidalIds(database, [id])).get(id) ?? null)
         : null
   return {
     title: target.title.trim(),

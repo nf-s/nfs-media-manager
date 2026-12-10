@@ -21,8 +21,12 @@ import {
   TIDAL_SIMILAR_TASK,
   TIDAL_TRACK_MATCH_TASK,
 } from '@repo/schemas/tidal'
+import {
+  LASTFM_PLAYLIST_EXPLORE_TASK,
+  TIDAL_PLAYLIST_EXPLORE_TASK,
+} from '@repo/schemas/playlist-explore'
 import { db } from '@/lib/db'
-import { playlist } from '@/schemas/db'
+import { libraryPlaylist, playlist } from '@/schemas/db'
 
 const SubjectRowSchema = z.object({
   id: z.string(),
@@ -61,11 +65,24 @@ export function jobSubjectId(options: Record<string, unknown>): string | null {
   }
 }
 
+/** The playlist a playlist Explore read is for, by the table it is in. */
+function jobExplorePlaylistId(
+  options: Record<string, unknown>,
+  kind: 'playlist' | 'library-playlist',
+) {
+  const task = getJobTask(options)
+  return (task === TIDAL_PLAYLIST_EXPLORE_TASK ||
+    task === LASTFM_PLAYLIST_EXPLORE_TASK) &&
+    options.playlistKind === kind
+    ? text(options.playlistId)
+    : null
+}
+
 function jobPlaylistSubjectId(options: Record<string, unknown>) {
   return getJobTask(options) === SOUNDCHARTS_SNAPSHOT_TASK ||
     getJobTask(options) === SPOTIFY_LISTING_TASK
     ? text(options.playlistId)
-    : null
+    : jobExplorePlaylistId(options, 'playlist')
 }
 
 async function readMediaSubjects(ids: string[]) {
@@ -105,6 +122,20 @@ async function readPlaylistSubjects(ids: string[]) {
   )
 }
 
+async function readLibraryPlaylistSubjects(ids: string[]) {
+  if (!ids.length) return new Map<string, JobSubject>()
+  const rows = await db
+    .select({ id: libraryPlaylist.id, title: libraryPlaylist.name })
+    .from(libraryPlaylist)
+    .where(inArray(libraryPlaylist.id, ids))
+  return new Map(
+    rows.map((row): [string, JobSubject] => [
+      row.id,
+      { title: row.title, artists: null },
+    ]),
+  )
+}
+
 /** Adds current subjects to task jobs using one query per subject kind. */
 export async function withJobSubjects(jobs: Job[]): Promise<Job[]> {
   const mediaIds = [
@@ -113,15 +144,33 @@ export async function withJobSubjects(jobs: Job[]): Promise<Job[]> {
   const playlistIds = [
     ...new Set(jobs.flatMap((job) => jobPlaylistSubjectId(job.options) ?? [])),
   ]
-  if (!mediaIds.length && !playlistIds.length) return jobs
-  const [subjects, playlists] = await Promise.all([
+  const libraryPlaylistIds = [
+    ...new Set(
+      jobs.flatMap(
+        (job) => jobExplorePlaylistId(job.options, 'library-playlist') ?? [],
+      ),
+    ),
+  ]
+  if (!mediaIds.length && !playlistIds.length && !libraryPlaylistIds.length)
+    return jobs
+  const [subjects, playlists, libraryPlaylists] = await Promise.all([
     readMediaSubjects(mediaIds),
     readPlaylistSubjects(playlistIds),
+    readLibraryPlaylistSubjects(libraryPlaylistIds),
   ])
   return jobs.map((job) => {
     const playlistId = jobPlaylistSubjectId(job.options)
     if (playlistId)
       return { ...job, subject: playlists.get(playlistId) ?? null }
+    const libraryPlaylistId = jobExplorePlaylistId(
+      job.options,
+      'library-playlist',
+    )
+    if (libraryPlaylistId)
+      return {
+        ...job,
+        subject: libraryPlaylists.get(libraryPlaylistId) ?? null,
+      }
     const id = jobSubjectId(job.options)
     return id ? { ...job, subject: subjects.get(id) ?? null } : job
   })

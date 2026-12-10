@@ -507,6 +507,8 @@ async function readPlaylistSummaries(
       publicEntries: row.public_snapshot
         ? publicPlaylistEntries(row.id, sql`${row.public_version}`)
         : undefined,
+      /** The public snapshot `publicEntries` lists, as the owner chose it. */
+      publicVersion: row.public_snapshot ? row.public_version : null,
     }
   })
   const byId = new Map(summaries.map((row) => [row.summary.id, row]))

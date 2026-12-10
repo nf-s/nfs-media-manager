@@ -100,6 +100,10 @@ import {
   TidalTrackMatchParamsSchema,
 } from '@repo/schemas/tidal'
 import {
+  LASTFM_PLAYLIST_EXPLORE_TASK,
+  TIDAL_PLAYLIST_EXPLORE_TASK,
+} from '@repo/schemas/playlist-explore'
+import {
   SONOVAULT_SIMILAR_LOOKUP_TASK,
   SONOVAULT_TRACK_LOOKUP_TASK,
   SonovaultTrackLookupParamsSchema,
@@ -329,6 +333,12 @@ import {
   runLastfmSimilarHops,
   runTidalSimilarHops,
 } from '@/services/similar-hops'
+import {
+  prepareLastfmPlaylistExplore,
+  prepareTidalPlaylistExplore,
+  runLastfmPlaylistExplore,
+  runTidalPlaylistExplore,
+} from '@/services/playlist-explore'
 import {
   prepareLastfmSonovaultLookup,
   prepareLastfmSpotifyLookup,
@@ -1922,6 +1932,10 @@ export interface TaskJobContext extends LastfmSyncJobContext {
 
 type TaskJobDefinition = {
   provider: string | ((options: Record<string, JsonValue>) => string | null)
+  /**
+   * True runs the task in the request that creates it; false queues it even
+   * when its provider runs its other jobs in the request (`runsInRequest`).
+   */
   runsInRequest?: boolean
   /** Checkpointed work returns to the queue under its original job ID. */
   continueSameJob?: boolean
@@ -2200,6 +2214,26 @@ const taskJobs = new Map<string, TaskJobDefinition>([
       runsInRequest: true,
       prepare: prepareLastfmSimilarHops,
       run: runLastfmSimilarHops,
+    },
+  ],
+  [
+    TIDAL_PLAYLIST_EXPLORE_TASK,
+    {
+      provider: 'tidal',
+      // A playlist's lists take minutes: queued, a chunk per invocation.
+      runsInRequest: false,
+      continueSameJob: true,
+      prepare: prepareTidalPlaylistExplore,
+      run: runTidalPlaylistExplore,
+    },
+  ],
+  [
+    LASTFM_PLAYLIST_EXPLORE_TASK,
+    {
+      provider: 'lastfm',
+      continueSameJob: true,
+      prepare: prepareLastfmPlaylistExplore,
+      run: runLastfmPlaylistExplore,
     },
   ],
   [
@@ -2640,7 +2674,7 @@ export async function createTaskJob(
   }
   const prepared = await definition.prepare(userId, input)
   const inRequest =
-    definition.runsInRequest === true ||
+    definition.runsInRequest ??
     (plugin?.manifest.runsInRequest === true &&
       !(scheduling.queueForBrowse === true && task === TIDAL_TRACK_MATCH_TASK))
   const trackSearch =
@@ -4094,6 +4128,8 @@ export async function jobSortField(query: JobListQuery) {
     when ${TIDAL_SIMILAR_TASK} then concat_ws(' · ', concat('TIDAL similar ', coalesce(${table.options}->>'kind', 'track'), 's'), nullif(btrim(${table.options}->>'itemTitle'), ''))
     when ${TIDAL_SIMILAR_HOPS_TASK} then concat_ws(' · ', 'TIDAL two hops', nullif(btrim(${table.options}->>'itemTitle'), ''))
     when ${LASTFM_SIMILAR_HOPS_TASK} then concat_ws(' · ', 'Last.fm two hops', nullif(btrim(${table.options}->>'itemTitle'), ''))
+    when ${TIDAL_PLAYLIST_EXPLORE_TASK} then concat_ws(' · ', 'TIDAL playlist Explore', nullif(btrim(${table.options}->>'playlistTitle'), ''))
+    when ${LASTFM_PLAYLIST_EXPLORE_TASK} then concat_ws(' · ', 'Last.fm playlist Explore', nullif(btrim(${table.options}->>'playlistTitle'), ''))
     when ${SPOTIFY_SIMILAR_LOOKUP_TASK} then 'Spotify search · similar'
     when ${SONOVAULT_SIMILAR_LOOKUP_TASK} then 'Sonovault lookup · similar'
     else (select m.title from scrape_job_item i join media_item m on m.id = i.media_item_id
