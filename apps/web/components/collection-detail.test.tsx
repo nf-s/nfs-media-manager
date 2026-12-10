@@ -781,6 +781,15 @@ test('a wide roster List shows the album match in the tags column', async (t) =>
   })
   const hasClass = (node: TestNode, name: string) =>
     (node.getAttribute('class') ?? '').split(' ').includes(name)
+  const memberRow = () =>
+    screen.find(
+      'DIV',
+      (node) =>
+        hasClass(node, 'ds-row') && node.textContent.includes('Member 2'),
+    )
+  // The rows arrive after the head, however many turns that takes.
+  const deadline = Date.now() + 10_000
+  while (!memberRow() && Date.now() < deadline) await act(async () => flush())
   const list = screen.find('DIV', (node) => hasClass(node, 'ds-list'))
   assert.ok(list)
   assert.equal(list.getAttribute('data-compact'), null)
@@ -789,10 +798,7 @@ test('a wide roster List shows the album match in the tags column', async (t) =>
   assert.match(head.textContent, /Album match/)
   assert.doesNotMatch(head.textContent, /Tags/)
   assert.equal(head.getAttribute('data-action'), null)
-  const row = screen.find(
-    'DIV',
-    (node) => hasClass(node, 'ds-row') && node.textContent.includes('Member 2'),
-  )
+  const row = memberRow()
   assert.ok(row)
   assert.equal(row.getAttribute('data-action'), null)
   const tags = row

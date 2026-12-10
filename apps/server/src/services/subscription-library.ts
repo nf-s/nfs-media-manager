@@ -62,7 +62,6 @@ import { inheritedMixTags, mixPageMetadata } from './mix-library-metadata'
 import { storedMixEpisodeMetadata } from './stored-mix-episode-metadata'
 import { matchingTagNames } from './music-tags'
 import { normalizedTagSql, normalizeTagName } from './tag-state'
-import { loadTracks } from './tracks'
 
 // Every query reads stored rows only and makes no provider requests. In SQL,
 // `i` is a subscription_item and `s` its subscription_source. A row belongs
@@ -888,6 +887,9 @@ async function mixTracklist(id: string) {
   `)
     ).rows,
   )
+  // Loaded on use: a module-level import of tracks changes the order the
+  // subscription sync modules load in.
+  const { loadTracks } = await import('./tracks')
   const items = new Map(
     (await loadTracks([...new Set(rows.map((row) => row.id))])).map((item) => [
       item.id,
