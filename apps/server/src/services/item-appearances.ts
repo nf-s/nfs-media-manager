@@ -272,6 +272,100 @@ const sortColumns = {
   type: typeOrder,
   trackCount: sql`item_track_count`,
   albumCount: sql`item_album_count`,
+  playlistTracks: sql`playlist_track_count`,
+  subscribers: sql`subscriber_count`,
+  position: sql`position`,
+  enteredAt: sql`entered_at`,
+}
+
+/**
+ * A row's stored figures, the values its columns show and sort by: the
+ * playlist's tracks (an imported playlist's library tracks, a playlist made
+ * in the app's track entries, and for an outside playlist its latest
+ * complete public snapshot, else the total its Soundcharts source or the
+ * placement last reported), its subscribers (the snapshot's playlist
+ * metadata or its Soundcharts source, whichever is newer, else the
+ * placement), and for a
+ * track the position and entry date of its latest stored placement.
+ * Collections hold albums, so they have no track figure. A library row's
+ * tracks are counted here only to sort by them; otherwise its page row
+ * reads them from its summary. Nothing here asks a provider.
+ */
+function measuredRelation(kind: AppearanceSubject, sortsByTracks: boolean) {
+  const placements = kind !== 'film'
+  return sql`
+    measured as (
+      select d.*,
+        -- The newer of the snapshot's metadata and the source, as the playlist page reads it.
+        coalesce(
+          case when source.observed_at > snapshot.observed_at
+            then coalesce(source.subscriber_count, snapshot.subscriber_count)
+            else coalesce(snapshot.subscriber_count, source.subscriber_count) end,
+          ${placements ? sql`placement.subscriber_count` : sql`null`}) as subscriber_count,
+        case
+          when d.entity = 'playlist' and not d.in_library
+            then coalesce(snapshot.total, source.track_count,
+              ${placements ? sql`placement.reported_count` : sql`null`})
+          ${
+            sortsByTracks
+              ? sql`when d.entity = 'playlist' then (
+            select count(*)::int from playlist_item pi
+            join library_track lt on lt.media_item_id = pi.media_item_id
+            where pi.playlist_id = d.id)`
+              : sql``
+          }
+          ${
+            sortsByTracks && kind !== 'album'
+              ? sql`when d.entity = 'library-playlist' and d.appearance_type = 'playlist' then (
+            select count(*)::int from library_playlist_entry e where ${listedEntry(sql`d.id`)})`
+              : sql``
+          }
+        end as playlist_track_count,
+        ${kind === 'track' ? sql`placement.position` : sql`null::int`} as position,
+        ${kind === 'track' ? sql`placement.entered_at` : sql`null::timestamptz`} as entered_at
+      from described d
+      left join lateral (
+        select (o.details->>'subscriberCount')::bigint as subscriber_count,
+          (o.details->>'trackCount')::int as track_count, o.observed_at
+        from catalog_observation o
+        where d.entity = 'playlist' and o.target_kind = 'playlist' and o.target_id = d.id
+          and o.provider = 'soundcharts' and o.operation = 'soundcharts-playlist-source'
+        order by o.observed_at desc, o.id desc
+        limit 1
+      ) source on true
+      left join lateral (
+        select latest.total,
+          (marker.details->'playlistMetadata'->>'subscriberCount')::bigint as subscriber_count,
+          marker.observed_at
+        from playlist p
+        cross join lateral (${latestPublicPlaylistSnapshot(sql`p.id`, publicPlaylistOnly)}) latest
+        left join lateral (
+          select o.details, o.observed_at from catalog_observation o
+          where o.target_kind = 'playlist' and o.target_id = p.id
+            and o.operation = 'playlist-contents' and o.relationship_role = 'playlist_snapshot'
+            and o.details->>'version' = latest.version
+          limit 1
+        ) marker on true
+        where d.entity = 'playlist' and not d.in_library and p.id = d.id
+      ) snapshot on true
+      ${
+        placements
+          ? sql`left join lateral (
+        select o.position, (o.details->>'enteredAt')::timestamptz as entered_at,
+          (o.details->>'subscriberCount')::bigint as subscriber_count,
+          (o.details->>'reportedCount')::int as reported_count
+        from catalog_observation o
+        where d.entity = 'playlist' ${kind === 'track' ? sql`` : sql`and not d.in_library`}
+          and o.target_kind = 'playlist' and o.target_id = d.id
+          and o.provider = 'soundcharts' and o.operation = 'soundcharts-placement'
+          and o.relationship_role = 'playlist_placement' and o.subject_kind = 'track'
+          and o.subject_id in (select address from item_tracks)
+        order by o.observed_at desc, o.id desc
+        limit 1
+      ) placement on true`
+          : sql``
+      }
+    )`
 }
 
 const AppearanceRowsSchema = z.array(
@@ -283,6 +377,10 @@ const AppearanceRowsSchema = z.array(
     in_library: z.boolean(),
     item_track_count: z.number().int(),
     item_album_count: z.number().int(),
+    playlist_track_count: z.number().int().nullable(),
+    subscriber_count: z.coerce.number().int().nullable(),
+    position: z.number().int().nullable(),
+    entered_at: z.string().nullable(),
     library_count: z.coerce.number().int(),
     outside_count: z.coerce.number().int(),
   }),
@@ -334,16 +432,17 @@ async function readAppearanceRows(
       where coalesce(p.name, lp.name, series.name) is not null
         and (g.entity <> 'playlist' or ${visiblePlaylists})
         ${query.q ? sql`and coalesce(p.name, lp.name, series.name) ilike ${`%${query.q.replace(/[\\%_]/g, '\\$&')}%`}` : sql``}
-    ), counted as (
+    ), ${measuredRelation(kind, query.sortBy === 'playlistTracks')}, counted as (
       select *, count(*) filter (where in_library) over () as library_count,
         count(*) filter (where not in_library) over () as outside_count
-      from described
+      from measured
     ), scoped as (
       select * from counted
       ${scope === 'all' ? sql`` : sql`where in_library = ${scope === 'library'}`}
     )
     select entity, id, appearance_type, series_id, in_library, item_track_count,
-      item_album_count, library_count, outside_count
+      item_album_count, playlist_track_count, subscriber_count, position,
+      ${isoTimestamp(sql`entered_at`)} as entered_at, library_count, outside_count
     from scoped
     order by ${sortColumns[query.sortBy]} ${direction} nulls last, lower(name), entity, id
     limit ${query.size} offset ${(query.page - 1) * query.size}
@@ -452,6 +551,23 @@ async function loadPlaylists(rows: z.infer<typeof AppearanceRowsSchema>) {
   return [...library, ...outside]
 }
 
+/**
+ * A library row's tracks when the SQL did not count them: an imported
+ * playlist's library tracks and a playlist made in the app's track entries,
+ * the numbers the SQL counts to sort by them.
+ */
+function libraryTrackCount(
+  kind: AppearanceSubject,
+  row: z.infer<typeof AppearanceRowsSchema>[number],
+  summary: PlaylistSummary,
+) {
+  if (!row.in_library) return null
+  if (row.entity === 'playlist') return summary.trackCount
+  if (row.entity === 'library-playlist' && kind !== 'album')
+    return summary.itemCount ?? null
+  return null
+}
+
 const SubjectRowsSchema = z.array(z.object({ id: z.string() }))
 
 /** The item's current ID, or 404 when it is not an item of that kind. */
@@ -518,6 +634,11 @@ export async function listItemAppearances(
         seriesId: row.series_id,
         itemTrackCount: film ? null : row.item_track_count,
         itemAlbumCount: film ? null : row.item_album_count,
+        playlistTrackCount:
+          row.playlist_track_count ?? libraryTrackCount(kind, row, summary),
+        subscriberCount: row.subscriber_count,
+        position: row.position,
+        enteredAt: row.entered_at,
       },
     ]
   })

@@ -190,8 +190,17 @@ function PlacementLookup({ trackId }: { trackId: string }) {
   )
 }
 
-/** Look up a track's public playlists; nothing is read from Soundcharts before. */
-export function PublicPlaylistLookup({ trackId }: { trackId: string }) {
+/**
+ * Look up a track's public playlists; nothing is read from Soundcharts
+ * before. `onLookUp` runs on the click.
+ */
+export function PublicPlaylistLookup({
+  trackId,
+  onLookUp,
+}: {
+  trackId: string
+  onLookUp: () => void
+}) {
   const [started, setStarted] = useState(false)
   return (
     <Section title="Public playlists">
@@ -201,7 +210,13 @@ export function PublicPlaylistLookup({ trackId }: { trackId: string }) {
         <>
           <p className="ds-help">Looking up uses Soundcharts credits.</p>
           <Toolbar>
-            <Button type="button" onClick={() => setStarted(true)}>
+            <Button
+              type="button"
+              onClick={() => {
+                setStarted(true)
+                onLookUp()
+              }}
+            >
               Look up public playlists
             </Button>
           </Toolbar>

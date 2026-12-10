@@ -116,16 +116,34 @@ export async function seedSoundcharts(
     object: seed,
     errors: [],
   })
+  // Two more public playlists, known only from the placement: one with its
+  // reported size and subscribers, one with subscribers and no size.
+  const lateShift = {
+    uuid: 'cccc0000-0000-4000-8000-000000000005',
+    name: 'Harbour Late Shift',
+    platform: 'spotify',
+    identifier: 'pvPublicLateShift0001',
+    curatorName: 'Late Shift Radio',
+    latestTrackCount: 62,
+    latestSubscriberCount: 128_400,
+  }
+  const commute = {
+    uuid: 'cccc0000-0000-4000-8000-000000000006',
+    name: 'Quiet Commute',
+    platform: 'spotify',
+    identifier: 'pvPublicCommute000001',
+    curatorName: 'Commute Notes',
+    latestSubscriberCount: 3_150,
+  }
+  const enteredAt = new Date(observedAt.getTime() - 30 * 86_400_000)
   const placementResponseId = await retain(placementJobId, 2, {
     related: seed,
-    items: [
-      {
-        playlist: holder,
-        position: 1,
-        positionDate: sourceObservedAt.toISOString(),
-      },
-    ],
-    page: { offset: 0, limit: 20, next: null, total: 1 },
+    items: [holder, lateShift, commute].map((playlist, index) => ({
+      playlist,
+      position: [1, 14, 3][index],
+      positionDate: sourceObservedAt.toISOString(),
+    })),
+    page: { offset: 0, limit: 20, next: null, total: 3 },
     errors: [],
   })
   await publishSoundchartsPlacements({
@@ -133,7 +151,7 @@ export async function seedSoundcharts(
     recordingId,
     platform: 'spotify',
     offset: 0,
-    total: 1,
+    total: 3,
     nextOffset: null,
     observedAt,
     jobId: placementJobId,
@@ -152,11 +170,39 @@ export async function seedSoundcharts(
         reportedTrackCount: 4,
         sourceObservedAt,
       },
+      {
+        providerPlaylistId: lateShift.uuid,
+        platformPlaylistId: lateShift.identifier,
+        title: lateShift.name,
+        curator: lateShift.curatorName,
+        artworkUrl: null,
+        sourceUrl: null,
+        territory: null,
+        reportedPosition: 14,
+        reportedTrackCount: lateShift.latestTrackCount,
+        subscriberCount: lateShift.latestSubscriberCount,
+        trackCount: lateShift.latestTrackCount,
+        enteredAt: enteredAt.toISOString(),
+        sourceObservedAt,
+      },
+      {
+        providerPlaylistId: commute.uuid,
+        platformPlaylistId: commute.identifier,
+        title: commute.name,
+        curator: commute.curatorName,
+        artworkUrl: null,
+        sourceUrl: null,
+        territory: null,
+        reportedPosition: 3,
+        reportedTrackCount: null,
+        subscriberCount: commute.latestSubscriberCount,
+        sourceObservedAt,
+      },
     ],
   })
 
   const page = await getSoundchartsPlacements(track.id, 'spotify', 0)
-  const publicPlaylist = page.items[0]
+  const publicPlaylist = page.items.find((item) => item.name === playlistName)
   if (!publicPlaylist)
     throw new Error('Could not seed the public playlist preview.')
   const playlistId = publicPlaylist.playlistId

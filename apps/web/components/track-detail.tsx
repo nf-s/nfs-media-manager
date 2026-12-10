@@ -87,7 +87,6 @@ import { TrackSonovaultSource } from './sonovault-track-lookup'
 import TrackAlbums from './track-albums'
 import TrackAppearanceSection from './track-playlist-additions'
 import { ItemAppearances } from './item-appearances'
-import { PublicPlaylistLookup } from './public-playlist-appearances'
 import { SimilarItems, useSimilarTrackOverviewMatch } from './similar-items'
 import { SimilarTrackMatchReviewAction } from './similar-track-match-review'
 import { ProviderSources } from './provider-sources'
@@ -972,9 +971,7 @@ function TrackDetailContent({
         </TabsContent>
         <TabsContent value="appearances">
           <TrackAppearanceSection track={item} onResolved={openResolvedTrack}>
-            <ItemAppearances subject="track" id={item.id}>
-              <PublicPlaylistLookup trackId={item.id} />
-            </ItemAppearances>
+            <ItemAppearances subject="track" id={item.id} />
           </TrackAppearanceSection>
         </TabsContent>
         <TabsContent value="similar">

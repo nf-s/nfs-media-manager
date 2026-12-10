@@ -1,6 +1,6 @@
 'use client'
 
-import { useDeferredValue, useState, type ReactNode } from 'react'
+import { useDeferredValue, useState } from 'react'
 import {
   ItemAppearancePageSchema,
   type AppearanceSubject,
@@ -21,7 +21,12 @@ import {
   TableRow,
   TableState,
 } from '@repo/ui/components/ui/table'
-import { formatCount, formatItemCount } from '@repo/ui/lib/format'
+import {
+  formatCount,
+  formatDate,
+  formatDateTime,
+  formatItemCount,
+} from '@repo/ui/lib/format'
 import { useVirtualTable } from '@/hooks/useVirtualTable'
 import { fetchApiData } from '@/utils/api'
 import { itemAppearancesKey } from '@/utils/item-appearances'
@@ -32,6 +37,7 @@ import {
   useCollectionMemberships,
 } from './media-collection-memberships'
 import { SourcePopover } from './metadata-source-control'
+import { PublicPlaylistLookup } from './public-playlist-appearances'
 import { ReadButton } from './read-button'
 import { useConfig } from './providers'
 import {
@@ -85,11 +91,45 @@ const typeLabels: Record<AppearanceType, string> = {
   series: 'Series',
 }
 
-/** The item's own entries in a row: how many of its tracks and albums it holds. */
+/**
+ * The item's own entries in a row (how many of its tracks and albums it
+ * holds) and the stored figures of a public playlist: its subscribers and,
+ * for a track, the track's position and the date it was added.
+ */
 type ItemColumn = TableColumn & {
-  key: 'itemTracks' | 'itemAlbums' | 'listedAs'
-  sort: Extract<ItemAppearanceSort, 'trackCount' | 'albumCount'> | null
+  key:
+    | 'itemTracks'
+    | 'itemAlbums'
+    | 'listedAs'
+    | 'subscribers'
+    | 'position'
+    | 'enteredAt'
+  sort: ItemAppearanceSort | null
 }
+
+const subscriberColumn: ItemColumn = {
+  key: 'subscribers',
+  label: 'Subscribers',
+  width: 110,
+  sort: 'subscribers',
+}
+
+/** The item columns that hold a number, aligned to the end. */
+const itemNumericColumns = new Set<string>([
+  'itemTracks',
+  'itemAlbums',
+  'subscribers',
+  'position',
+])
+
+/** Sorts whose first click orders from the highest value. */
+const descendingSorts = new Set<ItemAppearanceSort>([
+  'trackCount',
+  'albumCount',
+  'playlistTracks',
+  'subscribers',
+  'enteredAt',
+])
 
 function itemColumns(subject: AppearanceSubject): readonly ItemColumn[] {
   if (subject === 'artist')
@@ -106,6 +146,7 @@ function itemColumns(subject: AppearanceSubject): readonly ItemColumn[] {
         width: 100,
         sort: 'albumCount',
       },
+      subscriberColumn,
     ]
   if (subject === 'album')
     return [
@@ -115,16 +156,43 @@ function itemColumns(subject: AppearanceSubject): readonly ItemColumn[] {
         width: 100,
         sort: 'trackCount',
       },
+      subscriberColumn,
     ]
   if (subject === 'track')
-    return [{ key: 'listedAs', label: 'Listed as', width: 120, sort: null }]
+    return [
+      { key: 'listedAs', label: 'Listed as', width: 120, sort: null },
+      subscriberColumn,
+      { key: 'position', label: 'Position', width: 90, sort: 'position' },
+      {
+        key: 'enteredAt',
+        label: 'Date added',
+        width: 120,
+        sort: 'enteredAt',
+        defaultVisible: false,
+      },
+    ]
   return []
 }
 
-/** A row's own sort, where the endpoint orders by that column. */
-const playlistSorts: Partial<
-  Record<PlaylistColumn['key'], ItemAppearanceSort>
-> = { name: 'name', type: 'type' }
+/**
+ * A row's own sort, where the endpoint orders by that column. The playlist's
+ * tracks sort the column that shows them: the count of a track or artist,
+ * whose noun is tracks, and Tracks of an album.
+ */
+function playlistSort(
+  subject: AppearanceSubject,
+  key: PlaylistColumn['key'],
+): ItemAppearanceSort | null {
+  if (key === 'name' || key === 'type') return key
+  if (key === tracksColumn(subject)) return 'playlistTracks'
+  return null
+}
+
+/** The column that shows the playlist's tracks; none for a film. */
+function tracksColumn(subject: AppearanceSubject) {
+  if (subject === 'film') return null
+  return subject === 'album' ? 'tracks' : 'count'
+}
 
 type AppearanceColumn =
   | (PlaylistColumn & { sort: ItemAppearanceSort | null })
@@ -137,7 +205,12 @@ function appearanceColumns(
   // have no menu.
   const playlist = playlistColumnsFor(subjectLibraries[subject])
     .filter((column) => column.key !== 'savedView' && column.key !== 'actions')
-    .map((column) => ({ ...column, sort: playlistSorts[column.key] ?? null }))
+    .map((column) => ({
+      ...column,
+      sort: playlistSort(subject, column.key),
+      // An album's count is its albums, so its playlists' tracks show in Tracks.
+      ...(column.key === tracksColumn(subject) && { defaultVisible: true }),
+    }))
   const source = playlist.findIndex((column) => column.key === 'source')
   return [
     ...playlist.slice(0, source + 1),
@@ -159,10 +232,32 @@ function ItemValue({
   row: ItemAppearance
 }) {
   if (column === 'listedAs') return listedAs(row)
+  if (column === 'enteredAt')
+    return row.enteredAt ? (
+      <time dateTime={row.enteredAt} title={formatDateTime(row.enteredAt)}>
+        {formatDate(row.enteredAt)}
+      </time>
+    ) : (
+      <EmptyValue />
+    )
   const count =
-    column === 'itemTracks' ? row.itemTrackCount : row.itemAlbumCount
-  if (!count) return <EmptyValue />
+    column === 'subscribers'
+      ? row.subscriberCount
+      : column === 'position'
+        ? row.position
+        : column === 'itemTracks'
+          ? row.itemTrackCount
+          : row.itemAlbumCount
+  // A stored zero is a value; only a count the item has none of is empty.
+  if (count === null || (count === 0 && column.startsWith('item')))
+    return <EmptyValue />
   return formatCount(count)
+}
+
+/** The playlist's tracks as stored, the value the column sorts by; empty when none were stored. */
+function PlaylistTrackCount({ row }: { row: ItemAppearance }) {
+  if (row.playlistTrackCount === null) return <EmptyValue />
+  return formatCount(row.playlistTrackCount)
 }
 
 /** A collection or series row opens its collection; a playlist opens itself. */
@@ -227,12 +322,9 @@ function MembershipSources({
 export function ItemAppearances({
   subject,
   id,
-  children,
 }: {
   subject: AppearanceSubject
   id: string
-  /** Below the table: actions that add to or look up the item's lists. */
-  children?: ReactNode
 }) {
   const { apiBaseUrl } = useConfig()
   const [search, setSearch] = useState('')
@@ -282,19 +374,30 @@ export function ItemAppearances({
     if (sortBy === key) setDirection(direction === 'asc' ? 'desc' : 'asc')
     else {
       setSortBy(key)
-      setDirection(
-        key === 'trackCount' || key === 'albumCount' ? 'desc' : 'asc',
-      )
+      setDirection(descendingSorts.has(key) ? 'desc' : 'asc')
     }
   }
+  // Looking up turns on the outside rows, as the filter would, so the stored
+  // ones show at once and the table reads again when the lookup stores new
+  // ones; the reader can turn the filter off again.
+  function showOutside() {
+    setScope((current) =>
+      current.scope === 'library' ? { ...current, scope: 'all' } : current,
+    )
+  }
+  const lookup = subject === 'track' && (
+    <PublicPlaylistLookup key="lookup" trackId={id} onLookUp={showOutside} />
+  )
   const sorting = { sortBy, direction, onSort: sort }
   // The counts follow the search, so only an unsearched list says the item
   // is in nothing.
+  // The lookup's key keeps it mounted when its first rows replace the
+  // empty state.
   if (!q && counts && counts.library + counts.outside === 0)
     return (
       <>
         <State title="In no playlist or collection" />
-        {children}
+        {lookup}
       </>
     )
   return (
@@ -349,8 +452,7 @@ export function ItemAppearances({
               {shown.map((column) => {
                 const align =
                   playlistNumericColumns.has(column.key) ||
-                  column.key === 'itemTracks' ||
-                  column.key === 'itemAlbums'
+                  itemNumericColumns.has(column.key)
                     ? 'end'
                     : undefined
                 return column.sort ? (
@@ -420,15 +522,31 @@ export function ItemAppearances({
                       </TableCell>
                     ) : column.key === 'itemTracks' ||
                       column.key === 'itemAlbums' ||
-                      column.key === 'listedAs' ? (
+                      column.key === 'listedAs' ||
+                      column.key === 'subscribers' ||
+                      column.key === 'position' ||
+                      column.key === 'enteredAt' ? (
                       <TableCell
                         key={column.key}
-                        align={column.key === 'listedAs' ? undefined : 'end'}
+                        align={
+                          itemNumericColumns.has(column.key) ? 'end' : undefined
+                        }
                       >
                         <ItemValue column={column.key} row={row} />
                       </TableCell>
                     ) : column.key === 'actions' ||
-                      column.key === 'savedView' ? null : (
+                      column.key === 'savedView' ? null : column.key ===
+                        tracksColumn(subject) &&
+                      // An imported playlist's Tracks link to its tracks, as on Playlists.
+                      !(
+                        column.key === 'tracks' &&
+                        row.inLibrary &&
+                        row.entity === 'playlist'
+                      ) ? (
+                      <TableCell key={column.key} align="end">
+                        <PlaylistTrackCount row={row} />
+                      </TableCell>
+                    ) : (
                       <TableCell
                         key={column.key}
                         align={
@@ -451,7 +569,7 @@ export function ItemAppearances({
           </TableBody>
         </table>
       </SecondaryTableScroll>
-      {children}
+      {lookup}
     </>
   )
 }

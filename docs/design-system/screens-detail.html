@@ -662,10 +662,25 @@
           tracks: 58,
           own: [2, ''],
           outside: true,
+          subscribers: '128,400',
+          position: 14,
           updated: '2026-09-02',
         },
+        {
+          title: 'Quiet Commute',
+          kind: 'playlist',
+          seed: 9,
+          type: 'Playlist',
+          source: 'spotify',
+          tracks: null,
+          own: [1, ''],
+          outside: true,
+          subscribers: '3,150',
+          position: 3,
+          updated: null,
+        },
       ]
-      const appearsTable = (own) =>
+      const appearsTable = (own, track = false) =>
         `<div class="ds-table-wrap">${table(
           [
             {
@@ -696,8 +711,37 @@
                     ? 'Track'
                     : 'Album',
             })),
-            { h: 'Tracks', sort: '', end: true, w: 80, c: (r) => r.tracks },
-            { h: 'Updated', sort: 'descending', w: 110, c: (r) => r.updated },
+            {
+              h: 'Subscribers',
+              sort: '',
+              end: true,
+              w: 110,
+              c: (r) => r.subscribers ?? D.EMPTY,
+            },
+            ...(track
+              ? [
+                  {
+                    h: 'Position',
+                    sort: '',
+                    end: true,
+                    w: 90,
+                    c: (r) => r.position ?? D.EMPTY,
+                  },
+                ]
+              : []),
+            {
+              h: 'Tracks',
+              sort: '',
+              end: true,
+              w: 80,
+              c: (r) => r.tracks ?? D.EMPTY,
+            },
+            {
+              h: 'Updated',
+              sort: 'descending',
+              w: 110,
+              c: (r) => r.updated ?? D.EMPTY,
+            },
           ],
           appearsRows,
           { columnFilters: true },
@@ -708,7 +752,7 @@
         filters: true,
         columns: true,
         tools: D.scopeToggle(true),
-        count: '5 playlists and collections',
+        count: '6 playlists and collections',
       })
       const albumAppears = embedded(
         appearsToolbar + appearsTable([['Album tracks', 0]]),
@@ -716,7 +760,7 @@
       const trackAppears =
         section(
           'Playlists and collections',
-          embedded(appearsToolbar + appearsTable([['Listed as', 1]])),
+          embedded(appearsToolbar + appearsTable([['Listed as', 1]], true)),
           { flush: true },
         ) +
         section(
@@ -1185,8 +1229,9 @@
                 '<b>Appears in is the only place</b> a track, album, artist or film lists the playlists and collections that hold it. No overview, side column or header has a playlist or collection list.',
                 '<b>The table is the Playlists page’s,</b> without Saved view and Actions. After Source come the item’s own counts: Album tracks on an album, Artist tracks and Artist albums on an artist, Listed as on a track (Track, or Album when only its album is listed), none on a film. Type is Playlist, Smart playlist, Collection or Series.',
                 '<b>Outside-library rows</b> come from stored data and show Outside library after the name. The toggle beside the search includes them; the Filters panel has Library scope.',
+                '<b>Stored figures:</b> Subscribers (not on a film) and, on a track, Position, with Date added under Columns; the playlist’s stored tracks show in the count column. Each sorts, and a figure that was never stored is empty, not 0.',
                 '<b>An item in nothing</b> shows the empty state In no playlist or collection.',
-                '<b>A track’s Soundcharts lookup</b> runs only from Look up public playlists, and nothing is read before the click. Its help text says that it uses credits.',
+                '<b>A track’s Soundcharts lookup</b> runs only from Look up public playlists, and nothing is read before the click. Its help text says that it uses credits. The click also turns on Include outside library, so the playlists it finds show without another click.',
                 '<b>A track’s Overview</b> keeps a short Albums section: the albums that hold the track, with View all appearances.',
               ]),
           },

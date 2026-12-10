@@ -75,6 +75,10 @@ function filmAppearances(
         seriesId: null,
         itemTrackCount: null,
         itemAlbumCount: null,
+        playlistTrackCount: null,
+        subscriberCount: null,
+        position: null,
+        enteredAt: null,
       })),
     }),
   ]

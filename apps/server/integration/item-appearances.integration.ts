@@ -734,6 +734,94 @@ it('lists a MusicBrainz series as its collection, or as the series when the libr
   expect(page.scopeCounts).toEqual({ library: 1, outside: 1 })
 })
 
+it('shows an outside playlist’s stored subscribers, tracks, position and entry date, and sorts by them with unknown values last', async () => {
+  const track = await addTrack()
+  const names = {
+    large: unique('Large public'),
+    small: unique('Small public'),
+    unknown: unique('Unknown public'),
+  }
+  const placement = (
+    title: string,
+    reportedPosition: number,
+    reportedTrackCount: number | null,
+    subscriberCount: number | null,
+    enteredAt?: string,
+  ) => ({
+    providerPlaylistId: randomUUID(),
+    platformPlaylistId: nativeId(),
+    title,
+    territory: null,
+    curator: 'Invented curator',
+    artworkUrl: null,
+    sourceUrl: null,
+    reportedPosition,
+    reportedTrackCount,
+    subscriberCount,
+    enteredAt,
+    sourceObservedAt: earlier,
+  })
+  await publishSoundchartsPlacements({
+    ...(await evidence()),
+    itemId: track.id,
+    recordingId: null,
+    platform: 'spotify',
+    offset: 0,
+    total: 3,
+    nextOffset: null,
+    placements: [
+      placement(names.large, 3, 50, 900000, '2026-03-01T00:00:00.000Z'),
+      placement(names.small, 7, 200, 1200),
+      placement(names.unknown, 1, null, null),
+    ],
+  })
+  const figures = (page: ItemAppearancePage) =>
+    page.items.map(
+      ({ name, subscriberCount, playlistTrackCount, position, enteredAt }) => ({
+        name,
+        subscriberCount,
+        playlistTrackCount,
+        position,
+        enteredAt,
+      }),
+    )
+  const large = {
+    name: names.large,
+    subscriberCount: 900000,
+    playlistTrackCount: 50,
+    position: 3,
+    enteredAt: '2026-03-01T00:00:00.000Z',
+  }
+  const small = {
+    name: names.small,
+    subscriberCount: 1200,
+    playlistTrackCount: 200,
+    position: 7,
+    enteredAt: null,
+  }
+  const unknown = {
+    name: names.unknown,
+    subscriberCount: null,
+    playlistTrackCount: null,
+    position: 1,
+    enteredAt: null,
+  }
+
+  const bySubscribers = await appearances('track', track.id, {
+    libraryScope: 'outside',
+    sortBy: 'subscribers',
+    direction: 'desc',
+  })
+  expect(figures(bySubscribers)).toEqual([large, small, unknown])
+
+  const byTracks = await appearances('track', track.id, {
+    libraryScope: 'outside',
+    sortBy: 'playlistTracks',
+    direction: 'desc',
+  })
+  expect(figures(byTracks)).toEqual([small, large, unknown])
+})
+
 it('queues no job', async () => {
   const before = await fixture.$count(schema.scrapeJob)
   for (const { kind, id } of [...subjects]) await appearances(kind, id)

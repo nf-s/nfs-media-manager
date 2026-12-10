@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { before, mock, test } from 'node:test'
-import React from 'react'
+import { before, mock, test, type TestContext } from 'node:test'
+import React, { act } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
   onlineManager,
@@ -11,6 +11,11 @@ import {
 import { SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime'
 import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime'
 import { TrackDetailSchema, type TrackDetail } from '@repo/schemas/tracks'
+import {
+  ItemAppearancePageSchema,
+  ItemAppearanceSchema,
+  type ItemAppearance,
+} from '@repo/schemas/appearances'
 import type { CatalogMembershipResult } from '@repo/schemas/manual-add'
 import {
   SpotifyTrackSearchCandidateSchema,
@@ -1303,4 +1308,399 @@ test('a write that begins while the placeholder is shown removes it, until a lis
     }),
   })
   assert.match(renderView(client, scrobbled.id), /Listed title/)
+})
+
+/**
+ * The web tests have no DOM library. As in the Albums detail test, these few
+ * nodes stand in for the document so React can mount and take a click.
+ */
+class TestNode {
+  childNodes: TestNode[] = []
+  parentNode: TestNode | null = null
+  nodeValue: string | null = null
+  readonly namespaceURI = null
+  readonly style = { setProperty() {}, removeProperty() {} }
+  private readonly attributes = new Map<string, string>()
+  private readonly listeners = new Map<
+    string,
+    Array<(event: unknown) => void>
+  >()
+  constructor(
+    readonly ownerDocument: TestDocument | null,
+    readonly nodeType: number,
+    readonly nodeName: string,
+  ) {}
+  get tagName() {
+    return this.nodeName
+  }
+  get firstChild() {
+    return this.childNodes[0] ?? null
+  }
+  get textContent(): string {
+    return this.nodeValue ?? this.childNodes.map((n) => n.textContent).join('')
+  }
+  set textContent(text: string) {
+    for (const node of this.childNodes) node.parentNode = null
+    this.childNodes = []
+    if (text && this.ownerDocument)
+      this.appendChild(this.ownerDocument.createTextNode(text))
+  }
+  appendChild(node: TestNode) {
+    return this.insertBefore(node, null)
+  }
+  insertBefore(node: TestNode, before: TestNode | null) {
+    node.parentNode?.removeChild(node)
+    const index = before ? this.childNodes.indexOf(before) : -1
+    if (index < 0) this.childNodes.push(node)
+    else this.childNodes.splice(index, 0, node)
+    node.parentNode = this
+    return node
+  }
+  removeChild(node: TestNode) {
+    this.childNodes = this.childNodes.filter((child) => child !== node)
+    node.parentNode = null
+    return node
+  }
+  getAttribute(name: string) {
+    return this.attributes.get(name) ?? null
+  }
+  setAttribute(name: string, value: unknown) {
+    this.attributes.set(name, String(value))
+  }
+  removeAttribute(name: string) {
+    this.attributes.delete(name)
+  }
+  addEventListener(type: string, listener: (event: unknown) => void) {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener])
+  }
+  removeEventListener() {}
+  listensFor(type: string) {
+    return this.listeners.has(type)
+  }
+  /** Delivers an event to this node's listeners, as the root container. */
+  dispatch(type: string, event: unknown) {
+    for (const listener of this.listeners.get(type) ?? []) listener(event)
+  }
+  /** Elements below this one, in document order. */
+  descendants(): TestNode[] {
+    return this.childNodes.flatMap((child) => [child, ...child.descendants()])
+  }
+}
+
+class TestDocument extends TestNode {
+  activeElement = null
+  body = null
+  readonly defaultView = { document: this, HTMLIFrameElement: TestNode }
+  constructor() {
+    super(null, 9, '#document')
+  }
+  /** Every element created, so a test can reach the root container. */
+  readonly elements: TestNode[] = []
+  createElement(name: string) {
+    const element = new TestNode(this, 1, name.toUpperCase())
+    this.elements.push(element)
+    return element
+  }
+  /** The element React listens on for clicks: the root container. */
+  root() {
+    return this.elements.find((element) => element.listensFor('click'))
+  }
+  createElementNS(_namespace: string, name: string) {
+    return this.createElement(name)
+  }
+  createTextNode(text: string) {
+    const node = new TestNode(this, 3, '#text')
+    node.nodeValue = text
+    return node
+  }
+}
+
+/** An outside-library public playlist or a library playlist holding the track. */
+function appearance(overrides: Partial<ItemAppearance> & { id: string }) {
+  return ItemAppearanceSchema.parse({
+    name: overrides.id,
+    source: null,
+    ownerName: null,
+    description: null,
+    artworkUrl: null,
+    spotifyUrl: null,
+    importedAt: null,
+    trackCount: 0,
+    linkedTrackCount: 0,
+    albumCount: 0,
+    durationSec: 0,
+    inLibrary: true,
+    entity: 'playlist',
+    appearanceType: 'playlist',
+    seriesId: null,
+    itemTrackCount: 1,
+    itemAlbumCount: 0,
+    playlistTrackCount: null,
+    subscriberCount: null,
+    position: null,
+    enteredAt: null,
+    ...overrides,
+  })
+}
+
+/** Mounts the track's Appears in tab, answering the API from `answer`. */
+async function mountAppearances(t: TestContext, answer: (url: URL) => unknown) {
+  const testDocument = new TestDocument()
+  // Restored after the root unmounts, which still reads the window.
+  const restores: Array<() => void> = []
+  const testWindow = {
+    event: undefined,
+    document: testDocument,
+    location: {
+      pathname: '/tracks',
+      search: '',
+      href: 'http://localhost:3001/tracks',
+      assign() {},
+    },
+    setTimeout,
+    clearTimeout,
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  const shims: [string, unknown][] = [
+    ['document', testDocument],
+    ['window', testWindow],
+    // Next's Link falls back to a timer when `self` has no idle callback.
+    ['self', testWindow],
+    // Radix Presence reads the animation name of what it shows.
+    ['getComputedStyle', () => ({})],
+    // Radix Tabs focuses its trigger on the next frame.
+    ['requestAnimationFrame', (callback: () => void) => setTimeout(callback)],
+    ['cancelAnimationFrame', clearTimeout],
+    // The table measures its scroller; the viewport keeps its default size.
+    [
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    ],
+  ]
+  for (const [name, value] of shims) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name)
+    Object.defineProperty(globalThis, name, { configurable: true, value })
+    restores.push(() => {
+      if (previous) Object.defineProperty(globalThis, name, previous)
+      else Reflect.deleteProperty(globalThis, name)
+    })
+  }
+  Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
+  restores.push(() =>
+    Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT'),
+  )
+  const { createRoot } = await import('react-dom/client')
+
+  const requests: URL[] = []
+  network.mock.mockImplementation(async (input) => {
+    const url = new URL(String(input))
+    requests.push(url)
+    const data = answer(url)
+    return Response.json(
+      data === undefined
+        ? { statusCode: 404, message: 'Not found' }
+        : { statusCode: 200, message: 'OK', data },
+      { status: data === undefined ? 404 : 200 },
+    )
+  })
+  t.after(() => {
+    network.mock.mockImplementation(async () => {
+      throw new Error('Network forbidden in UI tests')
+    })
+    network.mock.resetCalls()
+  })
+
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  client.setQueryData(['track', scrobbled.id], scrobbled)
+  t.after(() => client.clear())
+  const root = createRoot(document.createElement('div'))
+  const container = testDocument.root()
+  assert.ok(container)
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={client}>
+        <ConfigContext.Provider
+          value={{
+            appUrl: 'http://localhost:3001',
+            apiBaseUrl: 'http://localhost:4001',
+          }}
+        >
+          <SearchParamsContext.Provider
+            value={new URLSearchParams('tab=appearances')}
+          >
+            <AppRouterContext.Provider value={router}>
+              <TrackDetailView id={scrobbled.id} />
+            </AppRouterContext.Provider>
+          </SearchParamsContext.Provider>
+        </ConfigContext.Provider>
+      </QueryClientProvider>,
+    )
+    await flush()
+  })
+  t.after(() => act(async () => root.unmount()))
+  t.after(() => {
+    for (const restore of restores) restore()
+  })
+
+  return {
+    requests,
+    text: () => container.textContent,
+    all: (name: string) =>
+      container.descendants().filter((node) => node.nodeName === name),
+    find: (name: string, predicate: (node: TestNode) => boolean) =>
+      container
+        .descendants()
+        .find((node) => node.nodeName === name && predicate(node)),
+    settle: () => act(async () => flush()),
+    click: (target: TestNode) =>
+      act(async () => {
+        container.dispatch('click', {
+          type: 'click',
+          target,
+          button: 0,
+          shiftKey: false,
+          timeStamp: 0,
+          defaultPrevented: false,
+          preventDefault() {},
+          stopPropagation() {},
+        })
+        await flush()
+      }),
+  }
+}
+
+const placementPage = {
+  configured: true,
+  job: null,
+  stale: false,
+  observedAt: '2026-01-05T00:00:00.000Z',
+  items: [],
+  nextOffset: null,
+}
+
+function appearancesPage(items: ItemAppearance[], outside = 0) {
+  return ItemAppearancePageSchema.parse({
+    page: 1,
+    size: 50,
+    totalCount: items.length,
+    pageCount: 1,
+    items,
+    scopeCounts: { library: items.length - outside, outside },
+  })
+}
+
+test('shows the outside-library playlists a lookup finds without touching the filter', async (t) => {
+  const library = appearance({ id: 'library-list', name: 'Library list' })
+  const outside = appearance({
+    id: 'outside-list',
+    name: 'Outside list',
+    inLibrary: false,
+  })
+  const page = await mountAppearances(t, (url) => {
+    if (url.pathname.endsWith(`/tracks/${scrobbled.id}/appearances`))
+      return url.searchParams.get('libraryScope') === 'all'
+        ? appearancesPage([library, outside], 1)
+        : appearancesPage([library], 0)
+    if (url.pathname.includes('/soundcharts/')) return placementPage
+    return undefined
+  })
+  const scopeRequests = () =>
+    page.requests
+      .filter((url) => url.pathname.endsWith('/appearances'))
+      .map((url) => url.searchParams.get('libraryScope'))
+  const toggle = page.find(
+    'BUTTON',
+    (node) => node.getAttribute('aria-label') === 'Include outside library',
+  )
+  assert.ok(toggle)
+  assert.match(page.text(), /Library list/)
+  assert.doesNotMatch(page.text(), /Outside list/)
+  assert.equal(toggle.getAttribute('aria-pressed'), 'false')
+  assert.deepEqual(
+    page.requests.filter((url) => url.pathname.includes('/soundcharts/')),
+    [],
+  )
+  assert.ok(!scopeRequests().includes('all'))
+
+  const lookup = page.find(
+    'BUTTON',
+    (node) => node.textContent === 'Look up public playlists',
+  )
+  assert.ok(lookup)
+  await page.click(lookup)
+  await page.settle()
+
+  assert.ok(page.requests.some((url) => url.pathname.includes('/soundcharts/')))
+  assert.ok(scopeRequests().includes('all'))
+  assert.match(page.text(), /Outside list/)
+  assert.equal(toggle.getAttribute('aria-pressed'), 'true')
+})
+
+test("shows an outside playlist's stored track count and subscribers, and leaves them empty when not stored", async (t) => {
+  const stored = appearance({
+    id: 'stored-list',
+    name: 'Stored list',
+    inLibrary: false,
+    playlistTrackCount: 62,
+    subscriberCount: 128400,
+  })
+  const unstored = appearance({
+    id: 'unstored-list',
+    name: 'Unstored list',
+    inLibrary: false,
+    trackCount: 0,
+  })
+  const page = await mountAppearances(t, (url) => {
+    if (url.pathname.endsWith(`/tracks/${scrobbled.id}/appearances`))
+      return appearancesPage([stored, unstored], 2)
+    if (url.pathname.includes('/soundcharts/')) return placementPage
+    return undefined
+  })
+  const toggle = page.find(
+    'BUTTON',
+    (node) => node.getAttribute('aria-label') === 'Include outside library',
+  )
+  assert.ok(toggle)
+  await page.click(toggle)
+  await page.settle()
+
+  const headings = page
+    .all('TH')
+    .map((node) => node.textContent.replace(/\s+/g, ' ').trim())
+  const column = (label: string) => {
+    const index = headings.findIndex((text) => text.startsWith(label))
+    assert.notEqual(index, -1, `Expected a ${label} column`)
+    return index
+  }
+  const cells = (name: string) => {
+    const row = page.find(
+      'TR',
+      (node) =>
+        node.textContent.includes(name) &&
+        node.childNodes.some((child) => child.nodeName === 'TD'),
+    )
+    assert.ok(row, `Expected the ${name} row`)
+    return row.childNodes.filter((child) => child.nodeName === 'TD')
+  }
+  const tracks = column('Tracks')
+  const subscribers = column('Subscribers')
+  assert.equal(cells('Stored list')[tracks]?.textContent, '62')
+  assert.equal(cells('Stored list')[subscribers]?.textContent, '128,400')
+  for (const index of [tracks, subscribers]) {
+    const cell = cells('Unstored list')[index]
+    assert.ok(cell)
+    assert.ok(
+      cell
+        .descendants()
+        .some((node) => node.getAttribute('class') === 'ds-empty-value'),
+    )
+    assert.doesNotMatch(cell.textContent, /0/)
+  }
 })

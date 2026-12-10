@@ -53,6 +53,18 @@ export const ItemAppearanceSchema = PlaylistSummarySchema.extend({
   itemTrackCount: z.number().int().nonnegative().nullable(),
   /** The item's albums the row holds, directly or through their tracks; null for a film. */
   itemAlbumCount: z.number().int().nonnegative().nullable(),
+  /**
+   * The playlist's tracks as stored: an outside playlist's latest complete
+   * public snapshot, else the total its source last reported; null when none
+   * is stored and for a smart playlist or series.
+   */
+  playlistTrackCount: z.number().int().nonnegative().nullable(),
+  /** Subscribers as the playlist's public source last reported them; null when not stored. */
+  subscriberCount: z.number().int().nonnegative().nullable(),
+  /** A track row's position in its latest stored public placement. */
+  position: z.number().int().positive().nullable(),
+  /** When the track entered the playlist, from its latest stored public placement. */
+  enteredAt: z.string().datetime().nullable(),
 })
 export type ItemAppearance = z.infer<typeof ItemAppearanceSchema>
 
@@ -61,6 +73,10 @@ export const ItemAppearanceSortSchema = z.enum([
   'type',
   'trackCount',
   'albumCount',
+  'playlistTracks',
+  'subscribers',
+  'position',
+  'enteredAt',
 ])
 export type ItemAppearanceSort = z.infer<typeof ItemAppearanceSortSchema>
 
