@@ -105,6 +105,29 @@
   gap: var(--ds-2);
   padding: var(--ds-4) var(--ds-gutter) 0;
 }
+/* Jobs toolbar: the controls after the search are toolbar items as they are,
+   and on a phone keep to one line that scrolls sideways, as Browse's active
+   filters do, so the table starts under two lines rather than four. */
+.ops-toolbar-line {
+  display: contents;
+}
+@media (max-width: 700px) {
+  .ops-toolbar-line {
+    display: flex;
+    flex: 1 1 100%;
+    align-items: center;
+    gap: var(--ds-3);
+    min-width: 0;
+    /* Room for the focus ring, which the scrolling line would otherwise cut */
+    margin: calc(var(--ds-2) * -1);
+    padding: var(--ds-2);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .ops-toolbar-line > * {
+    flex-shrink: 0;
+  }
+}
 .ops-selectbar {
   flex-wrap: wrap;
 }

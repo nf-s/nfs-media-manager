@@ -189,12 +189,14 @@
     background: var(--ds-chip);
     box-shadow: none;
   }
-  /* A count sits on the corner of its tab; the System count opens Activity */
+  /* A count sits on the corner of its tab; the System count opens Activity.
+     A tab wider than a narrow one, as in a bar of one or two, keeps its count
+     as near its icon as a narrow tab does. */
   .shell-nav .ds-nav-item > .ds-count,
   .shell-activity {
     position: absolute;
     top: 0;
-    right: 0;
+    right: max(0px, calc(50% - var(--ds-h-touch) / 2 - var(--ds-3)));
     bottom: auto;
     margin: 0;
   }

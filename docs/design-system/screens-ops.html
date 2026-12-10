@@ -633,7 +633,7 @@
               g.spec(providersPop) +
               g.rules([
                 '<b>Jobs is the first System tab.</b> The page has no head and no tabs of its own; its toolbar is at the top of the panel, and the System tabs in the rail lead to Providers, Metadata, Matches, History and Tags.',
-                "<b>One toolbar above the table.</b> Running, Waiting and Needs attention are toolbar toggles with their counts; pressing one filters the table to that state and lists its jobs one per row instead of batches, so the table's count is in jobs like the toggle's. Pressing it again shows every job. One is pressed at a time, and the filter is in the address, so a filtered view can be linked and survives a reload. Queued is in the count. The Status column filter offers every job status.",
+                "<b>One toolbar above the table.</b> Running, Waiting and Needs attention are toolbar toggles with their counts; pressing one filters the table to that state and lists its jobs one per row instead of batches, so the table's count is in jobs like the toggle's. Pressing it again shows every job. One is pressed at a time, and the filter is in the address, so a filtered view can be linked and survives a reload. Queued is in the count. The Status column filter offers every job status. On a phone the search takes its own line and the controls after it keep to one line that scrolls sideways (<code>ops-toolbar-line</code>), so the table starts under two lines.",
                 '<b>Provider queues</b> open from the Providers button: a popover on a desktop, a sheet on a phone. It lists each busy or blocked queue and each provider that needs sign-in or a key. Its count is the providers that need a look, by the rule the Providers page and the System Providers tab use: sign-in or a key needed, a paused, stopped or blocked queue, or jobs needing attention. Each box opens the provider.',
                 '<b>Status is the job indicator.</b> It opens the job in the inspector; a batch’s opens Jobs filtered to the batch.',
                 '<b>Columns:</b> Job and target · Status · Provider · Progress · Started · Duration · Result. Target and Provider are links. Result says what changed, why it failed, or when a waiting job resumes. Progress links to the log and shows the stage and any recorded counts on active or failed jobs. Batch progress is a percentage with counts in its tooltip.',
@@ -682,7 +682,7 @@
                 '<b>Columns:</b> connection, queue state, queued and failed jobs, last success, requests over 24 hours, daily budget. What the provider is used for sits under its name.',
                 '<b>Problems rise to the top</b> as notices with the action that fixes them.',
                 '<b>Pause, Resume, Sign in and Add key</b> are available from the row.',
-                '<b>Providers is a System tab.</b> The tab counts the providers that need a look in the open page\'s library: on Jobs, the number on its Providers button (Tracks counts Spotify only); elsewhere, the number in the Providers page head for that library.',
+                "<b>Providers is a System tab.</b> The tab counts the providers that need a look in the open page's library: on Jobs, the number on its Providers button (Tracks counts Spotify only); elsewhere, the number in the Providers page head for that library.",
                 '<b>Each provider appears once.</b> Sonos is listed under both Albums and Films today.',
               ]),
           },

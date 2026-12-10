@@ -976,32 +976,34 @@ export function JobsTable({
             setParams({ q: value, page: '' })
           }}
         />
-        {controls?.(bulkPending)}
-        {!provider && (
-          <Select
-            aria-label="Library"
-            value={library ?? ''}
-            disabled={bulkPending}
-            onChange={(event) =>
-              setParams({
-                mediaType: parseLibraryView(event.target.value) ?? '',
-                page: '',
-              })
-            }
-          >
-            {libraryOptions.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </Select>
-        )}
-        <ToolbarCount>
-          {queued
-            ? `${countLabel} · ${formatCount(queued)} queued`
-            : countLabel}
-        </ToolbarCount>
-        {columns.controls && <ToolbarEnd>{columns.controls}</ToolbarEnd>}
+        <div className="ops-toolbar-line">
+          {controls?.(bulkPending)}
+          {!provider && (
+            <Select
+              aria-label="Library"
+              value={library ?? ''}
+              disabled={bulkPending}
+              onChange={(event) =>
+                setParams({
+                  mediaType: parseLibraryView(event.target.value) ?? '',
+                  page: '',
+                })
+              }
+            >
+              {libraryOptions.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </Select>
+          )}
+          <ToolbarCount>
+            {queued
+              ? `${countLabel} · ${formatCount(queued)} queued`
+              : countLabel}
+          </ToolbarCount>
+          {columns.controls && <ToolbarEnd>{columns.controls}</ToolbarEnd>}
+        </div>
       </Toolbar>
       {jobs.isError && jobs.total > 0 && (
         <div className="ops-notice">
