@@ -345,6 +345,30 @@ export function playerItemIdentity(
 const playlistLibraries = { track: 'tracks', album: 'albums' } as const
 
 /**
+ * The library item a player More acts on. None while the item is being added
+ * or its stored parent is outside the library, and none while the queued
+ * track `playerQueuedTrackToRead` names is still being read: until then the
+ * player cannot tell whether that track is in the library, so Add to
+ * playlist… is not offered rather than refused.
+ */
+export function playerMenuLibraryId({
+  committedId,
+  identity,
+  parentInLibrary,
+  queuedPending,
+}: {
+  committedId?: string
+  identity: Pick<ReturnType<typeof playerItemIdentity>, 'mediaItemId' | 'add'>
+  parentInLibrary?: boolean
+  queuedPending: boolean
+}) {
+  if (committedId) return committedId
+  if (identity.add || parentInLibrary === false || queuedPending)
+    return undefined
+  return identity.mediaItemId ?? undefined
+}
+
+/**
  * The More menu of a player item. For an item the player can add, it holds Add
  * to Library and Add to playlist…, and the button shows the addition's phase.
  * Once added it keeps the library item's menu. A saved item has a More only
@@ -376,11 +400,8 @@ export function PlayerItemMore({
     queuedId && queuedDetail.data
       ? { id: queuedId, inLibrary: queuedDetail.data.inLibrary ?? true }
       : undefined
-  const {
-    add: missing,
-    mediaItemId,
-    spotify,
-  } = playerItemIdentity(item, membership, queued)
+  const identity = playerItemIdentity(item, membership, queued)
+  const { add: missing, mediaItemId, spotify } = identity
   const target = {
     kind: item.kind,
     catalogId: missing?.catalogId ?? mediaItemId,
@@ -397,10 +418,12 @@ export function PlayerItemMore({
     item.parent?.inLibrary ?? queued?.inLibrary ?? confirmed,
   )
   const committedId = receipt?.committedId
-  // A stored parent outside the library is not a library item.
-  const libraryId =
-    committedId ??
-    (missing || item.parent?.inLibrary === false ? undefined : mediaItemId)
+  const libraryId = playerMenuLibraryId({
+    committedId,
+    identity,
+    parentInLibrary: item.parent?.inLibrary,
+    queuedPending: queuedId !== undefined && !queued,
+  })
   if (
     !missing &&
     !committedId &&

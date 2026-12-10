@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   playerItemIdentity,
+  playerMenuLibraryId,
   playerQueuedTrackToRead,
   type PlayerLibraryMembership,
 } from './player-library-actions'
@@ -85,6 +86,47 @@ test('D: Now Playing adds an outside track whose recording playback stored as an
       inLibrary: true,
     }),
     { spotify, mediaItemId: 'queued-track', add: null },
+  )
+})
+
+test('Now Playing offers no library playlist for an outside track until its details load', () => {
+  // Before the read answers, the queued track is not offered as a library
+  // item, so a library playlist cannot refuse it.
+  assert.equal(
+    playerMenuLibraryId({
+      identity: playerItemIdentity(playing, membership),
+      queuedPending: true,
+    }),
+    undefined,
+  )
+  // Read as outside the library: the menu adds it first, through `add`.
+  const outside = playerItemIdentity(playing, membership, {
+    id: 'queued-track',
+    inLibrary: false,
+  })
+  assert.ok(outside.add)
+  assert.equal(
+    playerMenuLibraryId({ identity: outside, queuedPending: false }),
+    undefined,
+  )
+  // Read as in the library, or once added: the queued track itself.
+  assert.equal(
+    playerMenuLibraryId({
+      identity: playerItemIdentity(playing, membership, {
+        id: 'queued-track',
+        inLibrary: true,
+      }),
+      queuedPending: false,
+    }),
+    'queued-track',
+  )
+  assert.equal(
+    playerMenuLibraryId({
+      committedId: 'queued-track',
+      identity: outside,
+      queuedPending: false,
+    }),
+    'queued-track',
   )
 })
 
