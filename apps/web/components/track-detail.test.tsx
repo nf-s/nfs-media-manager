@@ -1564,6 +1564,11 @@ async function mountAppearances(t: TestContext, answer: (url: URL) => unknown) {
         .descendants()
         .find((node) => node.nodeName === name && predicate(node)),
     settle: () => act(async () => flush()),
+    /** Lets the screen work until `shown` holds, however many turns that takes. */
+    until: async (shown: () => boolean) => {
+      const deadline = Date.now() + 10_000
+      while (!shown() && Date.now() < deadline) await act(async () => flush())
+    },
     click: (target: TestNode) =>
       act(async () => {
         container.dispatch('click', {
@@ -1625,6 +1630,7 @@ test('shows the outside-library playlists a lookup finds without touching the fi
     (node) => node.getAttribute('aria-label') === 'Include outside library',
   )
   assert.ok(toggle)
+  await page.until(() => /Library list/.test(page.text()))
   assert.match(page.text(), /Library list/)
   assert.doesNotMatch(page.text(), /Outside list/)
   assert.equal(toggle.getAttribute('aria-pressed'), 'false')
@@ -1640,7 +1646,7 @@ test('shows the outside-library playlists a lookup finds without touching the fi
   )
   assert.ok(lookup)
   await page.click(lookup)
-  await page.settle()
+  await page.until(() => /Outside list/.test(page.text()))
 
   assert.ok(page.requests.some((url) => url.pathname.includes('/soundcharts/')))
   assert.ok(scopeRequests().includes('all'))
@@ -1674,7 +1680,7 @@ test("shows an outside playlist's stored track count and subscribers, and leaves
   )
   assert.ok(toggle)
   await page.click(toggle)
-  await page.settle()
+  await page.until(() => /Stored list[\s\S]*Unstored list/.test(page.text()))
 
   const headings = page
     .all('TH')
@@ -1733,6 +1739,7 @@ test('opens sorted by most subscribers once outside rows show, and keeps a sort 
         (url) =>
           `${url.searchParams.get('libraryScope')}:${url.searchParams.get('sortBy')}:${url.searchParams.get('direction')}`,
       )
+  await page.until(() => sorts().length > 0)
   assert.deepEqual(new Set(sorts()), new Set(['library:name:asc']))
 
   const lookup = page.find(
@@ -1741,7 +1748,7 @@ test('opens sorted by most subscribers once outside rows show, and keeps a sort 
   )
   assert.ok(lookup)
   await page.click(lookup)
-  await page.settle()
+  await page.until(() => sorts().at(-1) === 'all:subscribers:desc')
   assert.equal(sorts().at(-1), 'all:subscribers:desc')
 
   const nameSort = page.find(
@@ -1750,7 +1757,7 @@ test('opens sorted by most subscribers once outside rows show, and keeps a sort 
   )
   assert.ok(nameSort)
   await page.click(nameSort)
-  await page.settle()
+  await page.until(() => sorts().at(-1) === 'all:name:asc')
   assert.equal(sorts().at(-1), 'all:name:asc')
 
   const tracksSort = page.find(
@@ -1759,7 +1766,7 @@ test('opens sorted by most subscribers once outside rows show, and keeps a sort 
   )
   assert.ok(tracksSort)
   await page.click(tracksSort)
-  await page.settle()
+  await page.until(() => sorts().at(-1) === 'all:playlistTracks:desc')
   assert.equal(sorts().at(-1), 'all:playlistTracks:desc')
 
   // The scope changes, and the reader's sort stays.
@@ -1769,7 +1776,7 @@ test('opens sorted by most subscribers once outside rows show, and keeps a sort 
   )
   assert.ok(toggle)
   await page.click(toggle)
-  await page.settle()
+  await page.until(() => sorts().at(-1) === 'library:playlistTracks:desc')
   assert.equal(sorts().at(-1), 'library:playlistTracks:desc')
 })
 
@@ -1792,7 +1799,7 @@ test("shows an outside playlist's curator in the Owner column by default", async
   )
   assert.ok(toggle)
   await page.click(toggle)
-  await page.settle()
+  await page.until(() => /Curated list/.test(page.text()))
 
   const headings = page
     .all('TH')
