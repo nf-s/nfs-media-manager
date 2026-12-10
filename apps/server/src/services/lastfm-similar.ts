@@ -1,14 +1,12 @@
 import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { isProviderItemNotFoundError } from '@repo/media-plugin-sdk'
-import { SONOVAULT_SIMILAR_LOOKUP_TASK } from '@repo/schemas/sonovault'
 import {
   LASTFM_SIMILAR_LIMIT,
   LASTFM_SIMILAR_TASK,
   LastfmSimilarSchema,
   LastfmSuggestionPathSchema,
   LastfmSuggestionSchema,
-  SPOTIFY_SIMILAR_LOOKUP_TASK,
   type LastfmSimilar,
   type LastfmSuggestion,
   type SimilarReadStep,
@@ -44,10 +42,8 @@ import {
 } from './similar-library-matches'
 import { readSimilarMatchDecisions } from './similar-match-decisions'
 import {
-  latestSimilarJob,
   similarLookupJobs,
   similarReadColumns,
-  summarizeSimilarJob,
   summarizeSimilarRead,
 } from './tidal-similar'
 
@@ -463,17 +459,11 @@ async function readLastfmSimilar(
       ),
     ),
   ]
-  const [tracks, spotify, job, lookupJob, lookupJobs, responseId] =
+  const [tracks, spotify, job, { lookupJob, lookupJobs }, responseId] =
     await Promise.all([
       similarTrackDetails(db, trackIds, browse),
       mapLastfmSpotify(db, mapped),
       readSummary(db, id, jobId ?? null, page?.jobId ?? null),
-      latestSimilarJob(
-        db,
-        [SPOTIFY_SIMILAR_LOOKUP_TASK, SONOVAULT_SIMILAR_LOOKUP_TASK],
-        id,
-        PROVIDER,
-      ),
       similarLookupJobs(db, id, PROVIDER),
       page?.jobId ? latestCatalogResponseId(db, page.jobId, PROVIDER) : null,
     ])
@@ -482,7 +472,7 @@ async function readLastfmSimilar(
     kind: 'track',
     itemId: id,
     job,
-    lookupJob: summarizeSimilarJob(lookupJob),
+    lookupJob,
     lookupJobs,
     readAt: page?.readAt.toISOString() ?? null,
     response:

@@ -662,7 +662,8 @@ export type TidalSimilarUnmatched = z.infer<typeof TidalSimilarUnmatchedSchema>
  * TIDAL album job or track match has linked the item to TIDAL; `matchJob` is
  * the latest of those, and `unmatched` says why a track is not matched when
  * it is known. `job` is the latest TIDAL similar read and `lookupJob` the
- * latest Spotify or Sonovault lookup; `lookupJobs` has each of the two.
+ * Spotify or Sonovault lookup, one still queued or running first;
+ * `lookupJobs` has each of the two.
  * `readAt` is null until a read has succeeded, and
  * `source` says where the TIDAL ID of that read came from.
  */
