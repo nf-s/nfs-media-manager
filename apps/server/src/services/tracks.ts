@@ -138,6 +138,7 @@ const TrackRowsSchema = z.array(
     spotify_album_id: z.string().nullable(),
     spotify_match: TrackSpotifyMatchSchema,
     providers: z.array(z.string()),
+    similar_origin: z.boolean(),
     link_targets: TrackBrowseLinkTargetsSchema,
     spotify_url: z.string().nullable(),
     isrc: z.string().nullable(),
@@ -255,6 +256,12 @@ async function loadTrackItems(
           lt.spotify_track_id, lt.spotify_album_id,
           ${trackSpotifyMatchExpression(sql`lt.spotify_track_id`, sql`mi.source_label`)} as spotify_match,
           ${trackProvidersExpression(sql`mi.id`, sql`lt.spotify_track_id`)} as providers,
+          -- A library track without its own Spotify ID can still play the
+          -- recording a TIDAL Similar list found for it.
+          (mi.in_library and lt.spotify_track_id is null and exists (
+            select from catalog_observation o where o.media_item_id = mi.id
+              and o.operation = 'similar' and o.provider = 'tidal'
+              and o.subject_kind = 'track')) as similar_origin,
           ${trackBrowseLinkTargets(sql`mi.id`, providers)} as link_targets,
           ${isoTimestamp(sql`lt.date_added`)} as date_added,
           lt.spotify_url, lt.isrc, lt.scrobble_count,
@@ -286,7 +293,11 @@ async function loadTrackItems(
   )
   const shadowPlayback = await shadowTrackPlaybackMatches(
     rows.flatMap((row) =>
-      !row.spotify_track_id && row.providers.includes('tidal') ? [row.id] : [],
+      !row.spotify_track_id &&
+      row.providers.includes('tidal') &&
+      (!row.in_library || row.similar_origin)
+        ? [row.id]
+        : [],
     ),
     reader,
   )
