@@ -191,16 +191,17 @@ export function PlacedFilters({
 }) {
   if (!railSlot)
     return view || actions ? (
-      // The filters keep to one sideways-scrolling line between the view's
-      // name and its actions, which stay in reach.
+      // The view's name and actions come first and stay in reach; the filters
+      // follow in one sideways-scrolling line that runs to the row's end, so
+      // a chip that does not fit is cut by the screen edge, not by a button.
       <div className="bi-filter-bar" role="group" aria-label="Active filters">
         {view?.('row')}
+        {actions?.('row')}
         {children && (
           <ActiveFilters className="bi-filter-row" onClear={onClear}>
             {children}
           </ActiveFilters>
         )}
-        {actions?.('row')}
       </div>
     ) : (
       <ActiveFilters className="bi-filter-row" onClear={onClear}>

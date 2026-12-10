@@ -449,3 +449,58 @@ test('Tracks Browse adds an outside track from its More menu', async ({
     mediaItemId: id,
   })
 })
+
+test('the phone filter line is not cut off by Save as smart playlist', async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(!isMobile, 'The one-line filter row is the phone layout')
+  const filters = [
+    { field: 'artist', value: 'Halden Row', mode: 'required' },
+    { field: 'genre', value: 'Progressive electronic' },
+    { field: 'genre', value: 'Experimental rock' },
+  ]
+  await page.goto(
+    `/tracks?${new URLSearchParams({ filters: JSON.stringify(filters) })}`,
+  )
+  const bar = page.getByRole('group', { name: 'Active filters' })
+  const save = bar.getByRole('button', { name: 'Save as smart playlist' })
+  await expect(save).toBeVisible()
+  await expect(
+    bar.getByRole('button', { name: /^Remove .* filter$/ }),
+  ).toHaveCount(3)
+
+  // The chips scroll in one line that runs to the bar's end, so a chip that
+  // does not fit is cut by the screen edge, not by the save control beside
+  // it, and every chip label is whole.
+  const layout = await bar.evaluate((element) => {
+    const line = element.querySelector('.bi-filter-row')
+    if (!line) return null
+    const lineBox = line.getBoundingClientRect()
+    const saveBox = [...element.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Save as smart playlist')
+      ?.getBoundingClientRect()
+    return {
+      controlsAfterLine: [...element.children]
+        .filter((child) => child !== line)
+        .filter((child) => {
+          const box = child.getBoundingClientRect()
+          return box.left >= lineBox.right - 1 && box.top < lineBox.bottom
+        }).length,
+      clipped: [...line.querySelectorAll('.ds-pill-label')]
+        .filter((label) => label.scrollWidth > label.clientWidth + 1)
+        .map((label) => label.textContent),
+      oneLine: line.scrollHeight <= line.clientHeight + 1,
+      saveInView:
+        saveBox !== undefined &&
+        saveBox.left >= 0 &&
+        saveBox.right <= window.innerWidth,
+    }
+  })
+  expect(layout).toEqual({
+    controlsAfterLine: 0,
+    clipped: [],
+    oneLine: true,
+    saveInView: true,
+  })
+})
