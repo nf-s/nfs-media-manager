@@ -26,6 +26,7 @@ import { getSimilarHops } from './similar-hops'
 import { activeSimilarMatchDecision } from './similar-match-decisions'
 import {
   shadowTrackPlaybackMatches,
+  similarRowPlayback,
   storedSpotifyCodeMatch,
 } from './similar-playback-match'
 import { findStoredTidalSuggestion } from './tidal-similar'
@@ -177,21 +178,8 @@ function rowPlays(
   spotifyId: string,
 ) {
   if (!row) return false
-  // The track the row opens, as the list shows it.
-  const mapped =
-    row.track?.id ??
-    row.library?.id ??
-    ('catalogMediaItemId' in row && !row.hiddenLibraryMatch
-      ? row.catalogMediaItemId
-      : undefined)
-  return (
-    mapped === trackId &&
-    [
-      row.track?.spotifyTrackId,
-      row.library?.spotifyId,
-      row.spotify?.spotifyId,
-    ].includes(spotifyId)
-  )
+  const playback = similarRowPlayback(row)
+  return playback.trackId === trackId && playback.recordings.includes(spotifyId)
 }
 
 /**
@@ -231,8 +219,10 @@ async function similarRowLinks(
  * The recording to add, as the player plays it, and whether it is the
  * track's own. Without a recording from the player: the track's own Spotify
  * ID, else the stored recording a track without one plays through
- * (`shadowTrackPlaybackMatches`). A recording from the player is added only
- * when stored evidence links it to the track: its own ID, an accepted
+ * (`shadowTrackPlaybackMatches`: a TIDAL Similar code's lookup, else the
+ * recording of a Last.fm Similar row recorded as opening it). A recording
+ * from the player is added only when stored evidence links it to the
+ * track: its own ID, an accepted
  * reference, a stored ISRC lookup, or the Similar or Two hops row it was
  * played from. Never searches Spotify.
  */
@@ -281,7 +271,7 @@ async function trackSpotifyReference(
   const ownId = own.success ? own.data : null
   const playback = async () =>
     ownId ??
-    (await shadowTrackPlaybackMatches([trackId])).get(trackId)
+    (await shadowTrackPlaybackMatches([trackId], db, [trackId])).get(trackId)
       ?.playbackSpotifyTrackId
   if (!playingSpotifyTrackId) {
     const spotifyId = await playback()

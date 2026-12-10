@@ -22,7 +22,11 @@ import { ServerError } from '@/lib/error'
 import { createStableId } from '@/lib/media-utils'
 import { LASTFM_SIMILAR_SPOTIFY_SEARCH } from '@/lib/spotify-interactive-search'
 import { providerSnapshot } from '@/schemas/db'
-import { findStoredLastfmSuggestion, getLastfmSimilar } from './lastfm-similar'
+import {
+  findStoredLastfmSuggestion,
+  getLastfmSimilar,
+  recordLastfmSimilarMatch,
+} from './lastfm-similar'
 import { spotifyCodeMatchFromCandidate } from './lastfm-similar-lookup'
 import { searchSpotifyTrackCandidatesInRequest } from './manual-add'
 import { matchIdentity, recordMatchDecision } from './match-decisions'
@@ -198,5 +202,6 @@ export async function matchLastfmSimilarSpotify(
       userId,
     })
   })
+  await recordLastfmSimilarMatch(trackId, input.lastfmPath)
   return getLastfmSimilar({ id: trackId })
 }

@@ -3,11 +3,14 @@ import { z } from 'zod'
 import { isProviderItemNotFoundError } from '@repo/media-plugin-sdk'
 import {
   LASTFM_SIMILAR_LIMIT,
+  LASTFM_SIMILAR_MATCHES_TASK,
   LASTFM_SIMILAR_TASK,
+  LastfmSimilarItemSchema,
   LastfmSimilarSchema,
   LastfmSuggestionPathSchema,
   LastfmSuggestionSchema,
   type LastfmSimilar,
+  type LastfmSimilarItem,
   type LastfmSuggestion,
   type SimilarReadStep,
 } from '@repo/schemas/tidal'
@@ -22,7 +25,12 @@ import {
 } from '@/lib/provider-response-history'
 import { lastfmPlugin, requestLastFm } from '@/plugins/builtin/lastfm'
 import { libraryTrack, mediaItem, scrapeJob, tidalSimilar } from '@/schemas/db'
-import { createTaskJob, type TaskJobContext, type TaskJobResult } from './jobs'
+import {
+  createTaskJob,
+  type JobTransaction,
+  type TaskJobContext,
+  type TaskJobResult,
+} from './jobs'
 import {
   lookUpLastfmSuggestions,
   mapLastfmSpotify,
@@ -31,7 +39,11 @@ import {
 } from './lastfm-similar-lookup'
 import { readLastfmTrackTargets } from './lastfm-track-facts'
 import { providerOperation } from './manual-add'
-import { latestCatalogResponseId } from './music-catalog-observations'
+import {
+  lastfmSimilarMatchChanges,
+  latestCatalogResponseId,
+  observeLastfmSimilarMatches,
+} from './music-catalog-observations'
 import { createProviderRequest } from './provider-requests'
 import { saveProviderResponseCapture } from './provider-response-history'
 import {
@@ -282,6 +294,11 @@ export async function runLastfmSimilar(
     if (!lookup || !(await context.isActive())) return { outcome: 'stopped' }
     const readAt = new Date()
     const items = StoredItemsSchema.parse(lookup.items)
+    // What each row opens, recorded with the list (SIMILAR-27).
+    const [rows, responseId] = await Promise.all([
+      presentedRows(options.itemId, items),
+      latestCatalogResponseId(db, context.jobId, PROVIDER),
+    ])
     return {
       outcome: 'complete',
       message: [
@@ -320,6 +337,17 @@ export async function runLastfmSimilar(
             target: [tidalSimilar.mediaItemId, tidalSimilar.provider],
             set: { ...values, updatedAt: readAt },
           })
+        await observeLastfmSimilarMatches(
+          tx,
+          rows.map((row, index) => ({ row, position: index + 1 })),
+          {
+            seedId: options.itemId,
+            complete: true,
+            jobId: context.jobId,
+            responseId,
+            observedAt: readAt,
+          },
+        )
       },
     }
   } catch (error) {
@@ -423,17 +451,14 @@ export async function findStoredLastfmMatchReview(
 }
 
 /**
- * The stored list with what each suggestion maps to now, and the job that
- * stored it, or `jobId`: the read just made.
+ * Suggestions of the seed's stored list with what each maps to now, as its
+ * Similar tab shows them.
  */
-async function readLastfmSimilar(
+async function presentLastfmSuggestions(
   id: string,
+  suggestions: readonly LastfmSuggestion[],
   browse: boolean,
-  jobId?: string,
-): Promise<LastfmSimilar> {
-  await requireTrack(id)
-  const page = await storedPage(db, id)
-  const suggestions = page?.items ?? []
+) {
   const [mapped, decisions] = await Promise.all([
     mapLastfmSuggestions(db, suggestions),
     readSimilarMatchDecisions(
@@ -459,14 +484,52 @@ async function readLastfmSimilar(
       ),
     ),
   ]
-  const [tracks, spotify, job, { lookupJob, lookupJobs }, responseId] =
-    await Promise.all([
-      similarTrackDetails(db, trackIds, browse),
-      mapLastfmSpotify(db, mapped),
+  const [tracks, spotify] = await Promise.all([
+    similarTrackDetails(db, trackIds, browse),
+    mapLastfmSpotify(db, mapped),
+  ])
+  // The schema leaves out what only the mapping needed.
+  return mapped.map(({ trackId, ...item }, index) => {
+    const review = reviews.get(item.lastfmPath)
+    const targetId = review?.targetId ?? trackId
+    const presentation = presentSimilarTrack(
+      targetId ? tracks.get(targetId) : undefined,
+      review,
+      decisions.get(item.lastfmPath)?.listeningTimes,
+    )
+    const verifiedPlays = review?.candidates.some(
+      ({ id, spotifyTrackId }) =>
+        spotifyTrackId !== null && review.decision?.trackIds.includes(id),
+    )
+    return {
+      ...item,
+      ...(verifiedPlays
+        ? { spotify: null, spotifySource: null }
+        : spotify[index]),
+      ...presentation,
+    }
+  })
+}
+
+/**
+ * The stored list with what each suggestion maps to now, and the job that
+ * stored it, or `jobId`: the read just made.
+ */
+async function readLastfmSimilar(
+  id: string,
+  browse: boolean,
+  jobId?: string,
+): Promise<LastfmSimilar> {
+  await requireTrack(id)
+  const page = await storedPage(db, id)
+  const [items, job, { lookupJob, lookupJobs }, responseId] = await Promise.all(
+    [
+      presentLastfmSuggestions(id, page?.items ?? [], browse),
       readSummary(db, id, jobId ?? null, page?.jobId ?? null),
       similarLookupJobs(db, id, PROVIDER),
       page?.jobId ? latestCatalogResponseId(db, page.jobId, PROVIDER) : null,
-    ])
+    ],
+  )
   return LastfmSimilarSchema.parse({
     provider: PROVIDER,
     kind: 'track',
@@ -477,28 +540,182 @@ async function readLastfmSimilar(
     readAt: page?.readAt.toISOString() ?? null,
     response:
       page?.jobId && responseId ? { jobId: page.jobId, responseId } : null,
-    // The schema leaves out what only the mapping needed.
-    items: mapped.map(({ trackId, ...item }, index) => {
-      const review = reviews.get(item.lastfmPath)
-      const targetId = review?.targetId ?? trackId
-      const presentation = presentSimilarTrack(
-        targetId ? tracks.get(targetId) : undefined,
-        review,
-        decisions.get(item.lastfmPath)?.listeningTimes,
-      )
-      const verifiedPlays = review?.candidates.some(
-        ({ id, spotifyTrackId }) =>
-          spotifyTrackId !== null && review.decision?.trackIds.includes(id),
-      )
-      return {
-        ...item,
-        ...(verifiedPlays
-          ? { spotify: null, spotifySource: null }
-          : spotify[index]),
-        ...presentation,
-      }
-    }),
+    items,
   })
+}
+
+/** The rows as the seed's Similar tab shows them, to record what they open. */
+async function presentedRows(
+  seedId: string,
+  suggestions: readonly LastfmSuggestion[],
+): Promise<LastfmSimilarItem[]> {
+  return LastfmSimilarItemSchema.array().parse(
+    await presentLastfmSuggestions(seedId, suggestions, false),
+  )
+}
+
+/**
+ * The rows of the seed's stored list (one, with `lastfmPath`) with what each
+ * opens now, and when the list was read; null when the seed has no stored
+ * list.
+ */
+async function presentStoredLastfmRows(seedId: string, lastfmPath?: string) {
+  const page = await storedPage(db, seedId)
+  if (!page) return null
+  const suggestions = lastfmPath
+    ? page.items.filter((item) => item.lastfmPath === lastfmPath)
+    : page.items
+  const positions = new Map(
+    page.items.map((item, index) => [item.lastfmPath, index + 1]),
+  )
+  const rows = suggestions.length
+    ? await presentedRows(seedId, suggestions)
+    : []
+  return {
+    readAt: page.readAt,
+    rows: rows.map((row) => ({
+      row,
+      position: positions.get(row.lastfmPath) ?? 0,
+    })),
+  }
+}
+
+/**
+ * Whether the seed's stored list is still the one read at `readAt`, locking
+ * it until the transaction ends, so a read made meanwhile, which records its
+ * own rows, is not overwritten by rows presented from the list it replaced.
+ */
+async function sameStoredList(
+  tx: JobTransaction,
+  seedId: string,
+  readAt: Date,
+) {
+  const [row] = await tx
+    .select({ readAt: tidalSimilar.readAt })
+    .from(tidalSimilar)
+    .where(
+      and(
+        eq(tidalSimilar.mediaItemId, seedId),
+        eq(tidalSimilar.provider, PROVIDER),
+      ),
+    )
+    .for('update')
+  return row?.readAt.getTime() === readAt.getTime()
+}
+
+/**
+ * Records what one row of the seed's stored list opens after the owner
+ * decided or matched it (SIMILAR-27).
+ */
+export async function recordLastfmSimilarMatch(
+  seedId: string,
+  lastfmPath: string,
+) {
+  const page = await presentStoredLastfmRows(seedId, lastfmPath)
+  if (!page?.rows.length) return
+  await db.transaction(async (tx) => {
+    if (await sameStoredList(tx, seedId, page.readAt))
+      await observeLastfmSimilarMatches(tx, page.rows, {
+        seedId,
+        complete: false,
+        observedAt: new Date(),
+      })
+  })
+}
+
+const MatchesOptionsSchema = z.object({
+  itemId: itemId.optional(),
+  apply: z.boolean().default(false),
+})
+
+export async function prepareLastfmSimilarMatches(
+  _userId: string | null,
+  input: Record<string, unknown>,
+) {
+  const { itemId: id, apply } = MatchesOptionsSchema.parse(input)
+  if (id && !(await storedPage(db, id)))
+    throw new ServerError({
+      statusCode: 404,
+      message: 'The track has no stored Last.fm Similar list.',
+    })
+  // One pass per scope at a time: a second request joins the active one.
+  return {
+    ...(id && { itemId: id }),
+    apply,
+    groupKey: createStableId(
+      LASTFM_SIMILAR_MATCHES_TASK,
+      `${apply ? 'apply' : 'plan'}:${id ?? 'library'}`,
+    ),
+  }
+}
+
+/**
+ * Brings the records of what each stored Last.fm Similar row opens up to
+ * date (SIMILAR-27): one seed's list with `itemId`, otherwise every stored
+ * list, one list at a time. Without `apply` it only counts the records it
+ * would write. Rows already recorded as they are add nothing, so running it
+ * again writes nothing new. Reads stored lists only and sends no provider
+ * request.
+ */
+export async function runLastfmSimilarMatches(
+  context: TaskJobContext,
+  input: Record<string, unknown>,
+): Promise<TaskJobResult> {
+  const { itemId: id, apply } = MatchesOptionsSchema.parse(input)
+  await context.assertActive()
+  const seeds = id
+    ? [id]
+    : (
+        await db
+          .select({ id: tidalSimilar.mediaItemId })
+          .from(tidalSimilar)
+          .where(
+            and(
+              eq(tidalSimilar.provider, PROVIDER),
+              eq(tidalSimilar.kind, 'track'),
+            ),
+          )
+          .orderBy(tidalSimilar.mediaItemId)
+      ).map((row) => row.id)
+  const counts = { lists: 0, rows: 0, recorded: 0, released: 0, skipped: 0 }
+  for (const [index, seedId] of seeds.entries()) {
+    await context.activity(
+      `Reading stored Last.fm Similar lists (${index + 1} of ${seeds.length})`,
+    )
+    const page = await presentStoredLastfmRows(seedId)
+    if (page) {
+      const changes = apply
+        ? await context.checkpoint(async (tx) =>
+            (await sameStoredList(tx, seedId, page.readAt))
+              ? observeLastfmSimilarMatches(tx, page.rows, {
+                  seedId,
+                  complete: true,
+                  jobId: context.jobId,
+                  observedAt: new Date(),
+                })
+              : null,
+          )
+        : await lastfmSimilarMatchChanges(db, seedId, page.rows, true)
+      counts.lists += 1
+      counts.rows += page.rows.length
+      if (changes) {
+        counts.released += changes.filter(
+          ({ details }) => details.released,
+        ).length
+        counts.recorded += changes.filter(
+          ({ details }) => !details.released,
+        ).length
+      } else counts.skipped += 1
+    }
+    if (!(await context.isActive())) return { outcome: 'stopped' }
+  }
+  const verb = apply ? 'Recorded' : 'Would record'
+  return {
+    outcome: 'complete',
+    message: `${verb} ${counts.recorded} rows and ${counts.released} releases for ${counts.lists} Last.fm Similar lists.`,
+    noProviderRequests: true,
+    options: { apply, ...counts },
+  }
 }
 
 /**

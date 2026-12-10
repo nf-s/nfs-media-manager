@@ -1,10 +1,13 @@
-import { and, desc, eq, gte, lt } from 'drizzle-orm'
+import { and, desc, eq, gte, lt, sql } from 'drizzle-orm'
+import { z } from 'zod'
 import type { SpotifyTrackSearchCandidate } from '@repo/schemas/spotify-track-search'
 import {
   tidalSuggestionTitle,
+  type LastfmSimilarItem,
   type TidalSimilarKind,
   type TidalSuggestion,
 } from '@repo/schemas/tidal'
+import { albumNameKey } from '@/lib/album-import-candidates'
 import { db } from '@/lib/db'
 import { parseOptionalDate } from '@/lib/media-utils'
 import { SpotifyIdSchema } from '@/lib/spotify-api'
@@ -24,6 +27,14 @@ import {
 } from './catalog-discoveries'
 import type { SpotifySearchObservation } from './provider-search-task-replay'
 import { mapSuggestions } from './similar-library-matches'
+import {
+  LASTFM_SIMILAR_TARGET,
+  LastfmMatchDetailsSchema,
+  lastfmMatchKey,
+  lastfmRecordPrecedence,
+  similarRowPlayback,
+  type LastfmMatchDetails,
+} from './similar-playback-match'
 import {
   shareSimilarReferences,
   type SimilarOrigin,
@@ -419,4 +430,171 @@ export async function observeTidalSimilarLibraryMatches(
   )
   await shareSimilarReferences(tx, kind, items, input)
   return items
+}
+
+type LastfmRow = { row: LastfmSimilarItem; position: number }
+type LastfmMatchRecord = {
+  targetId: string
+  details: LastfmMatchDetails
+  position: number
+}
+
+const LastfmMatchStateRows = z.array(
+  z.object({
+    targetId: z.string(),
+    details: LastfmMatchDetailsSchema,
+    position: z.number().int(),
+  }),
+)
+
+/**
+ * What each row of the seed's Last.fm Similar list was last recorded
+ * opening, by its path: a track, or a release when it opens none now.
+ */
+async function lastfmMatchState(
+  reader: Pick<typeof db, 'execute'>,
+  seedId: string,
+) {
+  const result = await reader.execute(sql`
+    select distinct on (o.details->>'lastfmPath')
+      o.target_id as "targetId", o.details, coalesce(o.position, 0) as position
+    from catalog_observation o
+    where o.subject_kind = 'track' and o.subject_id = ${seedId}
+      and o.operation = 'similar' and o.provider = 'lastfm'
+      and o.target_kind = ${LASTFM_SIMILAR_TARGET}
+    order by o.details->>'lastfmPath', ${lastfmRecordPrecedence({
+      observedAt: sql`o.observed_at`,
+      details: sql`o.details`,
+      id: sql`o.id`,
+    })}`)
+  return new Map(
+    LastfmMatchStateRows.parse(result.rows).map((record) => [
+      record.details.lastfmPath,
+      record,
+    ]),
+  )
+}
+
+function lastfmMatchDetails(row: LastfmSimilarItem): LastfmMatchDetails {
+  const review = row.matchReview
+  const decision = review?.decision
+  const outcome = row.musicbrainz?.status === 'matched' ? row.musicbrainz : null
+  const ownRecording = review?.candidates.some(
+    ({ id, spotifyTrackId }) =>
+      spotifyTrackId !== null && decision?.trackIds.includes(id),
+  )
+  return {
+    lastfmPath: row.lastfmPath,
+    title: row.title,
+    artists: row.artists,
+    artistKey: albumNameKey(row.artists[0] ?? ''),
+    trackKey: albumNameKey(row.title),
+    ...(row.libraryMatch && {
+      basis: row.libraryMatch.basis,
+      value: row.libraryMatch.value,
+    }),
+    ...(outcome && {
+      recording: {
+        isrc: outcome.isrc,
+        spotifyTrackId: outcome.spotifyTrackId,
+        lengthMs: outcome.lengthMs,
+      },
+    }),
+    ...(decision?.changeId && { decision: decision.changeId }),
+    ...(ownRecording && { ownRecording: true }),
+  }
+}
+
+/**
+ * The records that bring the seed's stored rows up to date (SIMILAR-27):
+ * a row that opens a track other than its last record says, or plays or is
+ * decided differently, is recorded opening it, and the track it opened
+ * before is released. With `complete`, the rows are the whole list, so a
+ * row no longer in it releases its track. Rows recorded as they are add
+ * nothing.
+ */
+export async function lastfmSimilarMatchChanges(
+  reader: Pick<typeof db, 'execute'>,
+  seedId: string,
+  rows: readonly LastfmRow[],
+  complete: boolean,
+): Promise<LastfmMatchRecord[]> {
+  const state = await lastfmMatchState(reader, seedId)
+  const opened = (path: string) => {
+    const record = state.get(path)
+    return record && !record.details.released ? record : undefined
+  }
+  const release = (record: LastfmMatchRecord): LastfmMatchRecord => ({
+    ...record,
+    details: { ...record.details, released: true },
+  })
+  const changes = rows.flatMap(({ row, position }) => {
+    const { trackId } = similarRowPlayback(row)
+    const before = opened(row.lastfmPath)
+    const details = lastfmMatchDetails(row)
+    if (
+      trackId &&
+      before?.targetId === trackId &&
+      lastfmMatchKey(before.details) === lastfmMatchKey(details)
+    )
+      return []
+    return [
+      ...(trackId ? [{ targetId: trackId, details, position }] : []),
+      ...(before && before.targetId !== trackId ? [release(before)] : []),
+    ]
+  })
+  if (!complete) return changes
+  const listed = new Set(rows.map(({ row }) => row.lastfmPath))
+  return [
+    ...changes,
+    ...[...state.keys()].flatMap((path) => {
+      const before = opened(path)
+      return before && !listed.has(path) ? [release(before)] : []
+    }),
+  ]
+}
+
+/**
+ * Records what the seed's Last.fm Similar rows open now (SIMILAR-27), as
+ * `observeTidalSimilarLibraryMatches` records the library item a TIDAL row
+ * opens, but only where a row changed since its last record.
+ */
+export async function observeLastfmSimilarMatches(
+  tx: Transaction,
+  rows: readonly LastfmRow[],
+  input: {
+    seedId: string
+    complete: boolean
+    jobId?: string
+    responseId?: string
+    observedAt: Date
+  },
+) {
+  const changes = await lastfmSimilarMatchChanges(
+    tx,
+    input.seedId,
+    rows,
+    input.complete,
+  )
+  const key = JSON.stringify([input.seedId, input.observedAt.toISOString()])
+  await observeCatalogOccurrences(
+    tx,
+    changes.map(({ targetId, details, position }) => ({
+      target: { kind: LASTFM_SIMILAR_TARGET, id: targetId },
+      origin: occurrence('lastfm', {
+        operation: 'similar',
+        key,
+        subjectKind: 'track',
+        subjectId: input.seedId,
+        jobId: input.jobId,
+        responseId: input.responseId,
+        observedAt: input.observedAt,
+        page: 1,
+        position,
+        ...(!details.released && { relationshipRole: 'library-match' }),
+        details,
+      }),
+    })),
+  )
+  return changes
 }

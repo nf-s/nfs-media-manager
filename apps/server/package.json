@@ -56,6 +56,7 @@
     "queue:sonovault-track-names": "tsx scripts/queue-sonovault-track-names.ts",
     "queue:sonovault-albums": "tsx scripts/queue-sonovault-albums.ts",
     "backfill:sonovault-track-records": "tsx scripts/backfill-sonovault-track-records.ts",
+    "backfill:lastfm-similar-matches": "tsx scripts/backfill-lastfm-similar-matches.ts",
     "review:spotify-tracks": "tsx scripts/local-spotify-review/export.ts",
     "musicbrainz-local:build": "tsx scripts/musicbrainz-local/build.ts",
     "musicbrainz-local:id-pass": "tsx scripts/musicbrainz-local/id-pass.ts",

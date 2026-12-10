@@ -91,6 +91,7 @@ import {
 } from '@repo/schemas/spotify-track-search'
 import {
   LASTFM_SIMILAR_HOPS_TASK,
+  LASTFM_SIMILAR_MATCHES_TASK,
   LASTFM_SIMILAR_TASK,
   SPOTIFY_SIMILAR_LOOKUP_TASK,
   TIDAL_SIMILAR_HOPS_TASK,
@@ -325,7 +326,9 @@ import {
 } from '@/services/collection-similarity-lists'
 import {
   prepareLastfmSimilar,
+  prepareLastfmSimilarMatches,
   runLastfmSimilar,
+  runLastfmSimilarMatches,
 } from '@/services/lastfm-similar'
 import {
   prepareLastfmSimilarHops,
@@ -2195,6 +2198,17 @@ const taskJobs = new Map<string, TaskJobDefinition>([
       runsInRequest: true,
       prepare: prepareLastfmSimilar,
       run: runLastfmSimilar,
+    },
+  ],
+  [
+    // Which track each stored Last.fm Similar row opens (no requests).
+    LASTFM_SIMILAR_MATCHES_TASK,
+    {
+      provider: 'lastfm',
+      runsInRequest: true,
+      local: true,
+      prepare: prepareLastfmSimilarMatches,
+      run: runLastfmSimilarMatches,
     },
   ],
   [
@@ -4123,6 +4137,7 @@ export async function jobSortField(query: JobListQuery) {
     when ${MUSICBRAINZ_ID_PASS_TASK} then concat('MusicBrainz ID pass · ', ${table.options}->>'kind', 's')
     when ${MUSICBRAINZ_SERIES_PASS_TASK} then 'MusicBrainz series pass'
     when ${COLLECTION_SIMILARITY_LISTS_TASK} then 'Similar albums list pass'
+    when ${LASTFM_SIMILAR_MATCHES_TASK} then 'Last.fm Similar matches'
     when ${COLLECTION_SIMILAR_TASK} then concat_ws(' · ', 'Similar albums from lists', nullif(btrim(${table.options}->>'itemTitle'), ''))
     when ${MUSICBRAINZ_SERIES_SHADOWS_TASK} then 'MusicBrainz series shadows'
     when ${TIDAL_SIMILAR_TASK} then concat_ws(' · ', concat('TIDAL similar ', coalesce(${table.options}->>'kind', 'track'), 's'), nullif(btrim(${table.options}->>'itemTitle'), ''))

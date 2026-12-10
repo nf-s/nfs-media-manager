@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
-import { eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import {
@@ -12,8 +12,17 @@ import {
   it,
   vi,
 } from 'vitest'
+import {
+  CreateLibraryPlaylistSchema,
+  LibraryPlaylistSelectionSchema,
+} from '@repo/schemas/library-playlists'
 import type { MusicBrainzLocalRecordingLookupInput } from '@repo/schemas/musicbrainz-local'
-import { SPOTIFY_SIMILAR_LOOKUP_TASK } from '@repo/schemas/tidal'
+import { CatalogScopeQuerySchema } from '@repo/schemas/catalog'
+import { libraryTrackPlayable } from '@repo/schemas/playback-items'
+import {
+  LASTFM_SIMILAR_MATCHES_TASK,
+  SPOTIFY_SIMILAR_LOOKUP_TASK,
+} from '@repo/schemas/tidal'
 import type { TrackPlaybackSimilar } from '@repo/schemas/track-playlist-additions'
 import { env } from '@/env'
 import { slugifyParts } from '@/lib/media-utils'
@@ -87,7 +96,10 @@ vi.mock('@/services/musicbrainz-local/lookup', () => ({
   lookupMusicBrainzLocalRecordings: musicbrainz,
 }))
 
-import { processQueuedJobs } from '@/services/jobs'
+import { createTaskJob, processQueuedJobs } from '@/services/jobs'
+import { removeOrphanTracks } from '@/services/album-library-tracks'
+import { catalogScopeCondition } from '@/services/catalog-scope'
+import { albumNameKey } from '@/lib/album-import-candidates'
 import {
   getMediaSourceSnapshot,
   listMediaSourceSnapshots,
@@ -105,6 +117,12 @@ import { storeSpotifyCodeLookup } from '@/services/spotify-similar-lookup'
 import { listSpotifyTrackSearchStatuses } from '@/services/spotify-track-search'
 import { checkSpotifyTrackPlaylistAddition } from '@/services/spotify-track-playlist-additions'
 import { observePlaybackCatalog } from '@/services/playback-catalog'
+import {
+  addLibraryPlaylistEntries,
+  createLibraryPlaylist,
+} from '@/services/library-playlists'
+import { addCatalogItem } from '@/services/spotify-album-reference'
+import { getTrackDetail, loadTracks } from '@/services/tracks'
 
 const userId = 'fixture-owner'
 const otherUserId = 'fixture-other'
@@ -253,6 +271,116 @@ const refusal = (statusCode: number) => ({ response: { statusCode } })
 
 const decisions = () => fixture.select().from(schema.matchDecision)
 
+/** The stored Spotify match of the Paper Plane suggestion (SIMILAR-17). */
+async function storePaperPlaneLookup(n: number) {
+  const recording = spotifyId(n)
+  await storeSpotifyCodeLookup({
+    kind: 'lastfm',
+    key: paperPlane,
+    jobId: null,
+    match: {
+      spotifyId: recording,
+      url: `https://open.spotify.com/track/${recording}`,
+      title: 'Paper Plane',
+      artists: ['Kite Club'],
+      albumName: 'Release 1',
+      spotifyAlbumId: spotifyId(501),
+      artworkUrl: null,
+      durationSec: 200,
+      trackCount: null,
+    },
+  })
+  return recording
+}
+
+/** Test B's track: outside the library, no Spotify ID or TIDAL reference of
+ * its own, and the stored Spotify match of the Last.fm suggestion it opens. */
+async function outsideLastfmTrack() {
+  await libraryTrack('catalog-paper-plane', 'Paper Plane', 'Kite Club', {
+    inLibrary: false,
+  })
+  return storePaperPlaneLookup(1)
+}
+
+const notLinked =
+  'The recording playing is not linked to this track. Open the track again before adding it.'
+
+/** The backfill job: records what the stored lists' rows open (SIMILAR-27). */
+async function recordMatches(seedId?: string, apply = true) {
+  const job = await createTaskJob(LASTFM_SIMILAR_MATCHES_TASK, null, {
+    taskOptions: seedId ? { itemId: seedId, apply } : { apply },
+  })
+  expect(job.status).toBe('succeeded')
+  return job.options
+}
+
+/** The seeds whose Last.fm records say a row opens or released the track. */
+const lastfmRecords = (id: string) =>
+  fixture
+    .select({
+      seed: schema.catalogObservation.subjectId,
+      mediaItemId: schema.catalogObservation.mediaItemId,
+      released: sql<boolean>`${schema.catalogObservation.details} ? 'released'`,
+    })
+    .from(schema.catalogObservation)
+    .where(
+      and(
+        eq(schema.catalogObservation.provider, 'lastfm'),
+        eq(schema.catalogObservation.targetId, id),
+      ),
+    )
+    .orderBy(
+      schema.catalogObservation.subjectId,
+      schema.catalogObservation.observedAt,
+    )
+
+/** What the track's page and its Browse row play. */
+async function pagePlays(id: string) {
+  const detail = await getTrackDetail(id)
+  const [row] = await loadTracks([id])
+  return [
+    detail?.playbackSpotifyTrackId ?? null,
+    (row && libraryTrackPlayable(row)?.uri) ?? null,
+  ]
+}
+
+async function spotifyDestination(id: string) {
+  await fixture.insert(schema.playlist).values({
+    id,
+    name: id,
+    kind: 'playlist',
+    source: 'spotify',
+    spotifyId: id.replaceAll('-', '').padEnd(22, '0').slice(0, 22),
+  })
+  return id
+}
+
+/** A copy of the seed's stored list under another library seed, read later. */
+async function copySeed(seedId: string, minutes: number) {
+  await libraryTrack(seedId, `Seed Song ${seedId}`, 'Seed Band')
+  await pool.query(
+    `insert into tidal_similar (media_item_id, provider, kind, items, read_at)
+     select $1, provider, kind, items, read_at + $2 * interval '1 minute'
+     from tidal_similar where media_item_id = $3 and provider = 'lastfm'`,
+    [seedId, minutes, seed],
+  )
+}
+
+/** Gives the Paper Plane suggestion of a stored list a MusicBrainz outcome. */
+async function setMusicbrainz(
+  seedId: string,
+  outcome: Record<string, unknown>,
+) {
+  await pool.query(
+    `update tidal_similar set items = (
+       select jsonb_agg(case when item->>'lastfmPath' = $1
+         then item || jsonb_build_object('musicbrainz', $2::jsonb) else item end)
+       from jsonb_array_elements(items) item)
+     where media_item_id = $3 and provider = 'lastfm'`,
+    [paperPlane, JSON.stringify(outcome), seedId],
+  )
+}
+
 let created = false
 beforeAll(async () => {
   vi.stubGlobal('fetch', request)
@@ -281,6 +409,8 @@ beforeEach(async () => {
   mockProviders()
   await fixture.delete(schema.scrapeJob)
   await fixture.delete(schema.matchDecision)
+  await fixture.delete(schema.catalogObservation)
+  await fixture.delete(schema.libraryMatchRejection)
   await fixture.delete(schema.spotifyCodeLookup)
   await fixture.delete(schema.providerResponse)
   await fixture.delete(schema.providerRequestState)
@@ -590,45 +720,31 @@ describe('SIMILAR-18: manual Spotify search for a Last.fm suggestion', () => {
         similar: { source: 'lastfm', seedId: seed, key: paperPlane },
       }),
     ).toEqual({ total: 1, present: 0, sample: [] })
-    // The choice links the recording only through the row it was made on.
+    // Choosing it recorded that the row opens the track (SIMILAR-27), so the
+    // choice links the recording without the row, or with another row.
     for (const evidence of [
       {},
       { similar: { source: 'lastfm', seedId: seed, key: glow } },
     ] satisfies { similar?: TrackPlaybackSimilar }[])
-      await expect(
-        checkSpotifyTrackPlaylistAddition('library-paper-plane', {
+      expect(
+        await checkSpotifyTrackPlaylistAddition('library-paper-plane', {
           playlistId,
           spotifyTrackId: spotifyId(3),
           ...evidence,
         }),
-      ).rejects.toMatchObject({
-        message:
-          'The recording playing is not linked to this track. Open the track again before adding it.',
-      })
+      ).toEqual({ total: 1, present: 0, sample: [] })
+    // Another recording is still refused.
+    await expect(
+      checkSpotifyTrackPlaylistAddition('library-paper-plane', {
+        playlistId,
+        spotifyTrackId: spotifyId(1),
+      }),
+    ).rejects.toMatchObject({ message: notLinked })
     expect(request).not.toHaveBeenCalled()
   }, 30000)
 
   it('B: an outside-library Last.fm track with no TIDAL reference that plays from Similar can be added to a Spotify playlist', async () => {
-    await libraryTrack('catalog-paper-plane', 'Paper Plane', 'Kite Club', {
-      inLibrary: false,
-    })
-    const recording = spotifyId(1)
-    await storeSpotifyCodeLookup({
-      kind: 'lastfm',
-      key: paperPlane,
-      jobId: null,
-      match: {
-        spotifyId: recording,
-        url: `https://open.spotify.com/track/${recording}`,
-        title: 'Paper Plane',
-        artists: ['Kite Club'],
-        albumName: 'Release 1',
-        spotifyAlbumId: spotifyId(501),
-        artworkUrl: null,
-        durationSec: 200,
-        trackCount: null,
-      },
-    })
+    const recording = await outsideLastfmTrack()
     const [row] = (await getLastfmSimilar({ id: seed })).items
     // The row opens the outside track and plays the stored lookup.
     expect(row).toMatchObject({
@@ -680,6 +796,419 @@ describe('SIMILAR-18: manual Spotify search for a Last.fm suggestion', () => {
       }),
     ).toEqual(empty)
     expect(request).not.toHaveBeenCalled()
+  }, 30000)
+
+  it('Last.fm: a track whose only recording is its stored Last.fm Similar match plays from its own page and is added to a library and a Spotify playlist with that recording', async () => {
+    const id = 'catalog-paper-plane'
+    const recording = await outsideLastfmTrack()
+    // Before a read records what the row opens, the page has no recording.
+    expect(await pagePlays(id)).toEqual([null, null])
+    // A read records it with the list.
+    await refreshLastfmSimilar({ id: seed }, userId)
+    const playlistId = await spotifyDestination('fixture-lastfm-page')
+    request.mockClear()
+    const playing = [recording, `spotify:track:${recording}`]
+    expect(await pagePlays(id)).toEqual(playing)
+    const empty = { total: 1, present: 0, sample: [] }
+    // Add to playlist on the track's page sends that recording, with no
+    // Similar row to locate.
+    expect(
+      await checkSpotifyTrackPlaylistAddition(id, {
+        playlistId,
+        spotifyTrackId: recording,
+      }),
+    ).toEqual(empty)
+    expect(await checkSpotifyTrackPlaylistAddition(id, { playlistId })).toEqual(
+      empty,
+    )
+
+    // A library playlist adds the track to the library first (PL-28).
+    await addCatalogItem(id, userId)
+    const { playlist } = await createLibraryPlaylist(
+      CreateLibraryPlaylistSchema.parse({
+        type: 'playlist',
+        library: 'tracks',
+        name: 'Last.fm additions',
+      }),
+      userId,
+    )
+    await addLibraryPlaylistEntries(
+      playlist.id,
+      LibraryPlaylistSelectionSchema.parse({ ids: [id] }),
+      'skip',
+    )
+    expect(
+      await fixture
+        .select({ mediaItemId: schema.libraryPlaylistEntry.mediaItemId })
+        .from(schema.libraryPlaylistEntry)
+        .where(eq(schema.libraryPlaylistEntry.playlistId, playlist.id)),
+    ).toEqual([{ mediaItemId: id }])
+    // In the library it still plays the recording and is still added with it.
+    expect(await pagePlays(id)).toEqual(playing)
+    expect(
+      await checkSpotifyTrackPlaylistAddition(id, {
+        playlistId,
+        spotifyTrackId: recording,
+      }),
+    ).toEqual(empty)
+    expect(request).not.toHaveBeenCalled()
+  }, 30000)
+
+  it('Last.fm: refuses a recording the stored Last.fm Similar match does not give the track', async () => {
+    await outsideLastfmTrack()
+    await recordMatches(seed)
+    const playlistId = await spotifyDestination('fixture-lastfm-unrelated')
+    request.mockClear()
+    await expect(
+      checkSpotifyTrackPlaylistAddition('catalog-paper-plane', {
+        playlistId,
+        spotifyTrackId: spotifyId(2),
+      }),
+    ).rejects.toMatchObject({ message: notLinked })
+    expect(request).not.toHaveBeenCalled()
+  }, 30000)
+
+  it('Last.fm: a recording rejected for the track neither plays from its page nor is added', async () => {
+    const id = 'catalog-paper-plane'
+    const recording = await outsideLastfmTrack()
+    await fixture.insert(schema.providerReference).values({
+      id: 'fixture-rejected-recording',
+      mediaItemId: id,
+      provider: 'spotify',
+      referenceType: 'track',
+      externalId: recording,
+      metadata: { rejected: true },
+    })
+    await recordMatches(seed)
+    const playlistId = await spotifyDestination('fixture-lastfm-rejected')
+    request.mockClear()
+    expect(await pagePlays(id)).toEqual([null, null])
+    await expect(
+      checkSpotifyTrackPlaylistAddition(id, { playlistId }),
+    ).rejects.toMatchObject({
+      message:
+        'This track has no Spotify recording to add. Match it to Spotify first.',
+    })
+    await expect(
+      checkSpotifyTrackPlaylistAddition(id, {
+        playlistId,
+        spotifyTrackId: recording,
+      }),
+    ).rejects.toMatchObject({ message: notLinked })
+    expect(request).not.toHaveBeenCalled()
+  }, 30000)
+
+  it('Last.fm: a library track the row opens plays the row’s recording from its page and is added with it', async () => {
+    const id = 'library-paper-plane'
+    await libraryTrack(id, 'Paper Plane', 'Kite Club')
+    const recording = await storePaperPlaneLookup(1)
+    await recordMatches(seed)
+    expect((await getLastfmSimilar({ id: seed })).items[0]).toMatchObject({
+      library: { id },
+      spotify: { spotifyId: recording },
+    })
+    const playlistId = await spotifyDestination('fixture-lastfm-library')
+    request.mockClear()
+    expect(await pagePlays(id)).toEqual([
+      recording,
+      `spotify:track:${recording}`,
+    ])
+    expect(
+      await checkSpotifyTrackPlaylistAddition(id, {
+        playlistId,
+        spotifyTrackId: recording,
+      }),
+    ).toEqual({ total: 1, present: 0, sample: [] })
+    expect(request).not.toHaveBeenCalled()
+  }, 30000)
+
+  it.each([
+    ['Paper Plane (Remastered)', 'Kite Club'],
+    ['Paper Plane (feat. Someone)', 'Kite Club'],
+    ['Paper Plane', 'The Kite Club'],
+  ])(
+    'Last.fm: a track a row opens by name as “%s” by %s plays the row’s recording from its page',
+    async (title, artist) => {
+      const id = 'catalog-paper-plane'
+      await libraryTrack(id, title, artist, { inLibrary: false })
+      const recording = await storePaperPlaneLookup(1)
+      await recordMatches(seed)
+      expect((await getLastfmSimilar({ id: seed })).items[0]).toMatchObject({
+        track: { id },
+        spotify: { spotifyId: recording },
+      })
+      expect(await pagePlays(id)).toEqual([
+        recording,
+        `spotify:track:${recording}`,
+      ])
+    },
+    30000,
+  )
+
+  it('Last.fm: a row that plays its MusicBrainz Spotify ID or ISRC lookup plays that recording from the track’s page', async () => {
+    const id = 'catalog-paper-plane'
+    await libraryTrack(id, 'Paper Plane', 'Kite Club', { inLibrary: false })
+    const matched = {
+      status: 'matched',
+      at: '2026-01-01T00:00:00.000Z',
+      recordingMbid: '11111111-1111-4111-8111-111111111111',
+      method: 'name',
+      lengthMs: null,
+    }
+    // No stored lookup by name: the MusicBrainz recording's Spotify ID.
+    await setMusicbrainz(seed, {
+      ...matched,
+      isrc: null,
+      spotifyTrackId: spotifyId(7),
+    })
+    await recordMatches(seed)
+    expect((await getLastfmSimilar({ id: seed })).items[0]).toMatchObject({
+      track: { id },
+      spotifySource: 'musicbrainz',
+      spotify: { spotifyId: spotifyId(7) },
+    })
+    expect(await pagePlays(id)).toEqual([
+      spotifyId(7),
+      `spotify:track:${spotifyId(7)}`,
+    ])
+    // The lookup of its ISRC comes first, with the ISRC as evidence.
+    const isrc = 'QZFX22800071'
+    await setMusicbrainz(seed, { ...matched, isrc, spotifyTrackId: null })
+    await recordMatches(seed)
+    await fixture.insert(schema.spotifyCodeLookup).values({
+      codeType: 'isrc',
+      code: isrc,
+      source: 'sonovault',
+      spotifyId: spotifyId(8),
+      result: {
+        spotifyId: spotifyId(8),
+        url: `https://open.spotify.com/track/${spotifyId(8)}`,
+        title: 'Paper Plane',
+        artists: ['Kite Club'],
+        albumName: null,
+        spotifyAlbumId: null,
+        artworkUrl: null,
+        durationSec: null,
+        trackCount: null,
+      },
+      searchedAt: new Date('2026-01-01T00:00:00.000Z'),
+    })
+    const detail = await getTrackDetail(id)
+    expect(detail).toMatchObject({
+      playbackSpotifyTrackId: spotifyId(8),
+      playbackMatch: { isrc, source: 'sonovault' },
+    })
+    const playlistId = await spotifyDestination('fixture-lastfm-musicbrainz')
+    expect(
+      await checkSpotifyTrackPlaylistAddition(id, {
+        playlistId,
+        spotifyTrackId: spotifyId(8),
+      }),
+    ).toEqual({ total: 1, present: 0, sample: [] })
+  }, 30000)
+
+  it('Last.fm: a track a row no longer opens stops playing the row’s recording', async () => {
+    const id = 'catalog-paper-plane'
+    const recording = await outsideLastfmTrack()
+    await recordMatches(seed)
+    expect(await pagePlays(id)).toEqual([
+      recording,
+      `spotify:track:${recording}`,
+    ])
+    // A library edition of the same name: the next read's row opens it.
+    await libraryTrack('library-paper-plane', 'Paper Plane', 'Kite Club')
+    await refreshLastfmSimilar({ id: seed }, userId)
+    expect((await getLastfmSimilar({ id: seed })).items[0]).toMatchObject({
+      library: { id: 'library-paper-plane' },
+    })
+    expect(await pagePlays(id)).toEqual([null, null])
+    expect(await pagePlays('library-paper-plane')).toEqual([
+      recording,
+      `spotify:track:${recording}`,
+    ])
+    const playlistId = await spotifyDestination('fixture-lastfm-stale')
+    await expect(
+      checkSpotifyTrackPlaylistAddition(id, {
+        playlistId,
+        spotifyTrackId: recording,
+      }),
+    ).rejects.toMatchObject({ message: notLinked })
+  }, 30000)
+
+  it('Last.fm: a track whose name match the owner undid stops playing the row’s recording', async () => {
+    const id = 'catalog-paper-plane'
+    const recording = await outsideLastfmTrack()
+    await recordMatches(seed)
+    expect(await pagePlays(id)).toEqual([
+      recording,
+      `spotify:track:${recording}`,
+    ])
+    await fixture.insert(schema.libraryMatchRejection).values({
+      username: 'fixture-listener',
+      artistKey: albumNameKey('Kite Club'),
+      trackKey: albumNameKey('Paper Plane'),
+      recordId: id,
+      reason: 'undo',
+    })
+    expect(
+      (await getLastfmSimilar({ id: seed })).items[0]?.track ?? null,
+    ).toBeNull()
+    expect(await pagePlays(id)).toEqual([null, null])
+  }, 30000)
+
+  it('Last.fm: a merged track keeps playing its recording after the list is read again', async () => {
+    const id = 'catalog-paper-plane'
+    const survivor = 'merged-paper-plane'
+    const recording = await outsideLastfmTrack()
+    await refreshLastfmSimilar({ id: seed }, userId)
+    await libraryTrack(survivor, 'Unrelated Title', 'Unrelated Band')
+    await fixture
+      .insert(schema.catalogMediaAlias)
+      .values({ aliasId: id, mediaItemId: survivor })
+    const playing = [recording, `spotify:track:${recording}`]
+    expect(await pagePlays(survivor)).toEqual(playing)
+    // The read records the survivor opening the row and releases the old
+    // address in one moment; whatever their IDs, the record that opens wins.
+    await refreshLastfmSimilar({ id: seed }, userId)
+    await pool.query(`update catalog_observation
+      set id = case when details ? 'released' then 'z-' else 'a-' end || id
+      where provider = 'lastfm'`)
+    expect(
+      (await lastfmRecords(survivor)).map(({ released }) => released),
+    ).toEqual([false])
+    expect((await lastfmRecords(id)).map(({ released }) => released)).toEqual([
+      false,
+      true,
+    ])
+    expect(await pagePlays(survivor)).toEqual(playing)
+  }, 30000)
+
+  it('Last.fm: a library edition that joins after the read takes the row’s recording at the next read or backfill run', async () => {
+    const id = 'catalog-paper-plane'
+    const recording = await outsideLastfmTrack()
+    await recordMatches(seed)
+    await libraryTrack('library-paper-plane', 'Paper Plane', 'Kite Club')
+    expect((await getLastfmSimilar({ id: seed })).items[0]).toMatchObject({
+      library: { id: 'library-paper-plane' },
+    })
+    // Until the list is recorded again, the record still names the first.
+    expect(await pagePlays(id)).toEqual([
+      recording,
+      `spotify:track:${recording}`,
+    ])
+    expect(await recordMatches(seed)).toMatchObject({
+      recorded: 1,
+      released: 1,
+    })
+    expect(await pagePlays(id)).toEqual([null, null])
+    expect(await pagePlays('library-paper-plane')).toEqual([
+      recording,
+      `spotify:track:${recording}`,
+    ])
+  }, 30000)
+
+  it('Last.fm: the backfill job plans, then records what rows open for one seed and for every stored list, once', async () => {
+    const id = 'catalog-paper-plane'
+    const recording = await outsideLastfmTrack()
+    await copySeed('seed-copy', 5)
+    request.mockClear()
+    // Without --apply it only counts.
+    expect(await recordMatches(undefined, false)).toMatchObject({
+      apply: false,
+      lists: 2,
+      rows: 4,
+      recorded: 2,
+      released: 0,
+    })
+    expect(await lastfmRecords(id)).toEqual([])
+    expect(await recordMatches('seed-copy')).toMatchObject({
+      itemId: 'seed-copy',
+      apply: true,
+      lists: 1,
+      rows: 2,
+      recorded: 1,
+    })
+    expect(await lastfmRecords(id)).toEqual([
+      { seed: 'seed-copy', mediaItemId: null, released: false },
+    ])
+    expect(await pagePlays(id)).toEqual([
+      recording,
+      `spotify:track:${recording}`,
+    ])
+    expect(await recordMatches()).toMatchObject({ lists: 2, recorded: 1 })
+    // Running it again, or reading a list that did not change, adds nothing.
+    expect(await recordMatches()).toMatchObject({
+      lists: 2,
+      recorded: 0,
+      released: 0,
+    })
+    expect(request).not.toHaveBeenCalled()
+    await refreshLastfmSimilar({ id: seed }, userId)
+    expect(await lastfmRecords(id)).toEqual([
+      { seed: 'seed-copy', mediaItemId: null, released: false },
+      { seed, mediaItemId: null, released: false },
+    ])
+    await expect(
+      createTaskJob(LASTFM_SIMILAR_MATCHES_TASK, null, {
+        taskOptions: { itemId: 'no-such-seed' },
+      }),
+    ).rejects.toMatchObject({
+      message: 'The track has no stored Last.fm Similar list.',
+    })
+  }, 30000)
+
+  it('Last.fm: a recorded row does not make its track a Similar discovery in Browse scopes', async () => {
+    const id = 'catalog-paper-plane'
+    await outsideLastfmTrack()
+    await recordMatches(seed)
+    expect(await lastfmRecords(id)).toHaveLength(1)
+    const similar = async () => {
+      const result = await fixture.execute(sql`
+        select ${catalogScopeCondition(
+          sql`m.id`,
+          sql`m.in_library`,
+          CatalogScopeQuerySchema.parse({
+            libraryScope: 'outside',
+            discoverySources: 'similar',
+          }),
+          'track',
+        )} as similar from media_item m where m.id = ${id}`)
+      return result.rows[0]?.similar
+    }
+    expect(await similar()).toBe(false)
+    // A TIDAL Similar record does count, as before.
+    await fixture.insert(schema.catalogObservation).values({
+      id: 'fixture-tidal-similar',
+      mediaItemId: id,
+      targetKind: 'track',
+      targetId: id,
+      provider: 'tidal',
+      operation: 'similar',
+      subjectKind: 'track',
+      subjectId: seed,
+    })
+    expect(await similar()).toBe(true)
+  }, 30000)
+
+  it('Last.fm: a recorded row does not keep an orphaned library track', async () => {
+    const id = 'library-paper-plane'
+    await libraryTrack(id, 'Paper Plane', 'Kite Club')
+    await storePaperPlaneLookup(1)
+    await recordMatches(seed)
+    expect(await lastfmRecords(id)).toHaveLength(1)
+    // Without its own admission, the orphaned track is removed, not kept
+    // outside the library.
+    await fixture
+      .update(schema.mediaItem)
+      .set({ metadata: {} })
+      .where(eq(schema.mediaItem.id, id))
+    await fixture.transaction((tx) => removeOrphanTracks(tx, [id]))
+    expect(
+      await fixture
+        .select({ id: schema.mediaItem.id })
+        .from(schema.mediaItem)
+        .where(eq(schema.mediaItem.id, id)),
+    ).toEqual([])
   }, 30000)
 
   it('replaces an earlier choice, and no Spotify job, lookup, Read or maintenance replaces it', async () => {

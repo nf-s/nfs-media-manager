@@ -23,7 +23,6 @@ import {
   TIDAL_SIMILAR_LIMIT,
   type LastfmMusicBrainzOutcome,
   type LastfmSimilarItem,
-  type LastfmSpotifySource,
   type LastfmSuggestion,
   type SpotifyCodeMatch,
 } from '@repo/schemas/tidal'
@@ -39,7 +38,7 @@ import {
 } from './manual-add'
 import { lookupMusicBrainzLocalRecordings } from './musicbrainz-local/lookup'
 import { searchSpotifyCatalogTracks } from './provider-search-task-replay'
-import { storedSpotifyCodeMatch } from './similar-playback-match'
+import { lastfmSuggestionSpotify, lengthSec } from './similar-playback-match'
 import {
   spotifyLookups,
   type MappedLastfmItem,
@@ -169,8 +168,6 @@ const firstSpotifyTrackId = (
 }
 const hasCode = (recording: MusicBrainzLocalRecordingIdentifiers) =>
   firstIsrc(recording) !== null || firstSpotifyTrackId(recording) !== null
-const lengthSec = (lengthMs: number | null) =>
-  lengthMs === null ? null : Math.round(lengthMs / 1000)
 
 /** Every length is known and they lie within the tolerance of each other. */
 function lengthsAgree(
@@ -372,52 +369,22 @@ function spotifyMapping(
 ): SpotifyMapping {
   const inLibrary = item.library !== null
   const byPath = rows.byPath.get(item.lastfmPath)
-  const manual =
-    byPath?.source === 'manual' ? storedSpotifyCodeMatch(byPath) : null
-  if (trackPlays(item) && (inLibrary || !manual))
+  const outcome =
+    item.musicbrainz?.status === 'matched' ? item.musicbrainz : null
+  const byIsrc = outcome?.isrc ? rows.byIsrc.get(outcome.isrc) : undefined
+  const found = lastfmSuggestionSpotify(item, outcome, byPath, byIsrc)
+  if (trackPlays(item) && (inLibrary || found?.spotifySource !== 'manual'))
     return {
       state: inLibrary ? 'library' : 'spotify',
       spotify: null,
       spotifySource: null,
     }
-  const outcome =
-    item.musicbrainz?.status === 'matched' ? item.musicbrainz : null
-  const byIsrc = outcome?.isrc ? rows.byIsrc.get(outcome.isrc) : undefined
-  const musicbrainz = outcome?.spotifyTrackId
-    ? SpotifyCodeMatchSchema.safeParse({
-        spotifyId: outcome.spotifyTrackId,
-        url: `https://open.spotify.com/track/${outcome.spotifyTrackId}`,
-        title: item.title,
-        artists: item.artists,
-        albumName: null,
-        spotifyAlbumId: null,
-        artworkUrl: null,
-        durationSec: lengthSec(outcome.lengthMs),
-        trackCount: null,
-      }).data
-    : undefined
-  const candidates: [
-    SpotifyCodeMatch | null | undefined,
-    LastfmSpotifySource,
-  ][] = [
-    [manual, 'manual'],
-    [
-      storedSpotifyCodeMatch(byIsrc),
-      byIsrc?.source === 'sonovault' ? 'sonovault' : 'spotify',
-    ],
-    [musicbrainz, 'musicbrainz'],
-    [
-      byPath?.source === 'manual' ? null : storedSpotifyCodeMatch(byPath),
-      'spotify',
-    ],
-  ]
-  for (const [spotify, spotifySource] of candidates)
-    if (spotify)
-      return {
-        state: inLibrary ? 'library' : 'spotify',
-        spotify,
-        spotifySource,
-      }
+  if (found)
+    return {
+      state: inLibrary ? 'library' : 'spotify',
+      spotify: found.spotify,
+      spotifySource: found.spotifySource,
+    }
   const missed =
     (byPath !== undefined && byPath.spotifyId === null) ||
     (byIsrc !== undefined && byIsrc.spotifyId === null)

@@ -57,7 +57,10 @@ import {
 import { trackSpotifyAlternate, type RecordingGroup } from './recording-groups'
 import { refreshTrackAddedDates } from './spotify-playlists'
 import { getLastfmTrackNames } from './lastfm-track-names'
-import { shadowTrackPlaybackMatches } from './similar-playback-match'
+import {
+  lastfmSimilarOrigin,
+  shadowTrackPlaybackMatches,
+} from './similar-playback-match'
 import {
   lockLibraryTrackWrites,
   removeOrphanTracks,
@@ -139,6 +142,7 @@ const TrackRowsSchema = z.array(
     spotify_match: TrackSpotifyMatchSchema,
     providers: z.array(z.string()),
     similar_origin: z.boolean(),
+    lastfm_similar_origin: z.boolean(),
     link_targets: TrackBrowseLinkTargetsSchema,
     spotify_url: z.string().nullable(),
     isrc: z.string().nullable(),
@@ -262,6 +266,9 @@ async function loadTrackItems(
             select from catalog_observation o where o.media_item_id = mi.id
               and o.operation = 'similar' and o.provider = 'tidal'
               and o.subject_kind = 'track')) as similar_origin,
+          -- Any track without its own Spotify ID can play the recording of
+          -- a Last.fm Similar row recorded opening it.
+          (lt.spotify_track_id is null and ${lastfmSimilarOrigin(sql`mi`)}) as lastfm_similar_origin,
           ${trackBrowseLinkTargets(sql`mi.id`, providers)} as link_targets,
           ${isoTimestamp(sql`lt.date_added`)} as date_added,
           lt.spotify_url, lt.isrc, lt.scrobble_count,
@@ -300,6 +307,7 @@ async function loadTrackItems(
         : [],
     ),
     reader,
+    rows.flatMap((row) => (row.lastfm_similar_origin ? [row.id] : [])),
   )
   return rows.map((row) => {
     const spotifyTrackId = row.spotify_track_id

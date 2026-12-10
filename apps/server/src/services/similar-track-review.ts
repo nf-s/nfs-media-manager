@@ -10,7 +10,10 @@ import { ServerError } from '@/lib/error'
 import { libraryChange, similarMatchDecision, tidalSimilar } from '@/schemas/db'
 import type { ChangeTransaction } from './library-change-effect'
 import { undoLibraryChange } from './library-changes'
-import { findStoredLastfmMatchReview } from './lastfm-similar'
+import {
+  findStoredLastfmMatchReview,
+  recordLastfmSimilarMatch,
+} from './lastfm-similar'
 import {
   matchCandidate,
   matchIdentity,
@@ -65,6 +68,14 @@ function decisionSubject({
     id: JSON.stringify([source, seedTrackId, suggestionKey]),
     identity: matchIdentity({}),
   }
+}
+
+/** A Last.fm row the owner decided records what it opens now (SIMILAR-27). */
+async function recordLastfmDecision(
+  seedId: string,
+  { source, key }: SimilarMatchRequest | SimilarMatchUndo,
+) {
+  if (source === 'lastfm') await recordLastfmSimilarMatch(seedId, key)
 }
 
 async function activeDecision(
@@ -148,7 +159,7 @@ export async function saveSimilarTrackMatch(
   input: SimilarMatchRequest,
   userId: string | null = null,
 ) {
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     await lockTrackMerge(tx, true)
     const { identity, basis, value, candidates, targetId, trackIds } =
       await validateSelection(tx, seedId, input)
@@ -200,6 +211,8 @@ export async function saveSimilarTrackMatch(
     })
     return updated
   })
+  await recordLastfmDecision(seedId, input)
+  return result
 }
 
 export async function undoSimilarTrackMatch(
@@ -207,7 +220,7 @@ export async function undoSimilarTrackMatch(
   input: SimilarMatchUndo,
   userId: string | null = null,
 ) {
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     await lockTrackMerge(tx, true)
     const identity = identityOf(seedId, input)
     const decision = await activeDecision(tx, identity)
@@ -229,4 +242,6 @@ export async function undoSimilarTrackMatch(
     })
     return updated
   })
+  await recordLastfmDecision(seedId, input)
+  return result
 }

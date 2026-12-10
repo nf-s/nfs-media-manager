@@ -703,6 +703,12 @@ export type SimilarProvider = z.infer<typeof SimilarProviderSchema>
 /** The task that reads one library track's similar tracks from Last.fm. */
 export const LASTFM_SIMILAR_TASK = 'lastfm-similar'
 /**
+ * The task that records which track each row of stored Last.fm Similar
+ * lists opens (SIMILAR-27), for one seed track or every stored list. It
+ * sends no provider request.
+ */
+export const LASTFM_SIMILAR_MATCHES_TASK = 'lastfm-similar-matches'
+/**
  * A Last.fm read matches this many of its first positions with paid lookups
  * (Sonovault, then Spotify search); later rows are matched only by what is
  * free: the library and the local MusicBrainz database.
