@@ -23,9 +23,10 @@ import pg from 'pg'
 import { z } from 'zod'
 import { readWorkspaceEnv, workspaceEnvFileKey } from '@/lib/load-workspace-env'
 import {
+  claimPreviewDatabase,
   isLocalDatabaseHost,
-  previewDatabasePattern,
   previewDatabasePrefix,
+  removeLeftoverDatabases,
   workspaceDatabaseConnection,
 } from './preview-database'
 import { defaultPreviewPorts } from './preview-ports'
@@ -48,6 +49,7 @@ type Running = { name: string; child: ChildProcess; log: string }
 
 const children: Running[] = []
 let database: string | undefined
+let claim: pg.Client | undefined
 let connection: Connection | undefined
 let directory: string | undefined
 let stopping: Promise<void> | undefined
@@ -107,32 +109,6 @@ async function withAdmin<T>(
   } finally {
     await client.end()
   }
-}
-
-/** Drops databases left by an earlier preview that was killed; never one in use. */
-async function removeLeftoverDatabases(target: Connection): Promise<void> {
-  const NamesSchema = z.array(z.object({ datname: z.string() }))
-  await withAdmin(target, async (client) => {
-    const names = NamesSchema.parse(
-      (
-        await client.query(
-          `select datname from pg_database d
-           where starts_with(datname, $1)
-             and not exists (
-               select 1 from pg_stat_activity a where a.datname = d.datname
-             )`,
-          [previewDatabasePrefix],
-        )
-      ).rows,
-    )
-    for (const { datname } of names) {
-      if (!previewDatabasePattern.test(datname)) continue
-      await client
-        .query(`drop database if exists "${datname}"`)
-        .then(() => say(`Removed leftover database ${datname}`))
-        .catch(() => undefined)
-    }
-  })
 }
 
 function previewSettings(
@@ -286,6 +262,7 @@ function stop(code: number): Promise<void> {
       new Promise((done) => setTimeout(done, 10_000)),
     ])
     for (const { child } of children) signalGroup(child, 'SIGKILL')
+    await claim?.end().catch(() => undefined)
     if (database && connection) {
       const name = database
       await withAdmin(connection, (client) =>
@@ -320,9 +297,15 @@ async function main(): Promise<void> {
   })
   const environment = childEnvironment(local, settingsFile)
 
-  await removeLeftoverDatabases(target)
-  await withAdmin(target, (client) => client.query(`create database "${name}"`))
+  await withAdmin(target, async (client) => {
+    for (const removed of await removeLeftoverDatabases(client))
+      say(`Removed leftover database ${removed}`)
+    await client.query(`create database "${name}"`)
+  })
   database = name
+  claim = await claimPreviewDatabase(target, name, (error) => {
+    console.error(`[preview] Lost the connection to ${name}`, error.message)
+  })
   say(`Created database ${name}`)
 
   await step('check', 'scripts/preview/check.ts', environment)

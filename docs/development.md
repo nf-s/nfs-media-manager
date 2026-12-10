@@ -78,7 +78,7 @@ corepack pnpm preview
 - It runs the migrations, the initial account seed and the preview seed, then the API without the job worker (nothing a click queues is run) and the web app on `127.0.0.1`. Each checkout and worktree gets its own pair of ports, derived from its path (`apps/server/scripts/preview/preview-ports.ts`): the web app on 3710–3809 and the API on 4710–4809, the same offset for both. The command prints them at start. Set `PREVIEW_WEB_PORT` and `PREVIEW_API_PORT` to choose others.
 - Every preview step checks first that its settings name a `media_preview_run_<id>` database on a local server, so it cannot migrate or seed the development database.
 - Open the sign-in link it prints (`http://127.0.0.1:<API port>/preview/sign-in?next=/tracks`) to sign in as the generated preview account; the password is never shown.
-- Ctrl+C stops both servers, drops the database and deletes the settings. A database left by a preview that was killed is dropped the next time the command starts, unless something is still connected to it.
+- Ctrl+C stops both servers, drops the database and deletes the settings. A database left by a preview that was killed is dropped the next time the command starts, unless something is still connected to it. A running preview keeps one connection to its own database until it stops, so another preview's start never takes it for a leftover, even when the app has no other connection open.
 
 The preview uses its own Next.js process in the checkout, so stop `corepack pnpm dev` in the same checkout first, or run the preview from a worktree.
 
