@@ -1,6 +1,7 @@
 import { eq, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { getJobProgress } from '@repo/schemas/job'
+import type { LastfmSimilarItem, TidalSimilarItem } from '@repo/schemas/tidal'
 import {
   PlaylistEntryCheckSchema,
   type PlaylistEntryCheck,
@@ -21,6 +22,7 @@ import { spotifyTrackReferenceTypes } from '@/lib/musicbrainz-reference-identiti
 import { SpotifyIdSchema } from '@/lib/spotify-api'
 import { playlist } from '@/schemas/db'
 import { findStoredLastfmSuggestion } from './lastfm-similar'
+import { getSimilarHops } from './similar-hops'
 import { activeSimilarMatchDecision } from './similar-match-decisions'
 import {
   shadowTrackPlaybackMatches,
@@ -168,12 +170,41 @@ async function storedRecordingLink(trackId: string, spotifyId: string) {
   }
 }
 
+/** Whether a Similar row maps to the track and can play the recording. */
+function rowPlays(
+  row: TidalSimilarItem | LastfmSimilarItem | null | undefined,
+  trackId: string,
+  spotifyId: string,
+) {
+  if (!row) return false
+  // The track the row opens, as the list shows it.
+  const mapped =
+    row.track?.id ??
+    row.library?.id ??
+    ('catalogMediaItemId' in row && !row.hiddenLibraryMatch
+      ? row.catalogMediaItemId
+      : undefined)
+  return (
+    mapped === trackId &&
+    [
+      row.track?.spotifyTrackId,
+      row.library?.spotifyId,
+      row.spotify?.spotifyId,
+    ].includes(spotifyId)
+  )
+}
+
 /**
- * The Similar row the player used, read again from its stored list: the
- * track it maps to (as the list shows it) and the recordings it can play.
+ * Whether the Similar row the player used links the recording to the track,
+ * read again from the seed's stored list or, for a row only a branch list
+ * names, from the seed's stored Two hops lists (SIMILAR-23).
  */
-async function similarRowRecordings(similar: TrackPlaybackSimilar) {
-  const row =
+async function similarRowLinks(
+  similar: TrackPlaybackSimilar,
+  trackId: string,
+  spotifyId: string,
+) {
+  const direct =
     similar.source === 'tidal'
       ? await findStoredTidalSuggestion(
           db,
@@ -185,21 +216,15 @@ async function similarRowRecordings(similar: TrackPlaybackSimilar) {
           id: similar.seedId,
           lastfmPath: similar.key,
         })
-  if (!row) return null
-  const trackId =
-    row.track?.id ??
-    row.library?.id ??
-    ('catalogMediaItemId' in row && !row.hiddenLibraryMatch
-      ? row.catalogMediaItemId
-      : undefined)
-  return {
+  if (rowPlays(direct, trackId, spotifyId)) return true
+  const hops = await getSimilarHops({ id: similar.seedId })
+  return rowPlays(
+    similar.source === 'tidal'
+      ? hops.tidalItems.find((item) => item.tidalId === similar.key)
+      : hops.lastfmItems.find((item) => item.lastfmPath === similar.key),
     trackId,
-    spotifyIds: [
-      row.track?.spotifyTrackId,
-      row.library?.spotifyId,
-      row.spotify?.spotifyId,
-    ],
-  }
+    spotifyId,
+  )
 }
 
 /**
@@ -207,9 +232,9 @@ async function similarRowRecordings(similar: TrackPlaybackSimilar) {
  * track's own. Without a recording from the player: the track's own Spotify
  * ID, else the stored recording a track without one plays through
  * (`shadowTrackPlaybackMatches`). A recording from the player is added only
- * when stored evidence links it to the track: its own ID, the Similar row it
- * was played from, an accepted reference or a stored ISRC lookup. Never
- * searches Spotify.
+ * when stored evidence links it to the track: its own ID, an accepted
+ * reference, a stored ISRC lookup, or the Similar or Two hops row it was
+ * played from. Never searches Spotify.
  */
 async function trackSpotifyReference(
   trackId: string,
@@ -268,16 +293,15 @@ async function trackSpotifyReference(
   }
   const linked = { title: track.title, spotifyId: playingSpotifyTrackId }
   if (playingSpotifyTrackId === ownId) return { ...linked, own: true }
-  const row = similar ? await similarRowRecordings(similar) : null
   const link = await storedRecordingLink(trackId, playingSpotifyTrackId)
   // A recording the owner rejected for the track is never added, whatever
   // the row or a lookup says.
   if (
     !link.rejected &&
-    ((row?.trackId === trackId &&
-      row.spotifyIds.includes(playingSpotifyTrackId)) ||
-      link.linked ||
-      (await playback()) === playingSpotifyTrackId)
+    (link.linked ||
+      (await playback()) === playingSpotifyTrackId ||
+      (similar &&
+        (await similarRowLinks(similar, trackId, playingSpotifyTrackId))))
   )
     return { ...linked, own: false }
   throw refused(

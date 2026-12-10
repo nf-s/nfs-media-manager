@@ -104,6 +104,7 @@ import { removeSonovaultData } from '@/services/sonovault-track-lookup'
 import { storeSpotifyCodeLookup } from '@/services/spotify-similar-lookup'
 import { listSpotifyTrackSearchStatuses } from '@/services/spotify-track-search'
 import { checkSpotifyTrackPlaylistAddition } from '@/services/spotify-track-playlist-additions'
+import { observePlaybackCatalog } from '@/services/playback-catalog'
 
 const userId = 'fixture-owner'
 const otherUserId = 'fixture-other'
@@ -604,6 +605,80 @@ describe('SIMILAR-18: manual Spotify search for a Last.fm suggestion', () => {
         message:
           'The recording playing is not linked to this track. Open the track again before adding it.',
       })
+    expect(request).not.toHaveBeenCalled()
+  }, 30000)
+
+  it('B: an outside-library Last.fm track with no TIDAL reference that plays from Similar can be added to a Spotify playlist', async () => {
+    await libraryTrack('catalog-paper-plane', 'Paper Plane', 'Kite Club', {
+      inLibrary: false,
+    })
+    const recording = spotifyId(1)
+    await storeSpotifyCodeLookup({
+      kind: 'lastfm',
+      key: paperPlane,
+      jobId: null,
+      match: {
+        spotifyId: recording,
+        url: `https://open.spotify.com/track/${recording}`,
+        title: 'Paper Plane',
+        artists: ['Kite Club'],
+        albumName: 'Release 1',
+        spotifyAlbumId: spotifyId(501),
+        artworkUrl: null,
+        durationSec: 200,
+        trackCount: null,
+      },
+    })
+    const [row] = (await getLastfmSimilar({ id: seed })).items
+    // The row opens the outside track and plays the stored lookup.
+    expect(row).toMatchObject({
+      lastfmPath: paperPlane,
+      track: {
+        id: 'catalog-paper-plane',
+        inLibrary: false,
+        spotifyTrackId: null,
+      },
+      spotify: { spotifyId: recording },
+    })
+    const playlistId = 'fixture-lastfm-outside-destination'
+    await fixture.insert(schema.playlist).values({
+      id: playlistId,
+      name: playlistId,
+      kind: 'playlist',
+      source: 'spotify',
+      spotifyId: '0000000000000LASTFMOUT',
+    })
+    request.mockClear()
+    const empty = { total: 1, present: 0, sample: [] }
+    expect(
+      await checkSpotifyTrackPlaylistAddition('catalog-paper-plane', {
+        playlistId,
+        spotifyTrackId: recording,
+        similar: { source: 'lastfm', seedId: seed, key: paperPlane },
+      }),
+    ).toEqual(empty)
+    // From Now Playing, the add acts on the track playback recorded with the
+    // recording as its own ID.
+    const {
+      items: [observed],
+    } = await observePlaybackCatalog({
+      operation: 'playback-queue',
+      items: [
+        {
+          kind: 'track',
+          spotifyId: recording,
+          title: 'Paper Plane',
+          artists: [{ name: 'Kite Club' }],
+        },
+      ],
+    })
+    if (!observed) throw new Error('Missing playback observation')
+    expect(
+      await checkSpotifyTrackPlaylistAddition(observed.item.id, {
+        playlistId,
+        spotifyTrackId: recording,
+      }),
+    ).toEqual(empty)
     expect(request).not.toHaveBeenCalled()
   }, 30000)
 

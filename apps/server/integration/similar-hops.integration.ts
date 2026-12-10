@@ -14,6 +14,7 @@ import {
   type LastfmSuggestion,
   type TidalSuggestion,
 } from '@repo/schemas/tidal'
+import type { TrackPlaybackSimilar } from '@repo/schemas/track-playlist-additions'
 import { env } from '@/env'
 import { clearTidalTokenCache } from '@/lib/tidal-api'
 import { slugifyParts } from '@/lib/media-utils'
@@ -86,6 +87,7 @@ vi.mock('@/services/musicbrainz-local/lookup', () => ({
 }))
 
 import { getSimilarHops, refreshSimilarHops } from '@/services/similar-hops'
+import { checkSpotifyTrackPlaylistAddition } from '@/services/spotify-track-playlist-additions'
 import * as tidalSimilarLookup from '@/services/tidal-similar-lookup'
 
 const userId = 'fixture-owner'
@@ -691,4 +693,108 @@ it('opens the second hop from stored lists without a provider request', async ()
   ).toBe(true)
   expect(result.tidalItems).toEqual([])
   expect(result.lastfmItems).toEqual([])
+})
+
+it('Explore: a track only a branch list names is added with the recording its row plays', async () => {
+  const lastfmRecording = '0000000000000HOPLASTFM'
+  const tidalRecording = '00000000000000HOPTIDAL'
+  const tidalCode = 'QZFX22930020'
+  // Library tracks with no Spotify ID of their own, named only by branch lists.
+  await track('lib-hop-lastfm', 'Other Song', 'Other Band')
+  await track('lib-hop-tidal', 'Other Tidal', 'Other Band')
+  await reference('lib-hop-tidal', 'tidal', 'track', '930020')
+  await storeList(seed, 'tidal', seedTidalItems(1))
+  await storeList(seed, 'lastfm', seedLastfmItems(1))
+  const lastfmBranch = seedLastfmItems(1)[0]?.lastfmPath ?? ''
+  await storeBranch('tidal', branchId(1), [
+    tidalItem('930020', 'Other Tidal', {
+      artists: ['Other Band'],
+      code: tidalCode,
+    }),
+  ])
+  await storeBranch('lastfm', lastfmBranch, [
+    lastfmItem('Other Band', 'Other Song'),
+  ])
+  const lookup = (
+    codeType: 'isrc' | 'lastfm',
+    code: string,
+    spotifyId: string,
+  ) =>
+    fixture.insert(schema.spotifyCodeLookup).values({
+      codeType,
+      code,
+      source: 'spotify',
+      spotifyId,
+      result: {
+        spotifyId,
+        url: `https://open.spotify.com/track/${spotifyId}`,
+        title: 'Hop recording',
+        artists: ['Other Band'],
+        albumName: null,
+        spotifyAlbumId: null,
+        artworkUrl: null,
+        durationSec: 200,
+        trackCount: null,
+      },
+      searchedAt: new Date(),
+    })
+  await lookup('lastfm', 'other band/other song', lastfmRecording)
+  await lookup('isrc', tidalCode, tidalRecording)
+  const hops = await getSimilarHops({ id: seed })
+  expect(hops.lastfmItems).toMatchObject([
+    {
+      lastfmPath: 'other band/other song',
+      track: { id: 'lib-hop-lastfm', spotifyTrackId: null },
+      spotify: { spotifyId: lastfmRecording },
+    },
+  ])
+  expect(hops.tidalItems).toMatchObject([
+    {
+      tidalId: '930020',
+      library: { id: 'lib-hop-tidal', spotifyId: null },
+      spotify: { spotifyId: tidalRecording },
+    },
+  ])
+  const playlistId = 'fixture-hops-destination'
+  await fixture.insert(schema.playlist).values({
+    id: playlistId,
+    name: playlistId,
+    kind: 'playlist',
+    source: 'spotify',
+    spotifyId: '000000000000HOPSPLAYLS',
+  })
+  const rows: [string, string, TrackPlaybackSimilar][] = [
+    [
+      'lib-hop-lastfm',
+      lastfmRecording,
+      { source: 'lastfm', seedId: seed, key: 'other band/other song' },
+    ],
+    [
+      'lib-hop-tidal',
+      tidalRecording,
+      { source: 'tidal', seedId: seed, key: '930020' },
+    ],
+  ]
+  request.mockClear()
+  for (const [trackId, spotifyTrackId, similar] of rows) {
+    // The web sends the root seed with the branch row's key.
+    expect(
+      await checkSpotifyTrackPlaylistAddition(trackId, {
+        playlistId,
+        spotifyTrackId,
+        similar,
+      }),
+    ).toEqual({ total: 1, present: 0, sample: [] })
+    // Nothing else links the recording to the track.
+    await expect(
+      checkSpotifyTrackPlaylistAddition(trackId, {
+        playlistId,
+        spotifyTrackId,
+      }),
+    ).rejects.toMatchObject({
+      message:
+        'The recording playing is not linked to this track. Open the track again before adding it.',
+    })
+  }
+  expect(request).not.toHaveBeenCalled()
 })
