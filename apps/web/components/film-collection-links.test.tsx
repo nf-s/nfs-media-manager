@@ -79,6 +79,7 @@ function filmAppearances(
         subscriberCount: null,
         position: null,
         enteredAt: null,
+        positionAt: null,
       })),
     }),
   ]

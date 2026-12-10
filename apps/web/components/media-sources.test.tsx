@@ -342,6 +342,7 @@ test('album Appears in links collection memberships to album collection details'
           subscriberCount: null,
           position: null,
           enteredAt: null,
+          positionAt: null,
         },
       ],
     }),

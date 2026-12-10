@@ -276,6 +276,7 @@ const sortColumns = {
   subscribers: sql`subscriber_count`,
   position: sql`position`,
   enteredAt: sql`entered_at`,
+  positionAt: sql`position_at`,
 }
 
 /**
@@ -285,8 +286,8 @@ const sortColumns = {
  * complete public snapshot, else the total its Soundcharts source or the
  * placement last reported), its subscribers (the snapshot's playlist
  * metadata or its Soundcharts source, whichever is newer, else the
- * placement), and for a
- * track the position and entry date of its latest stored placement.
+ * placement), and for a track the position, entry date and position date of
+ * its latest stored placement.
  * Collections hold albums, so they have no track figure. A library row's
  * tracks are counted here only to sort by them; otherwise its page row
  * reads them from its summary. Nothing here asks a provider.
@@ -322,7 +323,8 @@ function measuredRelation(kind: AppearanceSubject, sortsByTracks: boolean) {
           }
         end as playlist_track_count,
         ${kind === 'track' ? sql`placement.position` : sql`null::int`} as position,
-        ${kind === 'track' ? sql`placement.entered_at` : sql`null::timestamptz`} as entered_at
+        ${kind === 'track' ? sql`placement.entered_at` : sql`null::timestamptz`} as entered_at,
+        ${kind === 'track' ? sql`placement.position_at` : sql`null::timestamptz`} as position_at
       from described d
       left join lateral (
         select (o.details->>'subscriberCount')::bigint as subscriber_count,
@@ -352,6 +354,7 @@ function measuredRelation(kind: AppearanceSubject, sortsByTracks: boolean) {
         placements
           ? sql`left join lateral (
         select o.position, (o.details->>'enteredAt')::timestamptz as entered_at,
+          (o.details->>'sourceObservedAt')::timestamptz as position_at,
           (o.details->>'subscriberCount')::bigint as subscriber_count,
           (o.details->>'reportedCount')::int as reported_count
         from catalog_observation o
@@ -381,6 +384,7 @@ const AppearanceRowsSchema = z.array(
     subscriber_count: z.coerce.number().int().nullable(),
     position: z.number().int().nullable(),
     entered_at: z.string().nullable(),
+    position_at: z.string().nullable(),
     library_count: z.coerce.number().int(),
     outside_count: z.coerce.number().int(),
   }),
@@ -442,7 +446,9 @@ async function readAppearanceRows(
     )
     select entity, id, appearance_type, series_id, in_library, item_track_count,
       item_album_count, playlist_track_count, subscriber_count, position,
-      ${isoTimestamp(sql`entered_at`)} as entered_at, library_count, outside_count
+      ${isoTimestamp(sql`entered_at`)} as entered_at,
+      ${isoTimestamp(sql`position_at`)} as position_at,
+      library_count, outside_count
     from scoped
     order by ${sortColumns[query.sortBy]} ${direction} nulls last, lower(name), entity, id
     limit ${query.size} offset ${(query.page - 1) * query.size}
@@ -639,6 +645,7 @@ export async function listItemAppearances(
         subscriberCount: row.subscriber_count,
         position: row.position,
         enteredAt: row.entered_at,
+        positionAt: row.position_at,
       },
     ]
   })

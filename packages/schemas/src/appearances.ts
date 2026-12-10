@@ -65,6 +65,8 @@ export const ItemAppearanceSchema = PlaylistSummarySchema.extend({
   position: z.number().int().positive().nullable(),
   /** When the track entered the playlist, from its latest stored public placement. */
   enteredAt: z.string().datetime().nullable(),
+  /** The date of that position, as the placement reported it. */
+  positionAt: z.string().datetime().nullable(),
 })
 export type ItemAppearance = z.infer<typeof ItemAppearanceSchema>
 
@@ -77,6 +79,7 @@ export const ItemAppearanceSortSchema = z.enum([
   'subscribers',
   'position',
   'enteredAt',
+  'positionAt',
 ])
 export type ItemAppearanceSort = z.infer<typeof ItemAppearanceSortSchema>
 

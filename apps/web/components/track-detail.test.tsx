@@ -1443,6 +1443,7 @@ function appearance(overrides: Partial<ItemAppearance> & { id: string }) {
     subscriberCount: null,
     position: null,
     enteredAt: null,
+    positionAt: null,
     ...overrides,
   })
 }
@@ -1707,4 +1708,105 @@ test("shows an outside playlist's stored track count and subscribers, and leaves
     )
     assert.doesNotMatch(cell.textContent, /0/)
   }
+})
+
+test('opens sorted by most subscribers once outside rows show, and keeps a sort the reader chose', async (t) => {
+  const library = appearance({ id: 'library-list', name: 'Library list' })
+  const outside = appearance({
+    id: 'outside-list',
+    name: 'Outside list',
+    inLibrary: false,
+    subscriberCount: 5000,
+  })
+  const page = await mountAppearances(t, (url) => {
+    if (url.pathname.endsWith(`/tracks/${scrobbled.id}/appearances`))
+      return url.searchParams.get('libraryScope') === 'library'
+        ? appearancesPage([library], 0)
+        : appearancesPage([library, outside], 1)
+    if (url.pathname.includes('/soundcharts/')) return placementPage
+    return undefined
+  })
+  const sorts = () =>
+    page.requests
+      .filter((url) => url.pathname.endsWith('/appearances'))
+      .map(
+        (url) =>
+          `${url.searchParams.get('libraryScope')}:${url.searchParams.get('sortBy')}:${url.searchParams.get('direction')}`,
+      )
+  assert.deepEqual(new Set(sorts()), new Set(['library:name:asc']))
+
+  const lookup = page.find(
+    'BUTTON',
+    (node) => node.textContent === 'Look up public playlists',
+  )
+  assert.ok(lookup)
+  await page.click(lookup)
+  await page.settle()
+  assert.equal(sorts().at(-1), 'all:subscribers:desc')
+
+  const nameSort = page.find(
+    'BUTTON',
+    (node) => node.getAttribute('title') === 'Sort by Playlist',
+  )
+  assert.ok(nameSort)
+  await page.click(nameSort)
+  await page.settle()
+  assert.equal(sorts().at(-1), 'all:name:asc')
+
+  const tracksSort = page.find(
+    'BUTTON',
+    (node) => node.getAttribute('title') === 'Sort by Tracks',
+  )
+  assert.ok(tracksSort)
+  await page.click(tracksSort)
+  await page.settle()
+  assert.equal(sorts().at(-1), 'all:playlistTracks:desc')
+
+  // The scope changes, and the reader's sort stays.
+  const toggle = page.find(
+    'BUTTON',
+    (node) => node.getAttribute('aria-label') === 'Include outside library',
+  )
+  assert.ok(toggle)
+  await page.click(toggle)
+  await page.settle()
+  assert.equal(sorts().at(-1), 'library:playlistTracks:desc')
+})
+
+test("shows an outside playlist's curator in the Owner column by default", async (t) => {
+  const curated = appearance({
+    id: 'curated-list',
+    name: 'Curated list',
+    inLibrary: false,
+    ownerName: 'Invented curator',
+  })
+  const page = await mountAppearances(t, (url) => {
+    if (url.pathname.endsWith(`/tracks/${scrobbled.id}/appearances`))
+      return appearancesPage([curated], 1)
+    if (url.pathname.includes('/soundcharts/')) return placementPage
+    return undefined
+  })
+  const toggle = page.find(
+    'BUTTON',
+    (node) => node.getAttribute('aria-label') === 'Include outside library',
+  )
+  assert.ok(toggle)
+  await page.click(toggle)
+  await page.settle()
+
+  const headings = page
+    .all('TH')
+    .map((node) => node.textContent.replace(/\s+/g, ' ').trim())
+  const owner = headings.findIndex((text) => text.startsWith('Owner'))
+  assert.notEqual(owner, -1, 'Expected an Owner column')
+  assert.ok(!headings.some((text) => text.startsWith('Position date')))
+  const row = page.find(
+    'TR',
+    (node) =>
+      node.textContent.includes('Curated list') &&
+      node.childNodes.some((child) => child.nodeName === 'TD'),
+  )
+  assert.ok(row)
+  const cells = row.childNodes.filter((child) => child.nodeName === 'TD')
+  assert.match(cells[owner]?.textContent ?? '', /Invented curator/)
 })

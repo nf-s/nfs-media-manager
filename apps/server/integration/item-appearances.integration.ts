@@ -822,6 +822,77 @@ it('shows an outside playlist’s stored subscribers, tracks, position and entry
   expect(figures(byTracks)).toEqual([small, large, unknown])
 })
 
+it('fills an outside playlist’s curator and position date from stored placements, and sorts by position date', async () => {
+  const track = await addTrack()
+  const names = {
+    newer: unique('Newer position'),
+    older: unique('Older position'),
+    unknown: unique('Unknown position'),
+  }
+  const placement = (
+    title: string,
+    curator: string | null,
+    sourceObservedAt?: Date,
+  ) => ({
+    providerPlaylistId: randomUUID(),
+    platformPlaylistId: nativeId(),
+    title,
+    territory: null,
+    curator,
+    artworkUrl: null,
+    sourceUrl: null,
+    reportedPosition: 1,
+    reportedTrackCount: 10,
+    subscriberCount: 100,
+    sourceObservedAt,
+  })
+  await publishSoundchartsPlacements({
+    ...(await evidence()),
+    itemId: track.id,
+    recordingId: null,
+    platform: 'spotify',
+    offset: 0,
+    total: 3,
+    nextOffset: null,
+    placements: [
+      placement(names.newer, 'Newer curator', later),
+      placement(names.older, 'Older curator', earlier),
+      placement(names.unknown, null),
+    ],
+  })
+  const figures = (page: ItemAppearancePage) =>
+    page.items.map(({ name, ownerName, positionAt }) => ({
+      name,
+      ownerName,
+      positionAt,
+    }))
+  const newer = {
+    name: names.newer,
+    ownerName: 'Newer curator',
+    positionAt: later.toISOString(),
+  }
+  const older = {
+    name: names.older,
+    ownerName: 'Older curator',
+    positionAt: earlier.toISOString(),
+  }
+  const unknown = { name: names.unknown, ownerName: null, positionAt: null }
+
+  const descending = await appearances('track', track.id, {
+    libraryScope: 'outside',
+    sortBy: 'positionAt',
+    direction: 'desc',
+  })
+  expect(figures(descending)).toEqual([newer, older, unknown])
+
+  const ascending = await appearances('track', track.id, {
+    libraryScope: 'outside',
+    sortBy: 'positionAt',
+    direction: 'asc',
+  })
+  expect(figures(ascending)).toEqual([older, newer, unknown])
+})
+
 it('queues no job', async () => {
   const before = await fixture.$count(schema.scrapeJob)
   for (const { kind, id } of [...subjects]) await appearances(kind, id)

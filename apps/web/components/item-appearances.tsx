@@ -104,6 +104,7 @@ type ItemColumn = TableColumn & {
     | 'subscribers'
     | 'position'
     | 'enteredAt'
+    | 'positionAt'
   sort: ItemAppearanceSort | null
 }
 
@@ -129,6 +130,7 @@ const descendingSorts = new Set<ItemAppearanceSort>([
   'playlistTracks',
   'subscribers',
   'enteredAt',
+  'positionAt',
 ])
 
 function itemColumns(subject: AppearanceSubject): readonly ItemColumn[] {
@@ -170,6 +172,13 @@ function itemColumns(subject: AppearanceSubject): readonly ItemColumn[] {
         sort: 'enteredAt',
         defaultVisible: false,
       },
+      {
+        key: 'positionAt',
+        label: 'Position date',
+        width: 120,
+        sort: 'positionAt',
+        defaultVisible: false,
+      },
     ]
   return []
 }
@@ -208,8 +217,11 @@ function appearanceColumns(
     .map((column) => ({
       ...column,
       sort: playlistSort(subject, column.key),
-      // An album's count is its albums, so its playlists' tracks show in Tracks.
-      ...(column.key === tracksColumn(subject) && { defaultVisible: true }),
+      // An album's count is its albums, so its playlists' tracks show in
+      // Tracks; an outside playlist's curator shows in Owner.
+      ...((column.key === tracksColumn(subject) || column.key === 'owner') && {
+        defaultVisible: true,
+      }),
     }))
   const source = playlist.findIndex((column) => column.key === 'source')
   return [
@@ -232,14 +244,16 @@ function ItemValue({
   row: ItemAppearance
 }) {
   if (column === 'listedAs') return listedAs(row)
-  if (column === 'enteredAt')
-    return row.enteredAt ? (
-      <time dateTime={row.enteredAt} title={formatDateTime(row.enteredAt)}>
-        {formatDate(row.enteredAt)}
+  if (column === 'enteredAt' || column === 'positionAt') {
+    const date = column === 'enteredAt' ? row.enteredAt : row.positionAt
+    return date ? (
+      <time dateTime={date} title={formatDateTime(date)}>
+        {formatDate(date)}
       </time>
     ) : (
       <EmptyValue />
     )
+  }
   const count =
     column === 'subscribers'
       ? row.subscriberCount
@@ -334,8 +348,18 @@ export function ItemAppearances({
     sources: [],
     mode: 'any',
   })
-  const [sortBy, setSortBy] = useState<ItemAppearanceSort>('name')
-  const [direction, setDirection] = useState<'asc' | 'desc'>('asc')
+  // The reader's sort, else most subscribers first once outside rows show,
+  // as the public playlist list ordered them, else by name. A film's rows
+  // have no subscribers.
+  const [chosen, setChosen] = useState<{
+    sortBy: ItemAppearanceSort
+    direction: 'asc' | 'desc'
+  }>()
+  const { sortBy, direction } =
+    chosen ??
+    (scope.scope === 'library' || subject === 'film'
+      ? { sortBy: 'name', direction: 'asc' }
+      : { sortBy: 'subscribers', direction: 'desc' })
   const library = subjectLibraries[subject]
   const columns = appearanceColumns(subject)
   const table = useTableColumns(`item-appearances-${subject}`, columns)
@@ -374,11 +398,11 @@ export function ItemAppearances({
     more: evidence.hasNextPage ? () => evidence.fetchNextPage() : null,
   }
   function sort(key: ItemAppearanceSort) {
-    if (sortBy === key) setDirection(direction === 'asc' ? 'desc' : 'asc')
-    else {
-      setSortBy(key)
-      setDirection(descendingSorts.has(key) ? 'desc' : 'asc')
-    }
+    setChosen(
+      sortBy === key
+        ? { sortBy, direction: direction === 'asc' ? 'desc' : 'asc' }
+        : { sortBy: key, direction: descendingSorts.has(key) ? 'desc' : 'asc' },
+    )
   }
   // Looking up turns on the outside rows, as the filter would, so the stored
   // ones show at once and the table reads again when the lookup stores new
@@ -530,7 +554,8 @@ export function ItemAppearances({
                       column.key === 'listedAs' ||
                       column.key === 'subscribers' ||
                       column.key === 'position' ||
-                      column.key === 'enteredAt' ? (
+                      column.key === 'enteredAt' ||
+                      column.key === 'positionAt' ? (
                       <TableCell
                         key={column.key}
                         align={
