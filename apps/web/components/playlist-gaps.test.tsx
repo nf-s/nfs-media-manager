@@ -3,6 +3,7 @@ import { mock, test } from 'node:test'
 import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime'
 import {
   PathnameContext,
   SearchParamsContext,
@@ -187,6 +188,16 @@ function client() {
   return value
 }
 
+const testRouter = {
+  back: () => undefined,
+  forward: () => undefined,
+  refresh: () => undefined,
+  hmrRefresh: () => undefined,
+  push: () => undefined,
+  replace: () => undefined,
+  prefetch: () => undefined,
+}
+
 function wrap(children: ReactNode, queries: QueryClient, search = '') {
   try {
     return renderToStaticMarkup(
@@ -197,11 +208,13 @@ function wrap(children: ReactNode, queries: QueryClient, search = '') {
             apiBaseUrl: 'http://localhost:4001',
           }}
         >
-          <PathnameContext.Provider value="/playlists">
-            <SearchParamsContext.Provider value={new URLSearchParams(search)}>
-              <DetailInspectorProvider>{children}</DetailInspectorProvider>
-            </SearchParamsContext.Provider>
-          </PathnameContext.Provider>
+          <AppRouterContext.Provider value={testRouter}>
+            <PathnameContext.Provider value="/playlists">
+              <SearchParamsContext.Provider value={new URLSearchParams(search)}>
+                <DetailInspectorProvider>{children}</DetailInspectorProvider>
+              </SearchParamsContext.Provider>
+            </PathnameContext.Provider>
+          </AppRouterContext.Provider>
         </ConfigContext.Provider>
       </QueryClientProvider>,
     )

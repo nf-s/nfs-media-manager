@@ -92,6 +92,10 @@ export const ResourceSearchResultSchema = z.discriminatedUnion('kind', [
       .nullable(),
     spotifyTrackId: z.string().nullable(),
     spotifyAlbumId: z.string().nullable(),
+    /** The Tracks Browse list row's values: duration, scrobbles and the library date. */
+    durationSec: z.number().int().nullable().default(null),
+    scrobbles: z.number().int().nonnegative().nullable().default(null),
+    dateAdded: z.string().nullable().default(null),
   }),
   z.object({
     kind: z.literal('artist'),

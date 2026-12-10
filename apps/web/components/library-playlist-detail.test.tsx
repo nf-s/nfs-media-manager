@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { mock, test } from 'node:test'
-import React from 'react'
+import React, { type ComponentProps, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
   hashKey,
@@ -18,7 +18,10 @@ import {
   LibraryPlaylistEntriesPageSchema,
   type LibraryPlaylistLibrary,
 } from '@repo/schemas/library-playlists'
-import { LibraryPlaylistDetail } from './library-playlist-detail'
+import {
+  LibraryPlaylistDetail,
+  LibraryPlaylistEntryList,
+} from './library-playlist-detail'
 import LibraryPlaylistPageClient from './pages/library-playlist-page-client'
 import { ConfigContext } from './providers'
 import {
@@ -28,6 +31,19 @@ import {
 } from '@/utils/library-playlists'
 import { DETAIL_REQUEST_TIMEOUT_MS } from '@/utils/detail-request'
 import { libraryWriteState } from '@/utils/library-writes'
+import type { BrowseView } from '@/utils/media-grid'
+import { formatDate, formatDateTime } from '@repo/ui/lib/format'
+
+/** The app router the detail lists' filter links navigate with. */
+const testRouter = {
+  back: () => undefined,
+  forward: () => undefined,
+  refresh: () => undefined,
+  hmrRefresh: () => undefined,
+  push: () => undefined,
+  replace: () => undefined,
+  prefetch: () => undefined,
+}
 
 const network = mock.method(globalThis, 'fetch', async () => {
   throw new Error('Network forbidden in UI tests')
@@ -154,7 +170,19 @@ function playlist(
   })
 }
 
-function render(library: LibraryPlaylistLibrary, entryCount = 1, repeats = 0) {
+/**
+ * The detail, or with `view` its entries alone in that view: a server render
+ * shows the stored view's default.
+ */
+function render(
+  library: LibraryPlaylistLibrary,
+  entryCount = 1,
+  repeats = 0,
+  view?: BrowseView,
+  browse?: ComponentProps<typeof LibraryPlaylistDetail>['browse'],
+  location: PageLocation = defaultLocation,
+  position = 1,
+) {
   const detail = playlist(library, entryCount, repeats)
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -169,7 +197,7 @@ function render(library: LibraryPlaylistLibrary, entryCount = 1, repeats = 0) {
       ? [
           {
             id: 'entry-1',
-            position: 1,
+            position,
             addedAt: '2026-11-20T10:00:00.000Z',
             item: items[library],
           },
@@ -187,7 +215,19 @@ function render(library: LibraryPlaylistLibrary, entryCount = 1, repeats = 0) {
     },
   )
   try {
-    return renderView(client, detail.id)
+    return renderContent(
+      client,
+      view ? (
+        <LibraryPlaylistEntryList
+          playlist={detail}
+          view={view}
+          onViewChange={() => undefined}
+        />
+      ) : (
+        <LibraryPlaylistDetail id={detail.id} browse={browse} />
+      ),
+      location,
+    )
   } finally {
     client.clear()
     assert.equal(network.mock.callCount(), 0)
@@ -195,6 +235,18 @@ function render(library: LibraryPlaylistLibrary, entryCount = 1, repeats = 0) {
 }
 
 function renderView(client: QueryClient, id: string) {
+  return renderContent(client, <LibraryPlaylistDetail id={id} />)
+}
+
+/** The page the detail is shown on. */
+type PageLocation = { pathname: string; search: string }
+const defaultLocation: PageLocation = { pathname: '/playlists', search: '' }
+
+function renderContent(
+  client: QueryClient,
+  content: ReactNode,
+  location: PageLocation = defaultLocation,
+) {
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
       <ConfigContext.Provider
@@ -203,11 +255,15 @@ function renderView(client: QueryClient, id: string) {
           apiBaseUrl: 'http://localhost:4001',
         }}
       >
-        <PathnameContext.Provider value="/playlists">
-          <SearchParamsContext.Provider value={new URLSearchParams()}>
-            <LibraryPlaylistDetail id={id} />
-          </SearchParamsContext.Provider>
-        </PathnameContext.Provider>
+        <AppRouterContext.Provider value={testRouter}>
+          <PathnameContext.Provider value={location.pathname}>
+            <SearchParamsContext.Provider
+              value={new URLSearchParams(location.search)}
+            >
+              {content}
+            </SearchParamsContext.Provider>
+          </PathnameContext.Provider>
+        </AppRouterContext.Provider>
       </ConfigContext.Provider>
     </QueryClientProvider>,
   )
@@ -290,6 +346,23 @@ test('the entries section has the filter button with Show in Browse for this pla
   )
 })
 
+test('in front of the same library’s Browse page the filter menu has Add as filter', () => {
+  const addFilter = () => undefined
+  for (const [library] of libraries) {
+    assert.match(
+      render(library, 1, 0, undefined, { library, addFilter }),
+      /role="menuitem"[^>]*>Add as filter</,
+      library,
+    )
+    const other = library === 'tracks' ? 'albums' : 'tracks'
+    assert.doesNotMatch(
+      render(library, 1, 0, undefined, { library: other, addFilter }),
+      /Add as filter/,
+      library,
+    )
+  }
+})
+
 test('More has Rename and Delete playlist', () => {
   const html = render('tracks')
   const menu = html.match(
@@ -302,10 +375,71 @@ test('More has Rename and Delete playlist', () => {
   assert.deepEqual(labels.slice(0, 2), ['Rename', 'Delete playlist'])
 })
 
-test('every library lists its entries in the one table with its creator column', () => {
-  for (const [library, title, creator, by, item, kind] of libraries) {
-    const html = render(library)
-    assert.match(html, new RegExp(`<h3>${title}</h3>`))
+/** Each library's table header: Position, its Browse columns and Added to playlist. */
+const tableHeads: Record<LibraryPlaylistLibrary, string[]> = {
+  tracks: [
+    '',
+    'Position',
+    'Title',
+    'Artists',
+    'Album',
+    'Duration',
+    'Added to playlist',
+    'Scrobbles',
+    'Playlists',
+    'Tags',
+  ],
+  albums: [
+    'Position',
+    'Title',
+    'Artists',
+    'Released',
+    'Added',
+    'Tracks',
+    'Scrobbles',
+    'RYM',
+    'Added to playlist',
+    'Tags',
+  ],
+  films: [
+    'Position',
+    'Title',
+    'Directors',
+    'Released',
+    'Runtime',
+    'Watched',
+    'Added',
+    'IMDb',
+    'Metacritic',
+    'RT',
+    'Added to playlist',
+    'Tags',
+  ],
+  subscriptions: [
+    'Position',
+    'Title',
+    'Channel',
+    'Published',
+    'Duration',
+    'Watched',
+    'Added to playlist',
+  ],
+  mixes: [
+    'Position',
+    'Title',
+    'Show',
+    'Station',
+    'Artist',
+    'Broadcast',
+    'Duration',
+    'Listened',
+    'Added to playlist',
+  ],
+}
+
+test("every library's table has Position, its Browse columns and Added to playlist", () => {
+  for (const [library, title, , by, item, kind] of libraries) {
+    const html = render(library, 1, 0, 'table')
     const table = html.match(
       new RegExp(
         `<table class="ds-table" aria-label="${title}" aria-rowcount="2"[\\s\\S]*?</table>`,
@@ -321,13 +455,8 @@ test('every library lists its entries in the one table with its creator column',
     )
     assert.deepEqual(
       heads.map((cell) => cell.replace(/<[^>]+>/g, '')),
-      [
-        ...(library === 'tracks' ? [''] : []),
-        '#Position',
-        'Title',
-        creator,
-        'Added to playlist',
-      ],
+      tableHeads[library],
+      library,
     )
     assert.match(table, new RegExp(`>${item}</a>`))
     assert.match(table, new RegExp(`>${by}<`))
@@ -342,6 +471,119 @@ test('every library lists its entries in the one table with its creator column',
     const plays = /aria-label="Play [^"]+"/.test(table)
     assert.equal(plays, library === 'tracks' || library === 'albums', kind)
   }
+})
+
+test("Grid and List draw each library's Browse card and row, and the table its title cell", () => {
+  const hrefs: Record<LibraryPlaylistLibrary, string> = {
+    tracks: '/tracks/track-1',
+    albums: '/albums/album-1',
+    films: '/films/film-1',
+    subscriptions: '/subscriptions/abcdefghijk',
+    mixes: '/mixes/rinse.example-show-1',
+  }
+  for (const [library, , , by, item] of libraries) {
+    const href = hrefs[library]
+    // Albums and Films draw MediaCard; the other kinds draw ItemArt.
+    const link = library === 'albums' || library === 'films' ? 'browse' : 'bi'
+    const plays = library === 'tracks' || library === 'albums'
+    const cards = render(library, 1, 0, 'grid')
+    assert.match(cards, /aria-pressed="true" aria-label="Grid view"/, library)
+    assert.doesNotMatch(cards, /<table/)
+    const card = cards.match(/<article class="ds-card"[\s\S]*?<\/article>/)?.[0]
+    assert.ok(card, `${library} card`)
+    assert.match(
+      card,
+      new RegExp(`class="${link}-art-link"[^>]*href="${href}"`),
+      library,
+    )
+    assert.match(card, new RegExp(`class="ds-card-title"[^>]*>${item}</a>`))
+    assert.match(card, new RegExp(`>${by}<`))
+    // The playlist position leads the byline, as the old entry list showed it.
+    assert.match(card, /#(<!-- -->)?1(<!-- -->)? · /, library)
+    assert.match(card, /data-place="tile"/)
+    assert.match(card, />Remove from this playlist</)
+    assert.equal(/aria-label="Play [^"]+"/.test(card), plays, library)
+
+    const rows = render(library, 1, 0, 'list')
+    assert.match(rows, /aria-pressed="true" aria-label="List view"/, library)
+    assert.doesNotMatch(rows, /<table/)
+    const row = rows.match(
+      /<div class="ds-row" data-item-index="0">[\s\S]*?role="menu"/,
+    )?.[0]
+    assert.ok(row, `${library} row`)
+    assert.match(
+      row,
+      new RegExp(`class="${link}-thumb-link"[^>]*href="${href}"`),
+      library,
+    )
+    assert.match(row, new RegExp(`class="ds-row-title"[^>]*>${item}</a>`))
+    assert.match(row, new RegExp(`>${by}<`))
+    assert.match(row, /#(<!-- -->)?1(<!-- -->)? · /, library)
+    assert.match(row, /data-place="row"/)
+    assert.equal(/aria-label="Play [^"]+"/.test(row), plays, library)
+
+    const table = render(library, 1, 0, 'table')
+    assert.match(
+      table,
+      new RegExp(
+        `<span class="ds-cell-id"><a[^>]*class="${link}-thumb-link"[^>]*href="${href}"[\\s\\S]*?<a class="ds-cell-title"[^>]*>${item}</a>`,
+      ),
+      library,
+    )
+  }
+})
+
+test('the table formats Position and gives Added to playlist its date and time', () => {
+  const addedAt = '2026-11-20T10:00:00.000Z'
+  for (const [library] of libraries) {
+    const html = render(library, 1, 0, 'table', undefined, undefined, 1234)
+    assert.match(
+      html,
+      /<td[^>]*class="[^"]*ds-muted[^"]*"[^>]*>1,234<\/td>/,
+      library,
+    )
+    assert.ok(
+      html.includes(
+        `<time dateTime="${addedAt}" title="${formatDateTime(addedAt)}">${formatDate(addedAt)}</time>`,
+      ),
+      library,
+    )
+  }
+})
+
+/** Where the artist value in a tracks playlist's list row leads. */
+function artistHref(location?: { pathname: string; search: string }) {
+  const html = render('tracks', 1, 0, 'list', undefined, location)
+  const href = html.match(
+    /data-workspace-href="([^"]+)" data-workspace-label="Mira Kestrel"/,
+  )?.[1]
+  assert.ok(href, 'artist value')
+  const url = new URL(href.replaceAll('&amp;', '&'), 'http://x')
+  return {
+    pathname: url.pathname,
+    filters: JSON.parse(url.searchParams.get('filters') ?? '[]'),
+  }
+}
+
+test("an entry's values open its library's Browse, keeping that page's filters when it is open", () => {
+  const artist = { field: 'artist', value: 'Mira Kestrel' }
+  assert.deepEqual(artistHref(), { pathname: '/tracks', filters: [artist] })
+  const genre = { field: 'genre', value: 'Ambient' }
+  assert.deepEqual(
+    artistHref({
+      pathname: '/tracks',
+      search: `filters=${encodeURIComponent(JSON.stringify([genre]))}`,
+    }),
+    { pathname: '/tracks', filters: [genre, artist] },
+  )
+  // Another library's Browse page keeps its own filters to itself.
+  assert.deepEqual(
+    artistHref({
+      pathname: '/albums',
+      search: `filters=${encodeURIComponent(JSON.stringify([genre]))}`,
+    }),
+    { pathname: '/tracks', filters: [artist] },
+  )
 })
 
 test('the header plays the entries in Albums and Tracks only', () => {
@@ -557,11 +799,13 @@ test('a request the page starts ends in the failure state after the time limit',
           }}
         >
           <AppRouterContext.Provider value={router}>
-            <PathnameContext.Provider value={`/playlists/${record.id}`}>
-              <SearchParamsContext.Provider value={new URLSearchParams()}>
-                <LibraryPlaylistPageClient playlistId={record.id} />
-              </SearchParamsContext.Provider>
-            </PathnameContext.Provider>
+            <AppRouterContext.Provider value={testRouter}>
+              <PathnameContext.Provider value={`/playlists/${record.id}`}>
+                <SearchParamsContext.Provider value={new URLSearchParams()}>
+                  <LibraryPlaylistPageClient playlistId={record.id} />
+                </SearchParamsContext.Provider>
+              </PathnameContext.Provider>
+            </AppRouterContext.Provider>
           </AppRouterContext.Provider>
         </ConfigContext.Provider>
       </QueryClientProvider>,

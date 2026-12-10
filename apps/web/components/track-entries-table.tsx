@@ -9,16 +9,20 @@ import {
 } from './browse-selection'
 import { rowSelectionWidth } from './merge-bar'
 import type { ReactNode } from 'react'
+import type { BrowseField, BrowseFilter } from '@repo/schemas/browse'
 import type { EntryGap } from '@repo/schemas/coverage'
 import {
+  PlaylistEntrySortSchema,
   trackSourceLabels,
   trackSpotifyMatchLabels,
+  type PlaylistAlbum,
   type PlaylistEntry,
   type PlaylistEntrySort,
+  type TrackListItem,
 } from '@repo/schemas/tracks'
 import { Input } from '@repo/ui/components/ui/input'
 import { Notice } from '@repo/ui/components/ds/feedback'
-import { Pill, Pills } from '@repo/ui/components/ds/pill'
+import { EmptyValue, Pill, Pills } from '@repo/ui/components/ds/pill'
 import {
   TableBody,
   TableCell,
@@ -27,8 +31,17 @@ import {
   TableRow,
   TableState,
 } from '@repo/ui/components/ui/table'
-import { EMPTY_VALUE, formatCount, formatDate } from '@repo/ui/lib/format'
-import { formatTrackDuration } from '@/utils/track-browse'
+import {
+  EMPTY_VALUE,
+  formatCount,
+  formatDate,
+  formatDateTime,
+} from '@repo/ui/lib/format'
+import {
+  orderedTrackBrowseFields,
+  trackColumnWidth,
+} from '@/utils/track-browse'
+import { browseColumnAlign } from '@/utils/similar-track-browse'
 import { playlistAlbumSorts } from '@/utils/playlist-links'
 import type { BrowseView } from '@/utils/media-grid'
 import { useNestedGridDensity } from '@/hooks/useGridDensity'
@@ -37,12 +50,21 @@ import BrowseToolbar, {
   BrowseColumnFilterSection,
   BrowseColumnsSection,
 } from './browse-toolbar'
-import { TrackArtistLinks } from './creator-links'
-import { DetailLink } from './detail-link'
-import { TrackRowPlay, useTrackPlayback } from './detail-play'
-import { AlbumReferencePlayButton } from './play-controls'
+import { useTrackPlayback } from './detail-play'
+import {
+  AlbumReferencePlayButton,
+  LibraryTrackPlayButton,
+} from './play-controls'
 import { libraryItemMore, type ItemMorePlaylist } from './item-more'
-import { TrackAlbumTableValue } from './track-browse-cells'
+import { MediaCard, MediaListRow, MediaTableTitle } from './media-browse-views'
+import {
+  TrackBrowseCard,
+  TrackBrowseCell,
+  TrackBrowseRow,
+  useDetailListFiltering,
+  type TrackBrowseFiltering,
+} from './track-browse-items'
+import { TrackListHead } from './track-browse-views'
 import { TrackSpotifyMatchAction } from './track-spotify-match-action'
 import {
   SecondaryCell,
@@ -53,11 +75,7 @@ import {
   useTableColumns,
   type TableColumn,
 } from './secondary-table'
-import {
-  NestedMediaCard,
-  NestedMediaCards,
-  type NestedMediaWindow,
-} from './nested-media-view'
+import { NestedMediaCards, type NestedMediaWindow } from './nested-media-view'
 
 export type TrackEntryColumn = PlaylistEntrySort | 'externalId'
 type EntryKind = PlaylistEntry['kind']
@@ -77,7 +95,7 @@ export type TrackEntryGaps = {
   onSelect: (row: IndexedTrackEntry, selected: boolean) => void
 }
 
-function entryTitle(entry: PlaylistEntry) {
+export function entryTitle(entry: PlaylistEntry) {
   return entry.kind === 'track' ? entry.track.title : entry.album.title
 }
 
@@ -93,41 +111,64 @@ function GapPills({ gaps }: { gaps: readonly EntryGap[] }) {
   )
 }
 
-const entryColumns: (TableColumn & { key: TrackEntryColumn })[] = [
-  { key: 'position', label: 'Position', width: 72 },
-  { key: 'title', label: 'Title', width: 240, required: true, fill: true },
-  { key: 'artists', label: 'Artists', width: 160 },
-  { key: 'album', label: 'Album', width: 160 },
-  { key: 'duration', label: 'Duration', width: 90 },
-  { key: 'added', label: 'Added', width: 110 },
-  {
-    key: 'releaseDate',
-    label: 'Released',
-    width: 110,
-    defaultVisible: false,
-  },
-  { key: 'scrobbles', label: 'Scrobbles', width: 90, defaultVisible: false },
-  {
-    key: 'lastListened',
-    label: 'Last listened',
-    width: 110,
-    defaultVisible: false,
-  },
-  { key: 'kind', label: 'Type', width: 90 },
-  { key: 'source', label: 'Source', width: 140, defaultVisible: false },
-  {
-    key: 'spotifyMatch',
-    label: 'Spotify match',
-    width: 140,
-    defaultVisible: false,
-  },
+/** A column: an entry value, or the Tracks Browse field it shows. */
+export type EntryColumn = TableColumn & {
+  key: TrackEntryColumn | 'playlist' | 'genre'
+  /** The Tracks Browse field whose cell the column shows. */
+  field?: BrowseField
+  /** Whether the playlist's entries can be ordered by it. */
+  sortable: boolean
+}
+
+/** A Tracks Browse column with its label and width (BROWSE-03d). */
+function browseColumn(
+  key: EntryColumn['key'],
+  fieldKey: string,
+  options: Partial<EntryColumn> = {},
+): EntryColumn[] {
+  const field = orderedTrackBrowseFields.find(({ key }) => key === fieldKey)
+  return field
+    ? [
+        {
+          key,
+          label: field.label,
+          width: trackColumnWidth(field),
+          field,
+          sortable: key !== 'playlist' && key !== 'genre',
+          ...options,
+        },
+      ]
+    : []
+}
+
+const entryColumns: EntryColumn[] = [
+  { key: 'position', label: 'Position', width: 72, sortable: true },
+  ...browseColumn('title', 'title', { required: true }),
+  ...browseColumn('artists', 'artist'),
+  ...browseColumn('album', 'album'),
+  { key: 'kind', label: 'Type', width: 90, sortable: true },
+  ...browseColumn('duration', 'durationSec'),
+  { key: 'added', label: 'Added to playlist', width: 150, sortable: true },
+  ...browseColumn('releaseDate', 'releaseDate', { defaultVisible: false }),
+  ...browseColumn('lastListened', 'lastListenedAt', { defaultVisible: false }),
+  ...browseColumn('scrobbles', 'scrobbles'),
+  ...browseColumn('source', 'source', { defaultVisible: false }),
+  ...browseColumn('spotifyMatch', 'spotifyMatch', { defaultVisible: false }),
   {
     key: 'externalId',
     label: 'Spotify ID',
     width: 200,
     defaultVisible: false,
+    sortable: false,
   },
+  ...browseColumn('playlist', 'playlist'),
+  // The trailing tag column takes the spare width, as in Tracks Browse.
+  ...browseColumn('genre', 'genre', { fill: true }),
 ]
+
+function isSortColumn(key: string): key is PlaylistEntrySort {
+  return PlaylistEntrySortSchema.safeParse(key).success
+}
 
 const entryTables = {
   playlist: {
@@ -142,12 +183,24 @@ const entryTables = {
     key: 'album-tracks',
     columns: entryColumns.filter(({ key }) => key !== 'kind'),
   },
+  'library-playlist': {
+    table: 'Tracks',
+    search: 'Search tracks',
+    key: 'library-playlist-tracks',
+    columns: entryColumns.filter(
+      ({ key }) =>
+        key !== 'kind' &&
+        key !== 'source' &&
+        key !== 'spotifyMatch' &&
+        key !== 'externalId',
+    ),
+  },
   'playlist-albums': {
     table: 'Playlist albums',
     search: 'Search playlist albums',
     key: 'playlist-albums',
     columns: entryColumns.filter(
-      ({ key }) => key !== 'externalId' && playlistAlbumSorts.includes(key),
+      ({ key }) => isSortColumn(key) && playlistAlbumSorts.includes(key),
     ),
   },
 }
@@ -207,174 +260,239 @@ export function trackEntryMatches(entry: PlaylistEntry, text: string) {
   )
 }
 
-function DateCell({ value }: { value?: string | null }) {
-  return value ? <time dateTime={value}>{formatDate(value)}</time> : EMPTY_VALUE
+/** A date; `withTime` gives the date and time on hover. */
+function DateCell({
+  value,
+  withTime = false,
+}: {
+  value?: string | null
+  withTime?: boolean
+}) {
+  return value ? (
+    <time dateTime={value} title={withTime ? formatDateTime(value) : undefined}>
+      {formatDate(value)}
+    </time>
+  ) : (
+    EMPTY_VALUE
+  )
 }
 
-function TrackEntryCard({
-  showPosition,
-  imported,
-  entry,
-  view,
-  source,
-  fallbackArtworkUrl,
-  groupedAlbums,
-}: {
-  showPosition: boolean
-  imported: ItemMorePlaylist
-  entry: PlaylistEntry
-  view: 'grid' | 'list'
-  source?: () => PlaybackSource
-  fallbackArtworkUrl?: string | null
-  groupedAlbums: boolean
-}) {
-  const item = entry.kind === 'track' ? entry.track : entry.album
+/** A track with the playlist's artwork where it has none of its own. */
+function withArtwork(track: TrackListItem, fallback?: string | null) {
+  return track.artworkUrl || !fallback
+    ? track
+    : { ...track, artworkUrl: fallback }
+}
+
+/** An album entry as the Albums Browse card, row and title cell name it. */
+function albumIdentity(album: PlaylistAlbum): PlaylistAlbum & {
+  kind: 'album'
+} {
+  return { kind: 'album', ...album }
+}
+
+/** The play group of a track entry, as Tracks Browse draws it. */
+function trackEntryPlay(
+  track: TrackListItem,
+  entryPlaylist: ItemMorePlaylist,
+  place: 'tile' | 'row',
+  source?: () => PlaybackSource,
+) {
   return (
-    <NestedMediaCard
-      view={view}
-      kind={entry.kind}
-      id={item.id}
-      title={item.title}
-      titleAction={
-        entry.kind === 'track' && (
-          <TrackSpotifyMatchAction track={entry.track} />
-        )
-      }
-      artworkUrl={item.artworkUrl ?? fallbackArtworkUrl ?? null}
-      subtitle={
-        entry.kind === 'track' ? (
-          <TrackArtistLinks track={entry.track} />
-        ) : (
-          item.artists.join(', ')
-        )
-      }
-      metadata={
-        <>
-          {[
-            showPosition ? `#${entry.position}` : null,
-            entry.kind === 'track' && entry.track.durationSec !== null
-              ? formatTrackDuration(entry.track.durationSec)
-              : null,
-            item.releaseDate?.slice(0, 4),
-          ]
-            .filter(Boolean)
-            .join(' · ')}
-        </>
-      }
-      actions={
-        entry.kind === 'track' ? (
-          <TrackRowPlay
-            track={entry.track}
-            source={source}
-            more={libraryItemMore('tracks', entry.track, imported)}
-          />
-        ) : (
-          groupedAlbums && (
-            <AlbumReferencePlayButton
-              id={entry.album.id}
-              title={entry.album.title}
-              more={libraryItemMore('albums', entry.album, imported)}
-            />
-          )
-        )
-      }
+    <LibraryTrackPlayButton
+      track={track}
+      place={place}
+      source={source}
+      more={libraryItemMore('tracks', track, entryPlaylist)}
     />
   )
 }
 
-function TrackEntryCell({
-  imported,
+/** The play group of an album entry, where the list plays its albums. */
+function albumEntryPlay(
+  album: PlaylistAlbum,
+  entryPlaylist: ItemMorePlaylist,
+  groupedAlbums: boolean,
+) {
+  return (
+    groupedAlbums && (
+      <AlbumReferencePlayButton
+        id={album.id}
+        title={album.title}
+        more={libraryItemMore('albums', album, entryPlaylist)}
+      />
+    )
+  )
+}
+
+function trackTitleActions(track: TrackListItem) {
+  return (
+    <>
+      <TrackSpotifyMatchAction track={track} />
+      {track.inLibrary === false && (
+        <span className="ds-cell-note">Outside library</span>
+      )}
+    </>
+  )
+}
+
+/**
+ * One entry in Grid or List: a track as Tracks Browse draws it, an album
+ * entry as Albums Browse does.
+ */
+function TrackEntryItem({
+  entryPlaylist,
+  row,
+  view,
+  compact,
+  compactRow,
+  position,
+  source,
+  fallbackArtworkUrl,
+  groupedAlbums,
+  filtering,
+}: {
+  entryPlaylist: ItemMorePlaylist
+  row: IndexedTrackEntry
+  view: 'grid' | 'list'
+  /** Compact cards, which hide the duration. */
+  compact: boolean
+  /** Compact list rows, which hide the values. */
+  compactRow: boolean
+  /** The playlist position, shown before the artists. */
+  position?: number
+  source?: () => PlaybackSource
+  fallbackArtworkUrl?: string | null
+  groupedAlbums: boolean
+  filtering: TrackBrowseFiltering
+}) {
+  const { entry, index } = row
+  if (entry.kind === 'track') {
+    const track = withArtwork(entry.track, fallbackArtworkUrl)
+    const play = trackEntryPlay(
+      track,
+      entryPlaylist,
+      view === 'grid' ? 'tile' : 'row',
+      source,
+    )
+    return view === 'grid' ? (
+      <TrackBrowseCard
+        track={track}
+        index={index}
+        compact={compact}
+        titleActions={trackTitleActions(track)}
+        play={play}
+        position={position}
+        durationInByline={compact}
+        {...filtering}
+      />
+    ) : (
+      <TrackBrowseRow
+        track={track}
+        index={index}
+        titleActions={trackTitleActions(track)}
+        play={play}
+        position={position}
+        durationInByline={compactRow}
+        {...filtering}
+      />
+    )
+  }
+  const { album } = entry
+  const item = albumIdentity({
+    ...album,
+    artworkUrl: album.artworkUrl ?? fallbackArtworkUrl ?? null,
+  })
+  const play = albumEntryPlay(album, entryPlaylist, groupedAlbums)
+  const year = album.releaseDate?.slice(0, 4)
+  const artists = album.artists.join(', ')
+  const prefix = position === undefined ? '' : `#${formatCount(position)} · `
+  return view === 'grid' ? (
+    <MediaCard
+      item={item}
+      index={index}
+      play={play}
+      by={artists ? `${prefix}${artists}` : <EmptyValue />}
+      meta={<span>{year ?? <EmptyValue />}</span>}
+    />
+  ) : (
+    <MediaListRow
+      item={item}
+      index={index}
+      play={play}
+      by={`${prefix}${[artists, year].filter(Boolean).join(' · ')}`}
+    />
+  )
+}
+
+/** One table cell of an entry: the Browse cell of its kind, or an entry value. */
+export function TrackEntryCell({
+  entryPlaylist,
   column,
   entry,
   source,
   groupedAlbums,
+  fallbackArtworkUrl,
+  filtering,
 }: {
-  imported: ItemMorePlaylist
-  column: TrackEntryColumn
+  entryPlaylist: ItemMorePlaylist
+  column: EntryColumn
   entry: PlaylistEntry
   source?: () => PlaybackSource
   groupedAlbums: boolean
+  fallbackArtworkUrl?: string | null
+  filtering: TrackBrowseFiltering
 }) {
-  const track = entry.kind === 'track' ? entry.track : null
-  const album = entry.kind === 'album' ? entry.album : null
-  const albumName = track?.albumName ?? track?.album?.title
-  switch (column) {
+  switch (column.key) {
     case 'position':
-      return entry.position
-    case 'title':
-      return track ? (
-        <span className="ds-cell-id">
-          <DetailLink kind="track" id={track.id} className="ds-cell-title">
-            {track.title}
-          </DetailLink>
-          <TrackSpotifyMatchAction track={track} />
-          {track.inLibrary === false && (
-            <span className="ds-muted">Outside library</span>
-          )}
-          <TrackRowPlay
-            track={track}
-            source={source}
-            more={libraryItemMore('tracks', track, imported)}
-          />
-        </span>
-      ) : album ? (
-        <span className="ds-cell-id">
-          <DetailLink kind="album" id={album.id} className="ds-cell-title">
-            {album.title}
-          </DetailLink>
-          {groupedAlbums && (
-            <AlbumReferencePlayButton
-              id={album.id}
-              title={album.title}
-              more={libraryItemMore('albums', album, imported)}
-            />
-          )}
-        </span>
-      ) : null
-    case 'artists': {
-      const text = (track?.artists ?? album?.artists ?? []).join(', ')
-      return (
-        <SecondaryCell text={text}>
-          {track?.artists.length ? (
-            <TrackArtistLinks track={track} />
-          ) : (
-            text || EMPTY_VALUE
-          )}
-        </SecondaryCell>
-      )
-    }
-    case 'album':
-      return (
-        <SecondaryCell text={albumName ?? undefined}>
-          {track ? <TrackAlbumTableValue track={track} /> : EMPTY_VALUE}
-        </SecondaryCell>
-      )
-    case 'duration':
-      return formatTrackDuration(track?.durationSec ?? null)
+      return formatCount(entry.position)
     case 'added':
-      return <DateCell value={entry.addedAt} />
-    case 'releaseDate':
-      return <DateCell value={track?.releaseDate ?? album?.releaseDate} />
-    case 'scrobbles':
-      return track ? formatCount(track.scrobbles) : EMPTY_VALUE
-    case 'lastListened':
-      return <DateCell value={track?.lastListenedAt} />
+      return <DateCell value={entry.addedAt} withTime />
     case 'kind':
-      return track ? 'Track' : 'Album'
-    case 'source': {
-      const text = track?.sources
-        .map((source) => trackSourceLabels[source])
-        .join(', ')
-      return <SecondaryCell text={text}>{text || EMPTY_VALUE}</SecondaryCell>
-    }
-    case 'spotifyMatch':
-      return track ? trackSpotifyMatchLabels[track.spotifyMatch] : EMPTY_VALUE
-    case 'externalId':
+      return entry.kind === 'track' ? 'Track' : 'Album'
+    case 'externalId': {
+      const id = entry.kind === 'track' ? entry.track.spotifyTrackId : null
       return (
-        <SecondaryCell text={track?.spotifyTrackId ?? undefined}>
-          {track?.spotifyTrackId ?? EMPTY_VALUE}
+        <SecondaryCell text={id ?? undefined}>
+          {id ?? EMPTY_VALUE}
         </SecondaryCell>
       )
+    }
+  }
+  if (entry.kind === 'track') {
+    const track = withArtwork(entry.track, fallbackArtworkUrl)
+    return column.field ? (
+      <TrackBrowseCell
+        track={track}
+        field={column.field}
+        titleActions={trackTitleActions(track)}
+        play={trackEntryPlay(track, entryPlaylist, 'row', source)}
+        {...filtering}
+      />
+    ) : (
+      <EmptyValue />
+    )
+  }
+  const { album } = entry
+  switch (column.key) {
+    case 'title':
+      return (
+        <MediaTableTitle
+          item={albumIdentity({
+            ...album,
+            artworkUrl: album.artworkUrl ?? fallbackArtworkUrl ?? null,
+          })}
+          play={albumEntryPlay(album, entryPlaylist, groupedAlbums)}
+        />
+      )
+    case 'artists': {
+      const text = album.artists.join(', ')
+      return <SecondaryCell text={text}>{text || <EmptyValue />}</SecondaryCell>
+    }
+    case 'releaseDate':
+      return <DateCell value={album.releaseDate} />
+    default:
+      return <EmptyValue />
   }
 }
 
@@ -434,9 +552,21 @@ function TrackEntryRow({
   )
 }
 
+/** Numbers and dates align as in Tracks Browse. */
+function columnAlign(column: EntryColumn) {
+  if (column.field) return browseColumnAlign(column.field)
+  return column.key === 'position' ? 'end' : undefined
+}
+
+/** The title pins beside the selection column, as in Tracks Browse. */
+function titleSticky(selection: BrowseSelection | undefined) {
+  return selection ? rowSelectionWidth : undefined
+}
+
 export function TrackEntriesTable({
   showPosition = true,
   playlistId,
+  entryPlaylist,
   scope,
   window,
   view,
@@ -455,9 +585,12 @@ export function TrackEntriesTable({
   kindFilter,
   selection,
   gaps,
+  addFilter,
 }: {
   showPosition?: boolean
   playlistId: string
+  /** Each entry's playlist in its More menu; the imported playlist by default. */
+  entryPlaylist?: (row: IndexedTrackEntry) => ItemMorePlaylist
   scope: keyof typeof entryTables
   window: NestedMediaWindow<IndexedTrackEntry> & { padBottom: number }
   view: BrowseView
@@ -465,9 +598,11 @@ export function TrackEntriesTable({
   onViewChange?: (view: BrowseView) => void
   sortBy: TrackEntryColumn
   direction: 'asc' | 'desc'
-  onSort: (key: TrackEntryColumn, direction: 'asc' | 'desc') => void
-  search: string
-  onSearch: (q: string) => void
+  /** Absent for a list kept in playlist order, such as a library playlist. */
+  onSort?: (key: TrackEntryColumn, direction: 'asc' | 'desc') => void
+  search?: string
+  /** Absent for a list with no search. */
+  onSearch?: (q: string) => void
   count?: string
   pending?: boolean
   empty: ReactNode
@@ -478,16 +613,27 @@ export function TrackEntriesTable({
   selection?: BrowseSelection
   /** The metadata gap review selects entries, including album-only rows. */
   gaps?: TrackEntryGaps
+  /**
+   * Adds a track value's filter to Tracks Browse behind the inspector, which
+   * stays open; without it, or over another page, the value opens Tracks.
+   */
+  addFilter?: (filter: BrowseFilter) => void
 }) {
   const groupedAlbums = scope === 'playlist-albums'
-  const imported: ItemMorePlaylist = { kind: 'imported', id: playlistId }
+  const importedPlaylist: ItemMorePlaylist = {
+    kind: 'imported',
+    id: playlistId,
+  }
+  const playlistFor = (row: IndexedTrackEntry) =>
+    entryPlaylist?.(row) ?? importedPlaylist
   const config = entryTables[scope]
   const available = showPosition
     ? config.columns
     : config.columns.filter(({ key }) => key !== 'position')
   const columns = useTableColumns(config.key, available)
   const visible = available.filter(({ key }) => columns.visible(key))
-  const numeric = ['position', 'duration', 'scrobbles']
+  const sortable = available.filter((column) => column.sortable)
+  const filtering = useDetailListFiltering('/tracks', addFilter)
   const scrollClassName =
     selection && !gaps ? 'dtl-browse-entries' : 'dtl-entries'
   const typeFilter = kindFilter && {
@@ -511,28 +657,34 @@ export function TrackEntriesTable({
     <>
       <BrowseToolbar
         search={
-          <Input
-            type="search"
-            aria-label={config.search}
-            placeholder={
-              groupedAlbums
-                ? 'Search album titles or artists'
-                : 'Search titles, artists or albums'
-            }
-            value={search}
-            maxLength={200}
-            onChange={(event) => onSearch(event.target.value)}
-          />
+          onSearch && (
+            <Input
+              type="search"
+              aria-label={config.search}
+              placeholder={
+                groupedAlbums
+                  ? 'Search album titles or artists'
+                  : 'Search titles, artists or albums'
+              }
+              value={search}
+              maxLength={200}
+              onChange={(event) => onSearch(event.target.value)}
+            />
+          )
         }
-        sort={{
-          key: sortBy,
-          direction,
-          options: showPosition
-            ? available
-            : [{ key: 'position', label: 'Playlist order' }, ...available],
-          onChange: (key) => onSort(key, 'asc'),
-          onDirectionChange: (next) => onSort(sortBy, next),
-        }}
+        sort={
+          onSort && {
+            key: sortBy,
+            direction,
+            options: showPosition
+              ? sortable
+              : [{ key: 'position', label: 'Playlist order' }, ...sortable],
+            onChange: (key) => {
+              if (isSortColumn(key)) onSort(key, 'asc')
+            },
+            onDirectionChange: (next) => onSort(sortBy, next),
+          }
+        }
         view={view}
         onViewChange={onViewChange}
         density={{ value: density, onChange: setDensity }}
@@ -558,15 +710,20 @@ export function TrackEntriesTable({
           className={scrollClassName}
           busy={pending}
           empty={!error ? empty : undefined}
+          browseList
+          head={groupedAlbums ? undefined : <TrackListHead />}
           renderItem={(row) => (
-            <TrackEntryCard
-              showPosition={showPosition}
-              imported={imported}
-              entry={row.entry}
+            <TrackEntryItem
+              entryPlaylist={playlistFor(row)}
+              row={row}
               view={view}
+              compact={density === 'compact'}
+              compactRow={window.compactList === true}
+              position={showPosition ? row.entry.position : undefined}
               source={source ? () => source(row) : undefined}
               fallbackArtworkUrl={fallbackArtworkUrl}
               groupedAlbums={groupedAlbums}
+              filtering={filtering}
             />
           )}
         />
@@ -600,29 +757,50 @@ export function TrackEntriesTable({
                       <span className="sr-only">Select</span>
                     </TableHead>
                   )}
-                  {visible.map(({ key, label }) => (
-                    <SecondaryTableHead
-                      key={key}
-                      sortKey={key}
-                      label={label}
-                      sortBy={sortBy}
-                      direction={direction}
-                      onSort={(key) =>
-                        onSort(
-                          key,
-                          key === sortBy && direction === 'asc'
-                            ? 'desc'
-                            : 'asc',
-                        )
-                      }
-                      align={numeric.includes(key) ? 'end' : undefined}
-                      filter={
-                        key === 'kind' &&
-                        typeFilter && <SecondaryColumnFilter {...typeFilter} />
-                      }
-                      resizer={columns.resizer(key)}
-                    />
-                  ))}
+                  {visible.map((column) => {
+                    const { key, label } = column
+                    return onSort && isSortColumn(key) ? (
+                      <SecondaryTableHead
+                        key={key}
+                        sortKey={key}
+                        label={label}
+                        sortBy={sortBy}
+                        direction={direction}
+                        onSort={(key) =>
+                          onSort(
+                            key,
+                            key === sortBy && direction === 'asc'
+                              ? 'desc'
+                              : 'asc',
+                          )
+                        }
+                        align={columnAlign(column)}
+                        sticky={
+                          key === 'title' ? titleSticky(selection) : undefined
+                        }
+                        stickyEdge={key === 'title'}
+                        filter={
+                          key === 'kind' &&
+                          typeFilter && (
+                            <SecondaryColumnFilter {...typeFilter} />
+                          )
+                        }
+                        resizer={columns.resizer(key)}
+                      />
+                    ) : (
+                      <TableHead
+                        key={key}
+                        align={columnAlign(column)}
+                        sticky={
+                          key === 'title' ? titleSticky(selection) : undefined
+                        }
+                        stickyEdge={key === 'title'}
+                        resizer={columns.resizer(key)}
+                      >
+                        {label}
+                      </TableHead>
+                    )
+                  })}
                   {gaps && <TableHead>{gaps.label}</TableHead>}
                 </TableRow>
               </TableHeader>
@@ -666,20 +844,28 @@ export function TrackEntriesTable({
                             )}
                           </TableCell>
                         )}
-                        {visible.map(({ key }) => (
+                        {visible.map((column) => (
                           <TableCell
-                            key={key}
-                            align={numeric.includes(key) ? 'end' : undefined}
+                            key={column.key}
+                            align={columnAlign(column)}
+                            sticky={
+                              column.key === 'title'
+                                ? titleSticky(selection)
+                                : undefined
+                            }
+                            stickyEdge={column.key === 'title'}
                             className={
-                              key === 'position' ? 'ds-muted' : undefined
+                              column.key === 'position' ? 'ds-muted' : undefined
                             }
                           >
                             <TrackEntryCell
-                              imported={imported}
-                              column={key}
+                              entryPlaylist={playlistFor(row)}
+                              column={column}
                               entry={row.entry}
                               groupedAlbums={groupedAlbums}
+                              fallbackArtworkUrl={fallbackArtworkUrl}
                               source={source ? () => source(row) : undefined}
+                              filtering={filtering}
                             />
                           </TableCell>
                         ))}

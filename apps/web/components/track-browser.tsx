@@ -55,8 +55,8 @@ import {
   TableScroll,
   columnWidth,
 } from '@repo/ui/components/ui/table'
+import { TrackBrowseByline, TrackBrowseCard } from './track-browse-items'
 import {
-  TrackCard,
   TrackListHead,
   TrackListRow,
   TrackTableTitle,
@@ -1494,18 +1494,7 @@ function TrackBrowse({
               'Release unknown'
             )
           ) : (
-            <>
-              <TrackArtistLinks track={item} fallbackHref={artistFilterHref} />
-              {(item.album ||
-                item.albumName ||
-                item.spotifyAlbumId ||
-                item.spotifyTrackId) && (
-                <>
-                  {' '}
-                  · <TrackBrowseAlbum track={item} filterHref={filterHref} />
-                </>
-              )}
-            </>
+            <TrackBrowseByline track={item} filterHref={filterHref} />
           )
         }
         play={
@@ -1986,27 +1975,16 @@ function TrackBrowse({
                   {slots.map(({ item, index }) => (
                     <Fragment key={item?.id ?? `slot-${index}`}>
                       {item ? (
-                        <TrackCard
+                        <TrackBrowseCard
                           track={item}
                           index={index}
                           selected={item.id === selectedId}
                           compact={compactCards}
                           titleActions={titleActions(item, index)}
-                          artists={
-                            <TrackArtistLinks
-                              track={item}
-                              fallbackHref={artistFilterHref}
-                            />
-                          }
                           play={playPair(item, index, 'tile')}
                           sortedValue={gridSortValue(item)}
-                          tags={
-                            <TrackBrowseTags
-                              track={item}
-                              onFilter={addFilter}
-                              filterHref={filterHref}
-                            />
-                          }
+                          onFilter={addFilter}
+                          filterHref={filterHref}
                         />
                       ) : (
                         <CardSkeleton />
@@ -2207,6 +2185,10 @@ function TrackBrowse({
         <DetailInspector
           track={{ onFilter: addFilter, filterHref }}
           playlist={{ addFilter: (filter) => addFilter(filter, true) }}
+          libraryPlaylist={{
+            library: 'tracks',
+            addFilter: (filter) => addFilter(filter, true),
+          }}
         />
       )}
     </ResultSection>

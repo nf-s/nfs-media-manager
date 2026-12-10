@@ -17,7 +17,6 @@ import { BrowseAddToPlaylist } from './browse-add-to-playlist'
 
 import { ResultSection } from './result-feedback'
 import { useRestoreBrowsePreferences } from './workspace-tab-context'
-import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import Link from 'next/link'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -34,9 +33,7 @@ import {
   TableColumns,
   columnsWidth,
 } from '@repo/ui/components/ui/table'
-import { Card, CardTitle } from '@repo/ui/components/ds/card'
 import { ListHead, RowValue } from '@repo/ui/components/ds/list-row'
-import { EmptyValue, Pill, PillLabel, Pills } from '@repo/ui/components/ds/pill'
 import { BrowseActions } from '@repo/ui/components/ds/play'
 import { Skeleton, State } from '@repo/ui/components/ds/feedback'
 import { EMPTY_VALUE, formatCount } from '@repo/ui/lib/format'
@@ -52,12 +49,10 @@ import {
   getSubscriptionBrowseValues,
   subscriptionBrowseFieldsFor,
   subscriptionLibraryLabels,
-  subscriptionTypeLabels,
   type SubscriptionItem,
   type SubscriptionLibrary,
 } from '@repo/schemas/subscriptions'
 import { useConfig } from './providers'
-import { MixArtistPills } from './mix-artist-pills'
 import { fetchApiData } from '@/utils/api'
 import {
   useInLibraryBrowseCount,
@@ -98,7 +93,6 @@ import {
 } from '@/utils/ai-search'
 import {
   defaultSubscriptionColumnsFor,
-  formatCompactSubscriptionCount,
   formatSubscriptionDuration,
   formatSubscriptionPublished,
   hasSubscriptionFilters,
@@ -121,20 +115,24 @@ import {
   browseSearchHref,
   columnOrderParam,
   hasCustomColumnOrder,
-  formatFieldValue,
   itemGridGeometry,
   nextSortDirection,
   orderColumns,
   orderFields,
   parseColumnOrder,
   sortedValueLabel,
-  textValues,
 } from '@/utils/browse-items'
 import { DetailInspector } from './detail-inspector'
-import { DetailLink } from './detail-link'
 import {
+  SubscriptionBrowseTags,
+  SubscriptionBrowseValue,
+  SubscriptionCard,
+  SubscriptionCardMeta,
+  subscriptionColumnWidth,
   SubscriptionListRow,
-  SubscriptionTitleLink,
+  SubscriptionSourceLink,
+  SubscriptionTableTitle,
+  subscriptionCellText,
 } from './subscription-browse-views'
 import { useDetailInspector } from './detail-inspector-context'
 import { detailPageHref, sameDetail } from '@/utils/detail-inspector'
@@ -144,7 +142,6 @@ import type { BrowseFilterAutocompleteProps } from './browse-filter-autocomplete
 import {
   BrowseFilterChips,
   BrowseFilterPill,
-  BrowseTagBadges,
   RangeEditor,
 } from './browse-controls'
 import BrowseToolbar, { BrowseColumnsSection } from './browse-toolbar'
@@ -157,8 +154,6 @@ import {
   BrowseItemsStates,
   CardSkeleton,
   ColumnChoices,
-  ItemArt,
-  ItemThumb,
   PlacedFilters,
   RowSkeleton,
   VirtualCards,
@@ -362,17 +357,7 @@ function SubscriptionBrowse({
   const columns = orderedFields.filter((field) =>
     columnKeys.includes(field.key),
   )
-  const widths = useColumnWidths(host.storage, (field: BrowseField) =>
-    field.key === 'title'
-      ? 340
-      : field.key === 'source' || field.key === 'artist'
-        ? 200
-        : field.key === 'genre'
-          ? 220
-          : field.type === 'text'
-            ? 100
-            : 110,
-  )
+  const widths = useColumnWidths(host.storage, subscriptionColumnWidth)
   const mobile = viewport.width <= 700
   const density = useGridDensity(searchParams.get('density'))
   // A compact card is too narrow for tags or a value beside the date.
@@ -398,10 +383,10 @@ function SubscriptionBrowse({
       }
     }, close)
   }
-  function addFilter(filter: BrowseFilter) {
+  function addFilter(filter: BrowseFilter, keepOpen = false) {
     setParams(
       { filters: JSON.stringify(withSubscriptionFilter(filters, filter)) },
-      true,
+      !keepOpen,
     )
   }
   const browseHref = host.browseHref ?? `${libraryPath}?${searchParams}`
@@ -637,44 +622,22 @@ function SubscriptionBrowse({
     return () => document.removeEventListener('keydown', onKeyDown)
   })
 
-  function published(item: SubscriptionItem) {
-    return formatSubscriptionPublished(
-      item.publishedAt,
-      item.publishedPrecision,
-    )
-  }
-
-  function cellText(item: SubscriptionItem, field: BrowseField) {
-    if (field.key === 'publishedAt') return published(item)
-    if (field.key === 'durationSec') return formatSubscriptionDuration(item)
-    return formatFieldValue(field, getSubscriptionBrowseValues(item)[field.key])
-  }
-
-  function itemLink(item: SubscriptionItem, className?: string) {
-    return (
-      <SubscriptionTitleLink
-        item={{ kind: itemKind, id: item.id, title: item.title }}
-        className={className}
-      />
-    )
-  }
-
-  function channelLink(item: SubscriptionItem) {
-    return (
-      <DetailLink kind={sourceKind} id={item.sourceId}>
-        {item.sourceTitle}
-      </DetailLink>
-    )
+  function itemIdentity(item: SubscriptionItem) {
+    return {
+      kind: itemKind,
+      id: item.id,
+      title: item.title,
+      artworkUrl: subscriptionArtworkUrl(item),
+      contain: item.type === 'spotify',
+    }
   }
 
   function itemTags(item: SubscriptionItem) {
     return (
-      <BrowseTagBadges
-        tags={item.tags}
+      <SubscriptionBrowseTags
+        item={item}
         onFilter={addFilter}
         filterHref={filterHref}
-        max={2}
-        storedNames
       />
     )
   }
@@ -686,81 +649,38 @@ function SubscriptionBrowse({
     return more && <BrowseActions place={place}>{more}</BrowseActions>
   }
 
-  function thumb(item: SubscriptionItem) {
+  function renderValue(item: SubscriptionItem, field: BrowseField) {
+    if (field.key === 'title')
+      return (
+        <SubscriptionTableTitle
+          item={itemIdentity(item)}
+          play={itemActions(item, 'row')}
+        />
+      )
     return (
-      <ItemThumb
-        kind={mixes ? 'album' : 'video'}
-        src={subscriptionArtworkUrl(item)}
-        title={item.title}
-        target={{ kind: itemKind, id: item.id }}
-        contain={item.type === 'spotify'}
+      <SubscriptionBrowseValue
+        item={item}
+        field={field}
+        onFilter={addFilter}
+        filterHref={filterHref}
       />
     )
   }
 
-  function renderValue(item: SubscriptionItem, field: BrowseField) {
-    if (field.key === 'title')
-      return (
-        <span className="ds-cell-id">
-          {thumb(item)}
-          {itemLink(item, 'ds-cell-title')}
-          {itemActions(item, 'row')}
-        </span>
-      )
-    if (field.key === 'source') return channelLink(item)
-    if (field.key === 'genre')
-      return item.tags.length ? itemTags(item) : <EmptyValue />
-    if (field.key === 'artist' && 'artists' in item)
-      return item.artists.length ? (
-        <MixArtistPills item={item} compact />
-      ) : (
-        <EmptyValue />
-      )
-    const value = getSubscriptionBrowseValues(item)[field.key]
-    if (field.type === 'text' && field.filterable) {
-      const values = textValues(value)
-      if (!values.length) return <EmptyValue />
-      return (
-        <Pills max={2} label={field.label}>
-          {values.map((value) => (
-            <Pill asChild key={value}>
-              <button
-                {...workspaceTabLinkProps(
-                  filterHref({ field: field.key, value }),
-                  value,
-                )}
-                type="button"
-                title={`Filter ${field.label}: ${value}`}
-                onClick={() => addFilter({ field: field.key, value })}
-              >
-                <PillLabel>{value}</PillLabel>
-              </button>
-            </Pill>
-          ))}
-        </Pills>
-      )
-    }
-    return cellText(item, field)
-  }
-
   function cardMeta(item: SubscriptionItem) {
-    const sorted = cardSortKeys[library].has(sortBy)
-      ? sortedValueLabel(sortField, getSubscriptionBrowseValues(item)[sortBy])
-      : null
     return (
-      <>
-        <span>{published(item)}</span>
-        {!compactCards && (
-          <span>
-            {sorted ??
-              (item.type === 'youtube'
-                ? item.viewCount === null
-                  ? 'Views hidden'
-                  : `${formatCompactSubscriptionCount(item.viewCount)} views`
-                : subscriptionTypeLabels[item.type])}
-          </span>
-        )}
-      </>
+      <SubscriptionCardMeta
+        item={item}
+        sorted={
+          cardSortKeys[library].has(sortBy)
+            ? sortedValueLabel(
+                sortField,
+                getSubscriptionBrowseValues(item)[sortBy],
+              )
+            : null
+        }
+        compact={compactCards}
+      />
     )
   }
 
@@ -1108,24 +1028,15 @@ function SubscriptionBrowse({
                 const badge =
                   mixes || duration === EMPTY_VALUE ? undefined : duration
                 return (
-                  <Card
+                  <SubscriptionCard
                     key={item.id}
-                    data-item-index={index}
+                    index={index}
                     selected={item.id === selectedId}
                     playing={item.id === playingId}
-                    art={
-                      <ItemArt
-                        kind={mixes ? 'album' : 'video'}
-                        src={subscriptionArtworkUrl(item)}
-                        title={item.title}
-                        target={{ kind: itemKind, id: item.id }}
-                        contain={item.type === 'spotify'}
-                        overlay={itemActions(item, 'tile')}
-                        badge={badge}
-                      />
-                    }
-                    title={<CardTitle>{itemLink(item)}</CardTitle>}
-                    by={channelLink(item)}
+                    item={itemIdentity(item)}
+                    play={itemActions(item, 'tile')}
+                    badge={badge}
+                    by={<SubscriptionSourceLink item={item} />}
                     meta={cardMeta(item)}
                     tags={compactCards ? undefined : itemTags(item)}
                   />
@@ -1159,17 +1070,14 @@ function SubscriptionBrowse({
                     index={index}
                     selected={item.id === selectedId}
                     playing={item.id === playingId}
-                    item={{
-                      kind: itemKind,
-                      id: item.id,
-                      title: item.title,
-                      artworkUrl: subscriptionArtworkUrl(item),
-                      contain: item.type === 'spotify',
-                    }}
-                    by={channelLink(item)}
+                    item={itemIdentity(item)}
+                    by={<SubscriptionSourceLink item={item} />}
                     play={itemActions(item, 'row')}
                     tags={itemTags(item)}
-                    published={published(item)}
+                    published={formatSubscriptionPublished(
+                      item.publishedAt,
+                      item.publishedPrecision,
+                    )}
                     duration={formatSubscriptionDuration(item)}
                     views={
                       mixes
@@ -1276,7 +1184,7 @@ function SubscriptionBrowse({
                               : undefined
                           }
                           stickyEdge={field.key === 'title'}
-                          title={cellText(item, field)}
+                          title={subscriptionCellText(item, field)}
                         >
                           {renderValue(item, field)}
                         </TableCell>
@@ -1364,6 +1272,10 @@ function SubscriptionBrowse({
       {embedded ? null : mixes ? (
         <DetailInspector
           mix={{ initialItem: activeItem, onFilter: addFilter, filterHref }}
+          libraryPlaylist={{
+            library,
+            addFilter: (filter) => addFilter(filter, true),
+          }}
         />
       ) : (
         <DetailInspector
@@ -1371,6 +1283,10 @@ function SubscriptionBrowse({
             initialItem: activeItem,
             onFilter: addFilter,
             filterHref,
+          }}
+          libraryPlaylist={{
+            library,
+            addFilter: (filter) => addFilter(filter, true),
           }}
         />
       )}

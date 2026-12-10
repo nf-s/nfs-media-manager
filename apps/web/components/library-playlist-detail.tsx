@@ -1,12 +1,5 @@
 'use client'
 
-import {
-  BrowseSelectRow,
-  BrowseSelectVisible,
-  browseSelectableRow,
-} from './browse-selection'
-import { rowSelectionWidth } from './merge-bar'
-import { PlaylistTrackFrame } from './track-merge-bar'
 import { usePlaylistTrackSelection } from '@/hooks/useTrackSelection'
 
 import Link from 'next/link'
@@ -17,8 +10,21 @@ import type {
   LibraryPlaylistDetail as Playlist,
   LibraryPlaylistEntriesPage,
 } from '@repo/schemas/library-playlists'
+import {
+  albumBrowseFields,
+  filmBrowseFields,
+  filmIdentificationStatus,
+  type BrowseField,
+  type BrowseFilter,
+} from '@repo/schemas/browse'
+import type { LibraryPlaylistLibrary } from '@repo/schemas/library-playlists'
 import type { AlbumListItem, FilmListItem } from '@repo/schemas/media'
-import type { SubscriptionItem } from '@repo/schemas/subscriptions'
+import {
+  subscriptionBrowseFieldsFor,
+  subscriptionLibraryLabels,
+  type SubscriptionItem,
+  type SubscriptionLibrary,
+} from '@repo/schemas/subscriptions'
 import type { TrackListItem } from '@repo/schemas/tracks'
 import {
   DetailActionsSpacer,
@@ -26,6 +32,8 @@ import {
 } from '@repo/ui/components/ds/detail-header'
 import { Section } from '@repo/ui/components/ds/facts'
 import { Notice, State } from '@repo/ui/components/ds/feedback'
+import { ListHead, RowValue } from '@repo/ui/components/ds/list-row'
+import { EmptyValue, Pill } from '@repo/ui/components/ds/pill'
 import { Button, mutationFeedback } from '@repo/ui/components/ui/button'
 import {
   TableBody,
@@ -40,10 +48,13 @@ import {
   formatCount,
   formatDate,
   formatDateTime,
+  formatItemCount,
 } from '@repo/ui/lib/format'
+import { useNestedGridDensity } from '@/hooks/useGridDensity'
 import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
 import { usePlaceholderCrumb } from '@/hooks/usePlaceholderCrumb'
 import { useVirtualTable } from '@/hooks/useVirtualTable'
+import { defaultBrowseView, type BrowseView } from '@/utils/media-grid'
 import { detailPageHref, type DetailTarget } from '@/utils/detail-inspector'
 import {
   libraryPlaylistPlaceholder,
@@ -52,7 +63,8 @@ import {
 import {
   fetchLibraryPlaylistEntries,
   filterItemsLabel,
-  libraryCreatorLabels,
+  libraryBrowsePaths,
+  libraryDetailKinds,
   libraryItemsTitle,
   libraryPlaylistEntriesKey,
   libraryPlaylistFacts,
@@ -65,31 +77,65 @@ import {
   type PlayableLibrary,
 } from '@/utils/library-playlists'
 import { createLibraryPlaylistPlaybackSource } from '@/utils/playback-source'
+import { browseColumnAlign } from '@/utils/similar-track-browse'
 import {
+  defaultSubscriptionColumnsFor,
+  formatSubscriptionDuration,
+  formatSubscriptionPublished,
   subscriptionArtworkUrl,
   subscriptionLibraryPages,
 } from '@/utils/subscriptions'
+import { BrowseTagBadges } from './browse-controls'
 import { BrowseFilterMenu } from './browse-filter-menu'
+import BrowseToolbar, { BrowseColumnsSection } from './browse-toolbar'
 import { CreatorDetailState } from './creator-detail-state'
 import { DetailArt } from './detail-frame'
 import { useDetailInspector } from './detail-inspector-context'
-import { DetailLink } from './detail-link'
 import { DetailMore } from './detail-more'
 import { ItemMore } from './item-more'
 import { useLibraryPlaylistActions } from './library-playlist-actions'
-import { MediaThumb } from './media-artwork'
-import { AlbumInlinePlayButton, LibraryTrackPlayButton } from './play-controls'
+import { MediaCard, MediaListRow, MediaTableTitle } from './media-browse-views'
+import {
+  MediaBrowseValue,
+  MediaCreatorLinks,
+  MediaHeadlineRating,
+  defaultAlbumColumns,
+  defaultFilmColumns,
+  mediaColumnLabel,
+  mediaColumnWidth,
+  mediaCreatorCredits,
+  mediaHeadlineRatingKey,
+} from './media-browse-cells'
+import { AlbumInlinePlayButton, TilePlayControls } from './play-controls'
+import { usePlayback } from './playback-provider'
 import { PlaylistNamePopover } from './playlist-name-popover'
 import { useConfig } from './providers'
 import { ReadButton } from './read-button'
 import {
-  SecondaryCell,
   SecondaryTableScroll,
   SecondaryVirtualRows,
-  useTableWidths,
+  useTableColumns,
   type TableColumn,
 } from './secondary-table'
 import { SourcePlayButton } from './source-play-button'
+import { NestedMediaCards, useNestedMediaView } from './nested-media-view'
+import {
+  SubscriptionBrowseTags,
+  SubscriptionBrowseValue,
+  SubscriptionCard,
+  SubscriptionCardMeta,
+  SubscriptionListRow,
+  SubscriptionSourceLink,
+  SubscriptionTableTitle,
+  subscriptionCellText,
+  subscriptionColumnWidth,
+} from './subscription-browse-views'
+import { useDetailListFiltering } from './track-browse-items'
+import {
+  TrackEntriesTable,
+  entryTitle,
+  type IndexedTrackEntry,
+} from './track-entries-table'
 
 const ENTRY_PAGE_SIZE = 100
 
@@ -124,7 +170,11 @@ export function libraryPlaylistEntryRows(
   }
 }
 
-type PlaylistRef = Pick<Playlist, 'id' | 'name' | 'library' | 'entryCount'>
+/** A Browse page behind the inspector, which can take a playlist's filter. */
+export type BrowsePageFilter = {
+  library: LibraryPlaylistLibrary
+  addFilter: (filter: BrowseFilter) => void
+}
 
 /** Where the player links back to: the playlist's detail. */
 function usePlaylistHref(id: string) {
@@ -182,9 +232,15 @@ export function LibraryPlaylistPlayButton({
 export function LibraryPlaylistDetail({
   id,
   onDeleted,
+  browse,
 }: {
   id: string
   onDeleted?: () => void
+  /**
+   * The Browse page behind the inspector: its library and how it adds a
+   * filter. Add as filter is offered when it is the playlist's library.
+   */
+  browse?: BrowsePageFilter
 }) {
   const { apiBaseUrl } = useConfig()
   const query = useQuery(libraryPlaylistOptions(apiBaseUrl, id))
@@ -213,6 +269,9 @@ export function LibraryPlaylistDetail({
       stale={query.isRefetchError}
       retry={() => query.refetch()}
       onDeleted={onDeleted}
+      addFilter={
+        browse?.library === query.data.library ? browse.addFilter : undefined
+      }
     />
   )
 }
@@ -252,11 +311,14 @@ export function LibraryPlaylistView({
   stale = false,
   retry = async () => undefined,
   onDeleted,
+  addFilter,
 }: {
   playlist: Playlist
   stale?: boolean
   retry?: () => Promise<unknown>
   onDeleted?: () => void
+  /** Adds the playlist's filter to the Browse page behind the inspector. */
+  addFilter?: (filter: BrowseFilter) => void
 }) {
   return (
     <article className="dtl-detail">
@@ -266,7 +328,7 @@ export function LibraryPlaylistView({
         // A new count, as after Undo, starts the button afresh.
         <RepeatsNotice key={playlist.updatedAt} playlist={playlist} />
       )}
-      <LibraryPlaylistEntries playlist={playlist} />
+      <LibraryPlaylistEntries playlist={playlist} addFilter={addFilter} />
     </article>
   )
 }
@@ -409,18 +471,45 @@ function LibraryPlaylistHeader({
   )
 }
 
-const entryColumns: readonly TableColumn[] = [
-  { key: 'position', label: 'Position', width: 56 },
-  { key: 'title', label: 'Title', width: 260, fill: true },
-  { key: 'creator', label: 'Creator', width: 150 },
-  { key: 'added', label: 'Added to playlist', width: 110 },
-]
+/** A library playlist's track as the entry views take it; null for others. */
+function libraryTrackEntry(
+  row: LibraryPlaylistEntryRow,
+  index: number,
+): IndexedTrackEntry | null {
+  return row.library === 'tracks'
+    ? {
+        key: row.id,
+        index,
+        entry: {
+          kind: 'track',
+          position: row.position,
+          addedAt: row.addedAt,
+          track: row.item,
+        },
+      }
+    : null
+}
 
-/** The entries: position, title with the play group, creator, date added. */
-function LibraryPlaylistEntries({ playlist }: { playlist: Playlist }) {
+/**
+ * A library playlist of tracks: the imported playlists' entry views, which
+ * draw each track with the Tracks Browse card, row and table cells, in
+ * playlist order with Position and Added to playlist (BROWSE-03d).
+ */
+function LibraryPlaylistTrackEntries({
+  playlist,
+  view,
+  onViewChange,
+  addFilter,
+}: {
+  playlist: Playlist
+  view: BrowseView
+  onViewChange: (view: BrowseView) => void
+  addFilter?: (filter: BrowseFilter) => void
+}) {
   const { apiBaseUrl } = useConfig()
+  const actions = useLibraryPlaylistActions()
+  const href = usePlaylistHref(playlist.id)
   const total = playlist.entryCount ?? 0
-  const label = libraryItemsTitle(playlist.library)
   const entries = useVirtualTable({
     queryKey: [
       ...libraryPlaylistEntriesKey(playlist.id),
@@ -429,7 +518,13 @@ function LibraryPlaylistEntries({ playlist }: { playlist: Playlist }) {
     ],
     pageSize: ENTRY_PAGE_SIZE,
     enabled: total > 0,
-    fitDetail: playlist.library !== 'tracks',
+    presentation: {
+      view,
+      mediaType: 'album',
+      tagsLine: 'above-compact',
+      listHead: true,
+    },
+    fitDetail: view !== 'table',
     loadPage: async (page, size, signal) => {
       const result = await fetchLibraryPlaylistEntries(
         apiBaseUrl,
@@ -445,21 +540,217 @@ function LibraryPlaylistEntries({ playlist }: { playlist: Playlist }) {
       }
     },
   })
-  const widths = useTableWidths(
-    `library-playlist-${playlist.library}`,
-    entryColumns,
-  )
-  const tracks = playlist.library === 'tracks'
   const selection = usePlaylistTrackSelection(
     entries,
     (entry) => (entry.library === 'tracks' ? entry.item.id : null),
     playlist.id,
   )
-  const colSpan = entryColumns.length + Number(tracks)
-  const layout = widths.layout([
-    ...(tracks ? [rowSelectionWidth] : []),
-    ...entryColumns.map((column) => column.key),
-  ])
+  const slots = entries.slots.map(({ index, item }) => ({
+    index,
+    item: item && libraryTrackEntry(item, index),
+  }))
+  return (
+    <TrackEntriesTable
+      playlistId={playlist.id}
+      entryPlaylist={(row) => ({
+        kind: 'library',
+        id: playlist.id,
+        onRemove: () =>
+          void actions.removeEntry(playlist, {
+            id: row.key,
+            title: entryTitle(row.entry),
+          }),
+      })}
+      scope="library-playlist"
+      addFilter={addFilter}
+      selection={view === 'table' ? selection : undefined}
+      window={{
+        slots,
+        total: entries.total,
+        hasTotal: entries.hasTotal,
+        rowHeight: entries.rowHeight,
+        height: entries.height,
+        columns: entries.columns,
+        gap: entries.gap,
+        padTop: entries.padTop,
+        padBottom: entries.padBottom,
+        compactList: entries.compactList,
+        scroller: entries.scroller,
+        onScroll: entries.onScroll,
+      }}
+      view={view}
+      onViewChange={onViewChange}
+      sortBy="position"
+      direction="asc"
+      count={
+        entries.hasTotal
+          ? formatItemCount(entries.total, libraryPlaylistNouns.tracks)
+          : undefined
+      }
+      pending={!entries.hasTotal}
+      empty={`No ${libraryPlaylistNouns.tracks.other}.`}
+      error={
+        entries.isError ? (
+          <>
+            {`Could not load ${libraryPlaylistNouns.tracks.other}.`}{' '}
+            <ReadButton size="xs" read={entries.retry}>
+              Retry
+            </ReadButton>
+          </>
+        ) : undefined
+      }
+      source={({ entry, index }) =>
+        createLibraryPlaylistPlaybackSource({
+          apiBaseUrl,
+          id: playlist.id,
+          library: 'tracks',
+          href,
+          label: playlist.name,
+          total,
+          startIndex: index,
+          initialItem: entry.kind === 'track' ? entry.track : undefined,
+        })
+      }
+    />
+  )
+}
+
+/** A library whose entries are albums, films, subscription items or mixes. */
+type ItemLibrary = Exclude<LibraryPlaylistLibrary, 'tracks'>
+type ItemEntryRow = Exclude<LibraryPlaylistEntryRow, { library: 'tracks' }>
+type MediaEntryRow = Extract<ItemEntryRow, { library: 'albums' | 'films' }>
+type SubscriptionEntryRow = Extract<
+  ItemEntryRow,
+  { library: 'subscriptions' | 'mixes' }
+>
+
+/** Each library's artwork shape, which sets its grid and card size. */
+const itemArtwork: Record<ItemLibrary, 'album' | 'film' | 'subscription'> = {
+  albums: 'album',
+  films: 'film',
+  subscriptions: 'subscription',
+  mixes: 'album',
+}
+
+/** A column of the entries table: an entry value, or the Browse field it shows. */
+type ItemEntryColumn = TableColumn & { field?: BrowseField }
+
+/** Position keeps its width so that the title can pin beside it. */
+const positionWidth = 72
+const positionColumn: ItemEntryColumn = {
+  key: 'position',
+  label: 'Position',
+  width: positionWidth,
+  required: true,
+  resizable: false,
+}
+const addedColumn: ItemEntryColumn = {
+  key: 'added',
+  label: 'Added to playlist',
+  width: 150,
+}
+
+/** Albums and Films Browse's default columns, with its labels and widths. */
+function mediaEntryColumns(library: MediaEntryRow['library']) {
+  const album = library === 'albums'
+  const fields = album ? albumBrowseFields : filmBrowseFields
+  return (album ? defaultAlbumColumns : defaultFilmColumns).flatMap(
+    (key): ItemEntryColumn[] => {
+      const field = fields.find((item) => item.key === key)
+      return field
+        ? [
+            {
+              key,
+              field,
+              label: mediaColumnLabel(field),
+              width: mediaColumnWidth(field),
+              required: key === 'title',
+              fill: key === 'genre',
+            },
+          ]
+        : []
+    },
+  )
+}
+
+/** Subscriptions and Mixes Browse's default columns, then its tags hidden. */
+function subscriptionEntryColumns(library: SubscriptionLibrary) {
+  const fields = subscriptionBrowseFieldsFor(library)
+  const shown = defaultSubscriptionColumnsFor[library]
+  return [...shown, 'genre'].flatMap((key): ItemEntryColumn[] => {
+    const field = fields.find((item) => item.key === key)
+    return field
+      ? [
+          {
+            key,
+            field,
+            label: field.label,
+            width: subscriptionColumnWidth(field),
+            required: key === 'title',
+            defaultVisible: shown.includes(key),
+            fill: key === 'genre',
+          },
+        ]
+      : []
+  })
+}
+
+/**
+ * The library's Browse columns (BROWSE-03d) with Position first and Added to
+ * playlist before the trailing tags, which take the spare width.
+ */
+function itemEntryColumns(library: ItemLibrary): ItemEntryColumn[] {
+  const browse =
+    library === 'albums' || library === 'films'
+      ? mediaEntryColumns(library)
+      : subscriptionEntryColumns(library)
+  return [
+    positionColumn,
+    ...browse.filter(({ key }) => key !== 'genre'),
+    addedColumn,
+    ...browse.filter(({ key }) => key === 'genre'),
+  ]
+}
+
+/** Numbers align as in the library's Browse table; dates too in Albums and Films. */
+function itemColumnAlign(library: ItemLibrary, column: ItemEntryColumn) {
+  const { field } = column
+  if (!field) return column.key === 'position' ? 'end' : undefined
+  if (library === 'subscriptions' || library === 'mixes')
+    return browseColumnAlign(field)
+  return field.type === 'text' ? undefined : 'end'
+}
+
+/** A field of Albums or Films Browse, for the list row's values. */
+function mediaField(item: MediaEntryRow['item'], key: string) {
+  return (
+    item.mediaType === 'album' ? albumBrowseFields : filmBrowseFields
+  ).find((field) => field.key === key)
+}
+
+function needsId(item: MediaEntryRow['item']) {
+  return (
+    item.mediaType === 'film' &&
+    filmIdentificationStatus(item.providerReferences) === 'Needs ID'
+  )
+}
+
+function AddedCell({ value }: { value: string }) {
+  return (
+    <time dateTime={value} title={formatDateTime(value)}>
+      {formatDate(value)}
+    </time>
+  )
+}
+
+/** The entries under their library's title, with the filter button. */
+function LibraryPlaylistEntries({
+  playlist,
+  addFilter,
+}: {
+  playlist: Playlist
+  addFilter?: (filter: BrowseFilter) => void
+}) {
   const itemsTitle = libraryItemsTitle(playlist.library)
   const browseTitle =
     playlist.library === 'subscriptions'
@@ -476,249 +767,611 @@ function LibraryPlaylistEntries({ playlist }: { playlist: Playlist }) {
               href: libraryPlaylistFilterHref(playlist.library, playlist.id),
             }}
             filter={libraryPlaylistFilter(playlist.id)}
+            addFilter={addFilter}
           />
         ) : undefined
       }
       flush
     >
-      {playlist.entryCount ? (
-        <>
-          {entries.isError && (
-            <Notice
-              tone="danger"
-              action={
-                <ReadButton size="xs" read={entries.retry}>
-                  Retry
-                </ReadButton>
-              }
-            >
-              {`Could not load ${libraryPlaylistNouns[playlist.library].other}.`}
-            </Notice>
-          )}
-          <PlaylistTrackFrame selection={tracks ? selection : undefined}>
-            <SecondaryTableScroll
-              ref={entries.scroller}
-              onScroll={entries.onScroll}
-              className={tracks ? 'dtl-browse-entries' : 'dtl-entries'}
-              role="region"
-              aria-label={label}
-              data-inspector-scroll=""
-              aria-busy={entries.isFetching}
-            >
-              <table
-                className="ds-table"
-                aria-label={label}
-                aria-rowcount={total + 1}
-                {...layout.table}
-              >
-                {layout.colgroup}
-                <TableHeader>
-                  <TableRow>
-                    {tracks && (
-                      <TableHead sticky={0}>
-                        <BrowseSelectVisible selection={selection} />
-                      </TableHead>
-                    )}
-                    <TableHead align="end" resizer={widths.resizer('position')}>
-                      <span aria-hidden="true">#</span>
-                      <span className="sr-only">Position</span>
-                    </TableHead>
-                    <TableHead resizer={widths.resizer('title')}>
-                      Title
-                    </TableHead>
-                    <TableHead resizer={widths.resizer('creator')}>
-                      {libraryCreatorLabels[playlist.library]}
-                    </TableHead>
-                    <TableHead resizer={widths.resizer('added')}>
-                      Added to playlist
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {entries.hasTotal && entries.total === 0 && (
-                    <TableState colSpan={colSpan}>
-                      {`No ${libraryPlaylistNouns[playlist.library].other}.`}
-                    </TableState>
-                  )}
-                  <SecondaryVirtualRows
-                    window={entries}
-                    colSpan={colSpan}
-                    renderRow={(entry, index) => (
-                      <TableRow
-                        key={entry.id}
-                        {...(tracks &&
-                          browseSelectableRow(selection, index, entry.item.id))}
-                        selected={tracks && selection.has(index, entry.item.id)}
-                        aria-rowindex={index + 2}
-                        style={{ height: entries.rowHeight }}
-                      >
-                        {tracks && (
-                          <TableCell sticky={0}>
-                            <BrowseSelectRow
-                              selection={selection}
-                              index={index}
-                              id={entry.item.id}
-                              title={entry.item.title}
-                            />
-                          </TableCell>
-                        )}
-                        <TableCell align="end" className="ds-muted">
-                          {formatCount(entry.position)}
-                        </TableCell>
-                        <TableCell>
-                          <EntryTitle
-                            playlist={playlist}
-                            entry={entry}
-                            index={index}
-                          />
-                        </TableCell>
-                        <TableCell>
-                          <SecondaryCell
-                            text={entryCreator(entry) || undefined}
-                          >
-                            {entryCreator(entry) || EMPTY_VALUE}
-                          </SecondaryCell>
-                        </TableCell>
-                        <TableCell className="whitespace-nowrap">
-                          <time
-                            dateTime={entry.addedAt}
-                            title={formatDateTime(entry.addedAt)}
-                          >
-                            {formatDate(entry.addedAt)}
-                          </time>
-                        </TableCell>
-                      </TableRow>
-                    )}
-                  />
-                </TableBody>
-              </table>
-            </SecondaryTableScroll>
-          </PlaylistTrackFrame>
-        </>
-      ) : (
+      {!playlist.entryCount ? (
         <State size="sm" title="Empty playlist">
           {`Add ${libraryPlaylistNouns[playlist.library].other} from Browse.`}
         </State>
+      ) : (
+        <LibraryPlaylistEntryViews playlist={playlist} addFilter={addFilter} />
       )}
     </Section>
   )
 }
 
-/** The creator column: artists, directors, channel or show. */
-export function entryCreator(entry: LibraryPlaylistEntryRow) {
-  switch (entry.library) {
-    case 'tracks':
-      return entry.item.artists.join(', ')
-    case 'albums':
-    case 'films': {
-      const role = entry.library === 'albums' ? 'artist' : 'director'
-      return entry.item.credits
-        .filter((credit) => credit.role === role)
-        .map((credit) => credit.name)
-        .join(', ')
-    }
-    case 'subscriptions':
-    case 'mixes':
-      return entry.item.sourceTitle
-  }
+/** The entries in the view stored for the playlist's library. */
+function LibraryPlaylistEntryViews({
+  playlist,
+  addFilter,
+}: {
+  playlist: Playlist
+  addFilter?: (filter: BrowseFilter) => void
+}) {
+  const [view, changeView] = useNestedMediaView(
+    `library-playlist-${playlist.library}`,
+    defaultBrowseView(libraryDetailKinds[playlist.library]),
+  )
+  return (
+    <LibraryPlaylistEntryList
+      playlist={playlist}
+      view={view}
+      onViewChange={changeView}
+      addFilter={addFilter}
+    />
+  )
 }
 
-/** The entry's artwork and title, which opens the item, then its controls. */
-function EntryTitle({
+/** The entries in one view, through their library's Browse card, row and table. */
+export function LibraryPlaylistEntryList({
   playlist,
-  entry,
-  index,
+  view,
+  onViewChange,
+  addFilter,
 }: {
-  playlist: PlaylistRef
-  entry: LibraryPlaylistEntryRow
-  index: number
+  playlist: Playlist
+  view: BrowseView
+  onViewChange: (view: BrowseView) => void
+  /**
+   * Adds an entry value's filter to the playlist's library's Browse page
+   * behind the inspector; without it, the value opens that Browse page.
+   */
+  addFilter?: (filter: BrowseFilter) => void
+}) {
+  return playlist.library === 'tracks' ? (
+    <LibraryPlaylistTrackEntries
+      playlist={playlist}
+      view={view}
+      onViewChange={onViewChange}
+      addFilter={addFilter}
+    />
+  ) : (
+    <LibraryPlaylistItemList
+      playlist={playlist}
+      library={playlist.library}
+      view={view}
+      onViewChange={onViewChange}
+      addFilter={addFilter}
+    />
+  )
+}
+
+/**
+ * The entries of a library playlist of albums, films, subscription items or
+ * mixes, each drawn with its library's Browse card, list row and table cells,
+ * in playlist order with Position and Added to playlist (BROWSE-03d).
+ */
+function LibraryPlaylistItemList({
+  playlist,
+  library,
+  view,
+  onViewChange,
+  addFilter,
+}: {
+  playlist: Playlist
+  library: ItemLibrary
+  view: BrowseView
+  onViewChange: (view: BrowseView) => void
+  addFilter?: (filter: BrowseFilter) => void
 }) {
   const { apiBaseUrl } = useConfig()
   const actions = useLibraryPlaylistActions()
   const href = usePlaylistHref(playlist.id)
-  const { item } = entry
-  const more = (
-    <ItemMore
-      library={entry.library}
-      item={{ id: item.id, title: item.title }}
-      playlist={{
-        kind: 'library',
-        id: playlist.id,
-        onRemove: () =>
-          void actions.removeEntry(playlist, {
-            id: entry.id,
-            title: item.title,
-          }),
-      }}
-      place={
-        entry.library === 'albums' || entry.library === 'tracks'
-          ? undefined
-          : 'row'
+  const playback = usePlayback()
+  const nouns = libraryPlaylistNouns[library]
+  const artwork = itemArtwork[library]
+  const total = playlist.entryCount ?? 0
+  // The window's geometry reads the same stored density (`useVirtualTable`).
+  const [density, setDensity] = useNestedGridDensity(artwork)
+  const entries = useVirtualTable({
+    queryKey: [
+      ...libraryPlaylistEntriesKey(playlist.id),
+      total,
+      playlist.updatedAt,
+    ],
+    pageSize: ENTRY_PAGE_SIZE,
+    enabled: total > 0,
+    presentation: {
+      view,
+      mediaType: artwork,
+      tagsLine: 'above-compact',
+      listHead: true,
+    },
+    fitDetail: view !== 'table',
+    loadPage: async (page, size, signal) => {
+      const result = await fetchLibraryPlaylistEntries(
+        apiBaseUrl,
+        playlist.id,
+        page,
+        size,
+        signal,
+      )
+      return {
+        items: libraryPlaylistEntryRows(result).flatMap((row) =>
+          row.library === 'tracks' ? [] : [row],
+        ),
+        hasMore: result.hasMore,
+        totalCount: total,
+      }
+    },
+  })
+  const filtering = useDetailListFiltering(
+    libraryBrowsePaths[library],
+    addFilter,
+  )
+  const available = itemEntryColumns(library)
+  const columns = useTableColumns(`library-playlist-${library}`, available)
+  const visible = available.filter(({ key }) => columns.visible(key))
+  const layout = columns.layout(visible.map(({ key }) => key))
+  const columnOptions = view === 'table' ? columns.options : null
+  const label = libraryItemsTitle(library)
+  const empty = `No ${nouns.other}.`
+  const pending = !entries.hasTotal
+  const compact = density === 'compact'
+  const mixes = library === 'mixes'
+
+  function more(entry: ItemEntryRow, place?: 'tile' | 'row') {
+    return (
+      <ItemMore
+        library={entry.library}
+        item={{ id: entry.item.id, title: entry.item.title }}
+        playlist={{
+          kind: 'library',
+          id: playlist.id,
+          onRemove: () =>
+            void actions.removeEntry(playlist, {
+              id: entry.id,
+              title: entry.item.title,
+            }),
+        }}
+        place={place}
+      />
+    )
+  }
+
+  /** Play and Add to queue, then More, for an album; More alone otherwise. */
+  function play(entry: ItemEntryRow, index: number, place: 'tile' | 'row') {
+    if (entry.library !== 'albums') return more(entry, place)
+    const album = entry.item
+    const Controls = place === 'tile' ? TilePlayControls : AlbumInlinePlayButton
+    return (
+      <Controls
+        album={album}
+        source={() =>
+          createLibraryPlaylistPlaybackSource({
+            apiBaseUrl,
+            id: playlist.id,
+            library: 'albums',
+            href,
+            label: playlist.name,
+            total,
+            startIndex: index,
+            initialItem: album,
+          })
+        }
+        more={more(entry)}
+      />
+    )
+  }
+
+  function playing(entry: ItemEntryRow) {
+    return (
+      entry.library === 'albums' &&
+      playback.current?.albumId === entry.item.id &&
+      playback.snapshot !== null &&
+      !playback.snapshot.paused
+    )
+  }
+
+  function mediaIdentity({ item }: MediaEntryRow) {
+    return {
+      kind: item.mediaType,
+      id: item.id,
+      title: item.title,
+      artworkUrl: item.artworkUrl,
+    }
+  }
+
+  function subscriptionIdentity({ library, item }: SubscriptionEntryRow) {
+    return {
+      kind: libraryDetailKinds[library],
+      id: item.id,
+      title: item.title,
+      artworkUrl: subscriptionArtworkUrl(item),
+      contain: item.type === 'spotify',
+    }
+  }
+
+  function mediaTags(item: MediaEntryRow['item'], max: number) {
+    return (
+      <BrowseTagBadges
+        tags={item.tags.map((tag) => tag.name)}
+        artistTags={item.mediaType === 'album' ? item.artistTags : undefined}
+        onFilter={filtering.onFilter}
+        filterHref={filtering.filterHref}
+        max={max}
+      />
+    )
+  }
+
+  function subscriptionTags(item: SubscriptionEntryRow['item']) {
+    return (
+      <SubscriptionBrowseTags
+        item={item}
+        onFilter={filtering.onFilter}
+        filterHref={filtering.filterHref}
+      />
+    )
+  }
+
+  /** The entry as its library's Browse card or list row. */
+  function renderItem(entry: ItemEntryRow, index: number) {
+    const grid = view === 'grid'
+    const position = `#${formatCount(entry.position)} · `
+    switch (entry.library) {
+      case 'albums':
+      case 'films': {
+        const { item } = entry
+        const year = item.releaseDate?.slice(0, 4)
+        const creators = mediaCreatorCredits(item).length ? (
+          <MediaCreatorLinks item={item} filterHref={filtering.filterHref} />
+        ) : null
+        if (grid)
+          return (
+            <MediaCard
+              item={mediaIdentity(entry)}
+              index={index}
+              playing={playing(entry)}
+              badge={needsId(item) ? 'Needs ID' : undefined}
+              play={play(entry, index, 'tile')}
+              by={
+                <>
+                  {position}
+                  {creators ?? <EmptyValue />}
+                </>
+              }
+              meta={<span>{year ?? <EmptyValue />}</span>}
+              tags={
+                compact
+                  ? undefined
+                  : mediaTags(item, item.mediaType === 'film' ? 1 : 2)
+              }
+            />
+          )
+        const number = mediaField(
+          item,
+          item.mediaType === 'album' ? 'scrobbles' : 'runtimeMinutes',
+        )
+        const added = mediaField(item, 'dateAdded')
+        return (
+          <MediaListRow
+            item={mediaIdentity(entry)}
+            index={index}
+            playing={playing(entry)}
+            by={
+              <>
+                {position}
+                {creators}
+                {creators && year ? ' · ' : null}
+                {year}
+                {needsId(item) && (
+                  <>
+                    {' '}
+                    <Pill tone="attention">Needs ID</Pill>
+                  </>
+                )}
+              </>
+            }
+            play={play(entry, index, 'row')}
+            tags={mediaTags(item, 3)}
+            meta={
+              <>
+                <RowValue kind="rating">
+                  <MediaHeadlineRating item={item} />
+                </RowValue>
+                <RowValue kind="num">
+                  {number && (
+                    <MediaBrowseValue
+                      item={item}
+                      field={number}
+                      onFilter={filtering.onFilter}
+                      filterHref={filtering.filterHref}
+                    />
+                  )}
+                </RowValue>
+                <RowValue kind="date">
+                  {added && (
+                    <span title={item.dateAddedSource ?? undefined}>
+                      <MediaBrowseValue
+                        item={item}
+                        field={added}
+                        onFilter={filtering.onFilter}
+                        filterHref={filtering.filterHref}
+                      />
+                    </span>
+                  )}
+                </RowValue>
+              </>
+            }
+          />
+        )
+      }
+      case 'subscriptions':
+      case 'mixes': {
+        const { item } = entry
+        const duration = formatSubscriptionDuration(item)
+        if (grid)
+          return (
+            <SubscriptionCard
+              item={subscriptionIdentity(entry)}
+              index={index}
+              play={play(entry, index, 'tile')}
+              badge={mixes || duration === EMPTY_VALUE ? undefined : duration}
+              by={
+                <>
+                  {position}
+                  <SubscriptionSourceLink item={item} />
+                </>
+              }
+              meta={<SubscriptionCardMeta item={item} compact={compact} />}
+              tags={compact ? undefined : subscriptionTags(item)}
+            />
+          )
+        return (
+          <SubscriptionListRow
+            item={subscriptionIdentity(entry)}
+            index={index}
+            by={
+              <>
+                {position}
+                <SubscriptionSourceLink item={item} />
+              </>
+            }
+            play={play(entry, index, 'row')}
+            tags={subscriptionTags(item)}
+            published={formatSubscriptionPublished(
+              item.publishedAt,
+              item.publishedPrecision,
+            )}
+            duration={duration}
+            views={
+              mixes
+                ? undefined
+                : item.type === 'youtube' && item.viewCount !== null
+                  ? formatCount(item.viewCount)
+                  : EMPTY_VALUE
+            }
+          />
+        )
+      }
+    }
+  }
+
+  /** One table cell: an entry value, or the library's Browse cell. */
+  function renderCell(
+    entry: ItemEntryRow,
+    column: ItemEntryColumn,
+    index: number,
+  ) {
+    if (column.key === 'position') return formatCount(entry.position)
+    if (column.key === 'added') return <AddedCell value={entry.addedAt} />
+    const { field } = column
+    if (!field) return <EmptyValue />
+    switch (entry.library) {
+      case 'albums':
+      case 'films': {
+        const { item } = entry
+        return field.key === 'title' ? (
+          <MediaTableTitle
+            item={mediaIdentity(entry)}
+            notes={needsId(item) && <Pill tone="attention">Needs ID</Pill>}
+            play={play(entry, index, 'row')}
+          />
+        ) : (
+          <MediaBrowseValue
+            item={item}
+            field={field}
+            onFilter={filtering.onFilter}
+            filterHref={filtering.filterHref}
+          />
+        )
+      }
+      case 'subscriptions':
+      case 'mixes':
+        return field.key === 'title' ? (
+          <SubscriptionTableTitle
+            item={subscriptionIdentity(entry)}
+            play={play(entry, index, 'row')}
+          />
+        ) : (
+          <SubscriptionBrowseValue
+            item={entry.item}
+            field={field}
+            onFilter={filtering.onFilter}
+            filterHref={filtering.filterHref}
+          />
+        )
+    }
+  }
+
+  /** A cell's tooltip, as the library's Browse table gives it. */
+  function cellTitle(entry: ItemEntryRow, column: ItemEntryColumn) {
+    const { field } = column
+    if (!field) return undefined
+    switch (entry.library) {
+      case 'albums':
+      case 'films':
+        return field.key === 'dateAdded'
+          ? (entry.item.dateAddedSource ?? undefined)
+          : undefined
+      case 'subscriptions':
+      case 'mixes':
+        return subscriptionCellText(entry.item, field)
+    }
+  }
+
+  const listHead =
+    library === 'albums' || library === 'films' ? (
+      <MediaListHead library={library} />
+    ) : (
+      <ListHead
+        title="Title"
+        tags="Tags"
+        playWidth={24}
+        meta={
+          <>
+            <RowValue kind="date">
+              {subscriptionLibraryLabels[library].published}
+            </RowValue>
+            <RowValue kind="num">Duration</RowValue>
+            {!mixes && <RowValue kind="num">Views</RowValue>}
+          </>
+        }
+      />
+    )
+
+  return (
+    <>
+      <BrowseToolbar
+        view={view}
+        onViewChange={onViewChange}
+        density={{ value: density, onChange: setDensity }}
+        filters={
+          columnOptions && (
+            <BrowseColumnsSection>{columnOptions}</BrowseColumnsSection>
+          )
+        }
+        count={
+          entries.hasTotal ? formatItemCount(entries.total, nouns) : undefined
+        }
+        compact
+      />
+      {entries.isError && (
+        <Notice tone="danger">
+          {`Could not load ${nouns.other}.`}{' '}
+          <ReadButton size="xs" read={entries.retry}>
+            Retry
+          </ReadButton>
+        </Notice>
+      )}
+      {view !== 'table' ? (
+        <NestedMediaCards
+          window={entries}
+          view={view}
+          mediaType={artwork}
+          label={label}
+          className="dtl-entries"
+          busy={pending}
+          empty={!entries.isError ? empty : undefined}
+          browseList
+          head={listHead}
+          renderItem={renderItem}
+        />
+      ) : (
+        <SecondaryTableScroll
+          ref={entries.scroller}
+          onScroll={entries.onScroll}
+          className="dtl-entries"
+          role="region"
+          aria-label={label}
+          aria-busy={pending}
+          data-inspector-scroll=""
+        >
+          <table
+            className="ds-table"
+            aria-label={label}
+            aria-rowcount={pending ? undefined : entries.total + 1}
+            {...layout.table}
+          >
+            {layout.colgroup}
+            <TableHeader>
+              <TableRow>
+                {visible.map((column) => (
+                  <TableHead
+                    key={column.key}
+                    align={itemColumnAlign(library, column)}
+                    sticky={columnSticky(column)}
+                    stickyEdge={column.key === 'title'}
+                    resizer={columns.resizer(column.key)}
+                  >
+                    {column.label}
+                  </TableHead>
+                ))}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {!entries.total && !pending && !entries.isError && (
+                <TableState colSpan={columns.count}>{empty}</TableState>
+              )}
+              <SecondaryVirtualRows
+                window={entries}
+                colSpan={columns.count}
+                renderRow={(entry, index) => (
+                  <TableRow
+                    key={entry.id}
+                    aria-rowindex={index + 2}
+                    data-state={playing(entry) ? 'playing' : undefined}
+                  >
+                    {visible.map((column) => (
+                      <TableCell
+                        key={column.key}
+                        align={itemColumnAlign(library, column)}
+                        sticky={columnSticky(column)}
+                        stickyEdge={column.key === 'title'}
+                        className={
+                          column.key === 'position' ? 'ds-muted' : undefined
+                        }
+                        title={cellTitle(entry, column)}
+                      >
+                        {renderCell(entry, column, index)}
+                      </TableCell>
+                    ))}
+                  </TableRow>
+                )}
+              />
+            </TableBody>
+          </table>
+        </SecondaryTableScroll>
+      )}
+    </>
+  )
+}
+
+/** Position pins at the start and the title beside it, as in Browse. */
+function columnSticky(column: ItemEntryColumn) {
+  if (column.key === 'position') return 0
+  return column.key === 'title' ? positionWidth : undefined
+}
+
+/** Albums and Films Browse's list labels: rating, one number and the date added. */
+function MediaListHead({ library }: { library: MediaEntryRow['library'] }) {
+  const album = library === 'albums'
+  const fields = album ? albumBrowseFields : filmBrowseFields
+  const label = (key: string) =>
+    fields.find((field) => field.key === key)?.label
+  const rating = fields.find(
+    (field) => field.key === mediaHeadlineRatingKey[album ? 'album' : 'film'],
+  )
+  return (
+    <ListHead
+      title={album ? 'Album' : 'Film'}
+      tags="Tags"
+      playWidth={album ? 50 : 24}
+      meta={
+        <>
+          <RowValue kind="rating">
+            {rating && mediaColumnLabel(rating)}
+          </RowValue>
+          <RowValue kind="num">
+            {label(album ? 'scrobbles' : 'runtimeMinutes')}
+          </RowValue>
+          <RowValue kind="date">{label('dateAdded')}</RowValue>
+        </>
       }
     />
   )
-  const source = (library: PlayableLibrary) => () =>
-    createLibraryPlaylistPlaybackSource({
-      apiBaseUrl,
-      id: playlist.id,
-      library,
-      href,
-      label: playlist.name,
-      total: playlist.entryCount ?? 0,
-      startIndex: index,
-      initialItem: entry.library === library ? entry.item : undefined,
-    })
-  const title = (kind: 'album' | 'track' | 'film' | 'subscription' | 'mix') => (
-    <SecondaryCell text={item.title}>
-      <DetailLink kind={kind} id={item.id} className="ds-cell-title">
-        {item.title}
-      </DetailLink>
-    </SecondaryCell>
-  )
-  switch (entry.library) {
-    case 'tracks':
-      return (
-        <span className="ds-cell-id">
-          <MediaThumb kind="track" src={entry.item.artworkUrl} />
-          {title('track')}
-          <LibraryTrackPlayButton
-            track={entry.item}
-            source={source('tracks')}
-            more={more}
-          />
-        </span>
-      )
-    case 'albums':
-      return (
-        <span className="ds-cell-id">
-          <MediaThumb kind="album" src={entry.item.artworkUrl} />
-          {title('album')}
-          <AlbumInlinePlayButton
-            album={entry.item}
-            source={source('albums')}
-            more={more}
-          />
-        </span>
-      )
-    case 'films':
-      return (
-        <span className="ds-cell-id">
-          <MediaThumb kind="film" src={entry.item.artworkUrl} />
-          {title('film')}
-          {more}
-        </span>
-      )
-    case 'subscriptions':
-    case 'mixes':
-      return (
-        <span className="ds-cell-id">
-          <MediaThumb
-            kind={entry.library === 'mixes' ? 'album' : 'video'}
-            src={subscriptionArtworkUrl(entry.item)}
-          />
-          {title(entry.library === 'mixes' ? 'mix' : 'subscription')}
-          {more}
-        </span>
-      )
-  }
 }

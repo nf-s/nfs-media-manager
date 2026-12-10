@@ -96,6 +96,7 @@ type InspectorOptions = {
   track?: Pick<ComponentProps<typeof TrackDetail>, 'onFilter' | 'filterHref'>
   playlist?: Pick<ComponentProps<typeof PlaylistDetail>, 'addFilter'>
   collection?: Pick<ComponentProps<typeof CollectionEntries>, 'addFilter'>
+  libraryPlaylist?: ComponentProps<typeof LibraryPlaylistDetail>['browse']
   subscription?: Omit<
     ComponentProps<typeof SubscriptionItemDetails>,
     'id' | 'library'
@@ -382,7 +383,10 @@ function InspectorContent({
           {...options.playlist}
         />
       ) : target.kind === 'library-playlist' ? (
-        <LibraryPlaylistDetail id={target.id} />
+        <LibraryPlaylistDetail
+          id={target.id}
+          browse={options.libraryPlaylist}
+        />
       ) : target.kind === 'collection' ? (
         <CollectionEntries
           id={target.id}

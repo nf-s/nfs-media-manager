@@ -288,6 +288,9 @@ describe('resource search', () => {
         album: { id: 'alb-north', title: 'Northern Lights', inLibrary: true },
         spotifyTrackId: spotifyTrack,
         spotifyAlbumId: spotifyAlbum,
+        durationSec: null,
+        scrobbles: 3,
+        dateAdded: null,
       },
     ])
     expect(group(await search({ q: 'aster vale' }), 'artist')?.results).toEqual(

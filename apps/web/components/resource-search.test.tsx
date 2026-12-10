@@ -98,6 +98,9 @@ const track = ResourceSearchResultSchema.parse({
   album: null,
   spotifyTrackId: null,
   spotifyAlbumId: null,
+  durationSec: 245,
+  scrobbles: 12,
+  dateAdded: '2026-11-02T09:00:00.000Z',
 })
 const film = ResourceSearchResultSchema.parse({
   ...base,
@@ -390,7 +393,9 @@ test('a track result is the Tracks Browse list row', () => {
         id: 'track-1',
         title: 'Paper Boats',
         artworkUrl: null,
-        durationSec: null,
+        durationSec: 245,
+        scrobbles: 12,
+        dateAdded: '2026-11-02T09:00:00.000Z',
       }}
       titleActions={null}
       by={
@@ -417,10 +422,25 @@ test('a track result is the Tracks Browse list row', () => {
     />,
   )
   assert.equal(wrap(<SearchResultRow result={track} id="row-0" />), browse)
-  // Values the search does not carry show as the Browse empty value.
-  const empty = `<span class="ds-w-num">${EMPTY_VALUE}</span>`
+  // Duration, scrobbles and the library date come with the result.
   assert.ok(
     browse.includes(
+      '<div class="ds-row-meta"><span class="ds-w-num">4:05</span><span class="ds-w-num">12</span><span class="ds-w-date">2026-11-02</span></div>',
+    ),
+  )
+})
+
+test('a track result without the Browse values shows the empty value', () => {
+  const { SearchResultRow } = views
+  const bare = ResourceSearchResultSchema.parse({
+    ...track,
+    durationSec: undefined,
+    scrobbles: undefined,
+    dateAdded: undefined,
+  })
+  const empty = `<span class="ds-w-num">${EMPTY_VALUE}</span>`
+  assert.ok(
+    wrap(<SearchResultRow result={bare} id="row-0" />).includes(
       `<div class="ds-row-meta">${empty}${empty}<span class="ds-w-date">${EMPTY_VALUE}</span></div>`,
     ),
   )

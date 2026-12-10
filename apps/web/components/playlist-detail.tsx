@@ -464,7 +464,13 @@ function PlaylistEntries({
           kinds,
         ],
     pageSize: ENTRY_PAGE_SIZE,
-    presentation: { view: shownView, mediaType: 'album' },
+    presentation: {
+      view: shownView,
+      mediaType: 'album',
+      // Grouped albums' cards have no tags; track cards drop them when compact.
+      tagsLine: albums ? 'never' : 'above-compact',
+      listHead: !albums,
+    },
     fitDetail: albums || Boolean(filter) || shownView !== 'table',
     loadPage: async (page, size, signal) => {
       if (filter) {
@@ -607,6 +613,7 @@ function PlaylistEntries({
           playlistId={id}
           selection={tracks}
           scope={albums ? 'playlist-albums' : 'playlist'}
+          addFilter={addFilter}
           window={{
             slots: playlistWindowSlots(entries.slots),
             total,
@@ -617,6 +624,7 @@ function PlaylistEntries({
             gap: entries.gap,
             padTop: entries.padTop,
             padBottom: entries.padBottom,
+            compactList: entries.compactList,
             scroller: entries.scroller,
             onScroll: entries.onScroll,
           }}

@@ -40,6 +40,7 @@ import {
   type ResourceSearchGroupRank,
 } from './resource-search-match'
 import { creditedArtists, trackArtwork } from './tracks'
+import { albumTrackDurationExpression } from './track-values'
 
 type Database = typeof db
 
@@ -169,7 +170,11 @@ function mediaBranches() {
         'album', case when am.id is not null then jsonb_build_object(
           'id', am.id, 'title', am.title, 'inLibrary', am.in_library) end,
         'spotifyTrackId', lt.spotify_track_id,
-        'spotifyAlbumId', lt.spotify_album_id) as data
+        'spotifyAlbumId', lt.spotify_album_id,
+        -- The Tracks Browse list row's values, from the same row.
+        'durationSec', coalesce(lt.duration_sec, ${albumTrackDurationExpression(sql`lt.media_item_id`, sql`lt.album_media_item_id`)}),
+        'scrobbles', lt.scrobble_count,
+        'dateAdded', case when media_item.in_library then ${isoTimestamp(sql`lt.date_added`)} end) as data
       from library_track lt
       join media_item on media_item.id = lt.media_item_id
       left join media_item am on am.id = lt.album_media_item_id

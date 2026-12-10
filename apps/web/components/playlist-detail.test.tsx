@@ -28,13 +28,34 @@ import { playlistSyncRequest } from '@/utils/playlist-sync'
 import { GAP_FILTER_PARAM, gapFilterParam } from '@/utils/coverage-entries'
 import { DETAIL_REQUEST_TIMEOUT_MS } from '@/utils/detail-request'
 import { libraryWriteState } from '@/utils/library-writes'
-import { TrackEntriesTable, trackEntryKey } from './track-entries-table'
+import {
+  TrackEntriesTable,
+  TrackEntryCell,
+  trackEntryKey,
+} from './track-entries-table'
+import { formatDate, formatDateTime } from '@repo/ui/lib/format'
+import {
+  gridDensities,
+  mediaGridGeometry,
+  type GridDensity,
+} from '@/utils/media-grid'
 import { DetailInspectorProvider } from './detail-inspector-context'
 import {
   detailEntries,
   detailEntryParams,
   type DetailEntry,
 } from '@/utils/detail-inspector'
+
+/** The app router the detail lists' filter links navigate with. */
+const testRouter = {
+  back: () => undefined,
+  forward: () => undefined,
+  refresh: () => undefined,
+  hmrRefresh: () => undefined,
+  push: () => undefined,
+  replace: () => undefined,
+  prefetch: () => undefined,
+}
 
 // The Tracks browser imports a CSS module, which Node cannot load; class names are not under test.
 require.extensions['.css'] = (module) => {
@@ -222,23 +243,25 @@ async function render(
             apiBaseUrl: 'http://localhost:4001',
           }}
         >
-          <PathnameContext.Provider value={path}>
-            <SearchParamsContext.Provider value={new URLSearchParams(search)}>
-              <DetailInspectorProvider>
-                {playback ? (
-                  <PlaybackViewContext.Provider value={playback}>
-                    {page}
-                    <AppDetailInspector />
-                  </PlaybackViewContext.Provider>
-                ) : (
-                  <>
-                    {page}
-                    <AppDetailInspector />
-                  </>
-                )}
-              </DetailInspectorProvider>
-            </SearchParamsContext.Provider>
-          </PathnameContext.Provider>
+          <AppRouterContext.Provider value={testRouter}>
+            <PathnameContext.Provider value={path}>
+              <SearchParamsContext.Provider value={new URLSearchParams(search)}>
+                <DetailInspectorProvider>
+                  {playback ? (
+                    <PlaybackViewContext.Provider value={playback}>
+                      {page}
+                      <AppDetailInspector />
+                    </PlaybackViewContext.Provider>
+                  ) : (
+                    <>
+                      {page}
+                      <AppDetailInspector />
+                    </>
+                  )}
+                </DetailInspectorProvider>
+              </SearchParamsContext.Provider>
+            </PathnameContext.Provider>
+          </AppRouterContext.Provider>
         </ConfigContext.Provider>
       </QueryClientProvider>,
     )
@@ -752,6 +775,136 @@ test('playlist entries expose sorting for every data column', async () => {
   assert.match(html, /aria-label="Resize details panel"/)
 })
 
+test('the playlist table has the Tracks Browse columns and cells, with Position and Added to playlist', async () => {
+  const html = drawerOf(await render('playlist=playlist-1'))
+  const table = html.match(/<table class="ds-table"[\s\S]*?<\/table>/)?.[0]
+  assert.ok(table)
+  const heads = [...table.matchAll(/<th[^>]*>([\s\S]*?)<\/th>/g)].map(
+    ([, cell = '']) =>
+      cell
+        .replace(/<span class="ds-th-resizer"[\s\S]*?<\/span>/g, '')
+        .replace(/<[^>]+>/g, ''),
+  )
+  // The Type heading also holds its filter menu.
+  const labels = heads
+    .filter(Boolean)
+    .map((head) => head.replace(/^Type.*/, 'Type'))
+  assert.deepEqual(labels, [
+    'Position',
+    'Title',
+    'Artists',
+    'Album',
+    'Type',
+    'Duration',
+    'Added to playlist',
+    'Scrobbles',
+    'Playlists',
+    'Tags',
+  ])
+  // The title cell is Tracks Browse's: artwork, linked title and the play group.
+  const title = table.match(
+    /<span class="ds-cell-id">[\s\S]*?Opening track[\s\S]*?<\/span><\/td>/,
+  )?.[0]
+  assert.ok(title)
+  assert.match(title, /class="ds-cell-title"/)
+  assert.match(title, /class="bi-thumb-link"/)
+  assert.match(title, /aria-label="Play Opening track/)
+})
+
+test('imported playlist rows format Position, Added to playlist and album entries as before', async () => {
+  const base = detail()
+  const playlist = PlaylistDetailSchema.parse({
+    ...base,
+    items: {
+      ...base.items,
+      items: base.items.items.map((entry) =>
+        entry.kind === 'track' && entry.position === 1
+          ? { ...entry, position: 1234 }
+          : entry,
+      ),
+    },
+  })
+  const table = drawerOf(await render('playlist=playlist-1', playlist)).match(
+    /<table class="ds-table"[\s\S]*?<\/table>/,
+  )?.[0]
+  assert.ok(table)
+  assert.match(table, /<td[^>]*class="[^"]*ds-muted[^"]*"[^>]*>1,234<\/td>/)
+  const addedAt = '2026-01-01T00:00:00.000Z'
+  assert.ok(
+    table.includes(
+      `<time dateTime="${addedAt}" title="${formatDateTime(addedAt)}">${formatDate(addedAt)}</time>`,
+    ),
+  )
+  // An album entry's artists keep their full text on hover.
+  assert.match(
+    table,
+    /<div class="secondary-cell-text" title="Album artist">Album artist<\/div>/,
+  )
+})
+
+test("an album entry's release date is formatted as a date", () => {
+  const releaseDate = '2019-05-03'
+  const html = renderToStaticMarkup(
+    <TrackEntryCell
+      entryPlaylist={{ kind: 'imported', id: 'playlist-1' }}
+      column={{
+        key: 'releaseDate',
+        label: 'Released',
+        width: 110,
+        sortable: true,
+      }}
+      entry={{
+        kind: 'album',
+        position: 1,
+        addedAt: null,
+        album: {
+          id: 'album-2',
+          title: 'Member album',
+          artists: ['Album artist'],
+          artworkUrl: null,
+          releaseDate,
+          spotifyUrl: null,
+        },
+      }}
+      groupedAlbums
+      filtering={{ onFilter: () => undefined }}
+    />,
+  )
+  assert.equal(
+    html,
+    `<time dateTime="${releaseDate}">${formatDate(releaseDate)}</time>`,
+  )
+})
+
+test('grouped album cards, which have no tags, leave no room for a tags line', async () => {
+  const playlist = detail({ ...summary, presentation: 'albums' })
+  const html = drawerOf(await render('playlist=playlist-1', playlist))
+  const rows = html.match(/grid-auto-rows:([\d.]+)px/)?.[1]
+  assert.ok(rows, 'grid rows')
+  const height = (density: GridDensity, tags: boolean) => {
+    const grid = mediaGridGeometry({
+      width: 480,
+      mediaType: 'album',
+      density,
+      tagsBelowArtwork: tags,
+    })
+    return grid.rowHeight - grid.gap
+  }
+  const densities = gridDensities
+  assert.ok(
+    densities.some(
+      (density) => Math.abs(height(density, false) - Number(rows)) < 0.01,
+    ),
+    rows,
+  )
+  assert.ok(
+    densities.every(
+      (density) => Math.abs(height(density, true) - Number(rows)) >= 0.01,
+    ),
+    rows,
+  )
+})
+
 test('playlist grid and list keep artwork, playback, navigation, and the visible result window', async () => {
   const entries = detail().items.items.map((entry, index) => {
     const artworkUrl = `https://example.test/${entry.kind}-${index}.jpg`
@@ -939,15 +1092,17 @@ function renderView(
           apiBaseUrl: 'http://localhost:4001',
         }}
       >
-        <PathnameContext.Provider value={`/playlists/${id}`}>
-          <SearchParamsContext.Provider value={new URLSearchParams()}>
-            <PlaylistDetailView
-              id={id}
-              tab={tab}
-              onTabChange={() => undefined}
-            />
-          </SearchParamsContext.Provider>
-        </PathnameContext.Provider>
+        <AppRouterContext.Provider value={testRouter}>
+          <PathnameContext.Provider value={`/playlists/${id}`}>
+            <SearchParamsContext.Provider value={new URLSearchParams()}>
+              <PlaylistDetailView
+                id={id}
+                tab={tab}
+                onTabChange={() => undefined}
+              />
+            </SearchParamsContext.Provider>
+          </PathnameContext.Provider>
+        </AppRouterContext.Provider>
       </ConfigContext.Provider>
     </QueryClientProvider>,
   )

@@ -66,6 +66,8 @@ export type NestedMediaWindow<Item> = {
   rowHeight: number
   columns: number
   gap: number
+  /** Whether a Browse List here has compact rows (`useVirtualTable`). */
+  compactList?: boolean
   scroller: (element: HTMLDivElement | null) => void
   onScroll: (event: UIEvent<HTMLDivElement>) => void
 }
@@ -100,6 +102,8 @@ export function NestedMediaCards<Item>({
   empty,
   busy,
   renderItem,
+  browseList = false,
+  head,
   className = '',
 }: {
   window: NestedMediaWindow<Item>
@@ -109,9 +113,20 @@ export function NestedMediaCards<Item>({
   empty?: ReactNode
   busy?: boolean
   renderItem: (item: Item, index: number) => ReactNode
+  /**
+   * List rows as Browse draws them: compact on phones and in narrow
+   * containers (BROWSE-13), with `head` above them otherwise. Give the
+   * window's `useVirtualTable` presentation `listHead` with a head.
+   */
+  browseList?: boolean
+  /** The List's column labels, as Browse lists show them above the rows. */
+  head?: ReactNode
   className?: string
 }) {
   const grid = view === 'grid'
+  // Narrow Browse lists show artwork, title and the play pair only, as Browse
+  // does at 700px and below, in a page or a drawer (BROWSE-13).
+  const compact = browseList && window.compactList === true
   const placeholder = (index: number) =>
     grid ? (
       <div key={index} className="ds-card" aria-hidden="true">
@@ -159,6 +174,9 @@ export function NestedMediaCards<Item>({
       tabIndex={0}
       data-inspector-scroll=""
     >
+      {browseList && !grid && head && !compact && window.height > 0 && (
+        <div className="bi-listhead">{head}</div>
+      )}
       {window.height ? (
         <div
           className="browse-extent"
@@ -189,6 +207,7 @@ export function NestedMediaCards<Item>({
             <List
               className="browse-slots"
               role="presentation"
+              compact={compact}
               style={{ top: window.padTop }}
             >
               {slots}

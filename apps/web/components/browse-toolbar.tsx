@@ -132,8 +132,10 @@ export default function BrowseToolbar<Key extends string>({
   actions?: ReactNode
   /** Library additions share the search row on phones. */
   addActions?: ReactNode
-  search: ReactNode
-  sort: BrowseSort<Key>
+  /** Absent for a list with no search of its own, such as a library playlist. */
+  search?: ReactNode
+  /** Absent for a list kept in one order. */
+  sort?: BrowseSort<Key>
   /** The sections of the Filters drawer after View. */
   filters?: ReactNode
   filterCount?: number
@@ -161,7 +163,7 @@ export default function BrowseToolbar<Key extends string>({
    */
   tagsPanel?: { open: boolean; onToggle: () => void; onOpenSheet: () => void }
 }) {
-  const nextDirection = sort.direction === 'asc' ? 'desc' : 'asc'
+  const nextDirection = sort?.direction === 'asc' ? 'desc' : 'asc'
   const directionLabel =
     nextDirection === 'asc' ? 'Sort ascending' : 'Sort descending'
   const hasView = Boolean((density && view === 'grid') || viewOptions)
@@ -197,12 +199,14 @@ export default function BrowseToolbar<Key extends string>({
         ) : (
           find
         )}
-        <ResultSortPicker
-          value={sort.key}
-          options={sort.options}
-          onChange={sort.onChange}
-        />
-        {sort.direction && (
+        {sort && (
+          <ResultSortPicker
+            value={sort.key}
+            options={sort.options}
+            onChange={sort.onChange}
+          />
+        )}
+        {sort?.direction && (
           <ResultButton
             control="sort-direction"
             type="button"

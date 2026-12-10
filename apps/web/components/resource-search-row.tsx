@@ -340,7 +340,9 @@ export function SearchResultRow({
             id: result.id,
             title: result.title,
             artworkUrl: result.artworkUrl,
-            durationSec: null,
+            durationSec: result.durationSec,
+            scrobbles: result.scrobbles ?? undefined,
+            dateAdded: result.dateAdded,
           }}
           titleActions={null}
           by={withNotes(notes, trackLine(result))}

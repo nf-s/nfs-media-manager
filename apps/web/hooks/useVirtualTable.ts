@@ -24,7 +24,7 @@ import {
 } from '@/utils/virtual-browse'
 import { clientQueryDefaults } from '@/utils/query-cache'
 import { fitDetailList } from '@/utils/detail-list-space'
-import { useNestedGridDensity } from './useGridDensity'
+import { useNestedGridDensity, usePhoneWidth } from './useGridDensity'
 import {
   browseNetwork,
   useVirtualPages,
@@ -37,6 +37,34 @@ export const tableRowHeight = 32
 export const tableHeaderHeight = 28
 /** A list row with 40px artwork (--ds-row-media). */
 export const listRowHeight = 48
+/** Browse's list rows are compact on phones and at this width and below. */
+export const compactListWidth = 700
+
+/**
+ * Which grid cards have a tags line: at every size, only above the compact
+ * size, as Browse cards (BROWSE-10), or never.
+ */
+export type CardTagsLine = 'always' | 'above-compact' | 'never'
+
+/**
+ * The height above the first row: the table's header, or a List's column
+ * labels where it shows them and its rows are not compact, as Tracks Browse
+ * counts them.
+ */
+export function viewHeaderHeight({
+  view,
+  tableHeader,
+  listHead = false,
+  compactList,
+}: {
+  view: BrowseView
+  tableHeader: number
+  listHead?: boolean
+  compactList: boolean
+}) {
+  if (view === 'table') return tableHeader
+  return view === 'list' && listHead && !compactList ? tableHeaderHeight : 0
+}
 
 type TableGeometry = {
   rowHeight?: number
@@ -47,6 +75,16 @@ type TableGeometry = {
     mediaType: 'album' | 'film' | 'subscription'
     /** Grid card size; the stored nested-grid density when absent. */
     density?: GridDensity
+    /**
+     * The cards' tags line; `always` by default, as nested cards keep their
+     * actions on that line at every size.
+     */
+    tagsLine?: CardTagsLine
+    /**
+     * The List shows Browse's column labels above its rows, except where its
+     * rows are compact (`compactList`), as in Tracks Browse.
+     */
+    listHead?: boolean
   }
 }
 
@@ -75,6 +113,9 @@ function useTableViewport(
     presentation?.mediaType ?? 'album',
   )
   const density = presentation?.density ?? storedDensity
+  const tagsLine = presentation?.tagsLine ?? 'always'
+  const phone = usePhoneWidth()
+  const compactList = phone || viewport.width <= compactListWidth
   const grid =
     presentation?.view === 'grid'
       ? presentation.mediaType === 'subscription'
@@ -83,14 +124,21 @@ function useTableViewport(
             width: viewport.width,
             mediaType: presentation.mediaType,
             density,
-            tagsBelowArtwork: true,
+            tagsBelowArtwork:
+              tagsLine === 'always' ||
+              (tagsLine === 'above-compact' && density !== 'compact'),
           })
       : undefined
   const columns = grid?.columns ?? 1
   const gap = grid?.gap ?? 0
   const rowHeight =
     grid?.rowHeight ?? (view === 'list' ? listRowHeight : tableRows)
-  const headerHeight = view === 'table' ? tableHeader : 0
+  const headerHeight = viewHeaderHeight({
+    view,
+    tableHeader,
+    listHead: presentation?.listHead,
+    compactList,
+  })
   const previousLayout = useRef({ columns, rowHeight, headerHeight })
   const prior = previousLayout.current
   const resized =
@@ -150,6 +198,8 @@ function useTableViewport(
   return {
     scroller,
     viewportHeight: viewport.height,
+    /** Whether a Browse List here has compact rows (BROWSE-13). */
+    compactList,
     scrollTop,
     columns,
     gap,

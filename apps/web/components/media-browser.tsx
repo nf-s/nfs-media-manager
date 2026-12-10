@@ -30,7 +30,6 @@ import { ReadButton } from '@/components/read-button'
 import { useRestoreBrowsePreferences } from './workspace-tab-context'
 import { DetailInspector } from './detail-inspector'
 import { DetailListFrame } from './detail-list-frame'
-import { CreatorLinks } from './creator-links'
 import { CollectionLinks } from './collection-links'
 import { CreatorScopeChip } from './creator-scope-chip'
 import {
@@ -46,7 +45,6 @@ import {
   tagDetailId,
   withoutDetailEntries,
 } from '@/utils/detail-inspector'
-import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import { fitDetailList } from '@/utils/detail-list-space'
 
 import Link from 'next/link'
@@ -77,13 +75,7 @@ import {
 } from '@repo/ui/components/ui/table'
 import { CardGrid } from '@repo/ui/components/ds/card'
 import { List, ListHead, RowValue } from '@repo/ui/components/ds/list-row'
-import {
-  EmptyValue,
-  Pill,
-  PillLabel,
-  Pills,
-  Rating,
-} from '@repo/ui/components/ds/pill'
+import { EmptyValue, Pill } from '@repo/ui/components/ds/pill'
 import { Notice, Skeleton, State } from '@repo/ui/components/ds/feedback'
 import {
   formatCount,
@@ -95,7 +87,6 @@ import {
   type ListeningFilter,
 } from '@repo/schemas/listening'
 import { PaginatedDataSchema } from '@repo/schemas/common'
-import { albumDisplayArtists } from '@repo/schemas/album-artist-credits'
 import {
   AlbumListItemSchema,
   FilmListItemSchema,
@@ -117,7 +108,6 @@ import {
   selectedBrowseProviders,
   type BrowseField,
   type BrowseFilter,
-  type BrowseValues,
 } from '@repo/schemas/browse'
 import { useConfig } from './providers'
 import { usePlayback } from './playback-provider'
@@ -144,7 +134,6 @@ import {
   readLibraryScope,
   type LibraryScopeState,
 } from '@/utils/library-scope'
-import { useProviderDisplayName } from '@/hooks/useProviderDisplayName'
 import { ratingsSourceHeaders } from '@/utils/ratings-explorer-labels'
 import {
   listRowHeight,
@@ -160,6 +149,19 @@ import {
   MediaThumbLink,
   MediaTitleLink,
 } from './media-browse-views'
+import {
+  MediaBrowseValue,
+  MediaCreatorLinks,
+  mediaColumnLabel,
+  mediaColumnWidth,
+  mediaPillColumns,
+  MediaRating,
+  defaultAlbumColumns,
+  defaultFilmColumns,
+  isMissingBrowseValue,
+  mediaCreatorCredits,
+  mediaHeadlineRatingKey,
+} from './media-browse-cells'
 import { AlbumInlinePlayButton, TilePlayControls } from './play-controls'
 import { FilteredProviderLinks } from './service-icon-links'
 import { mediaBrowseLinkCandidates } from '@/utils/media-browse-links'
@@ -197,11 +199,6 @@ import {
 } from '@/utils/media-grid'
 import { useRailSlot } from '@/hooks/useRailSlot'
 import { useGridDensity } from '@/hooks/useGridDensity'
-import {
-  getProviderRating,
-  ratingScore,
-  ratingSource,
-} from '@/utils/provider-ratings'
 import {
   matchingTitleFilters,
   titleSuggestions,
@@ -256,29 +253,6 @@ const PageSchema = PaginatedDataSchema(
 const ratingsMinColumnWidth = 40
 const ratingsSelectionWidth = 32
 
-/** Default table columns, in the design library's one order. */
-export const defaultAlbumColumns = [
-  'title',
-  'artist',
-  'releaseDate',
-  'dateAdded',
-  'trackCount',
-  'scrobbles',
-  'ratingRymValue',
-  'genre',
-]
-export const defaultFilmColumns = [
-  'title',
-  'director',
-  'releaseDate',
-  'runtimeMinutes',
-  'watched',
-  'dateAdded',
-  'ratingImdbValue',
-  'ratingMetascore',
-  'ratingRt',
-  'genre',
-]
 /**
  * Column and picker order: identity, creator, properties, dates, counts,
  * ratings, pills. Fields not named here, such as plugin ratings, go before
@@ -360,16 +334,6 @@ const filmFieldOrder = [
   'playlist',
   'genre',
 ]
-/** Columns of pills absorb spare width, so they come last. */
-const pillColumns = new Set([
-  'genre',
-  'albumTag',
-  'artistTag',
-  'playlist',
-  'collection',
-])
-/** The one rating a card shows when the grid is not sorted by another. */
-const headlineRating = { album: 'ratingRymValue', film: 'ratingImdbValue' }
 /** Sorts whose value already sits on the card (title, creator, year). */
 const sortsShownOnCard = new Set(['title', 'artist', 'director', 'releaseDate'])
 
@@ -401,23 +365,9 @@ function mediaColumnFields(
     ...(mediaType === 'album' ? albumFieldOrder : filmFieldOrder),
   ])
   return [
-    ...ordered.filter((field) => !pillColumns.has(field.key)),
-    ...ordered.filter((field) => pillColumns.has(field.key)),
+    ...ordered.filter((field) => !mediaPillColumns.has(field.key)),
+    ...ordered.filter((field) => mediaPillColumns.has(field.key)),
   ]
-}
-
-function isMissing(value: BrowseValues[string] | undefined) {
-  return (
-    value === null ||
-    value === undefined ||
-    value === '' ||
-    (Array.isArray(value) && value.length === 0)
-  )
-}
-
-/** A field's header and rating label: ratings use their short source. */
-function columnLabel(field: BrowseField) {
-  return field.rating ? ratingSource(field.rating, field.label) : field.label
 }
 
 const ratingHeaders = new Map(
@@ -739,9 +689,6 @@ function MediaBrowse({
   const orderedFields = orderColumns(columnFields, columnOrder, 'title')
   const columns = orderedFields.filter((field) =>
     columnKeys.includes(field.key),
-  )
-  const providerName = useProviderDisplayName(
-    view === 'table' && columnKeys.includes('provider'),
   )
   const sortField = fields.find((field) => field.key === sortBy)
   const smartParams = new URLSearchParams(searchParams)
@@ -1240,64 +1187,7 @@ function MediaBrowse({
     widths[field.key] ??
     (field.key === 'title'
       ? titleWidth
-      : (ratings && ratingsColumnWidth(field)) ||
-        (pillColumns.has(field.key)
-          ? 220
-          : field.type === 'text'
-            ? 180
-            : field.rating
-              ? 84
-              : 110))
-
-  function filterValues(
-    item: MediaItem,
-    field: BrowseField,
-    value: BrowseValues[string],
-  ) {
-    const values = Array.isArray(value)
-      ? value
-      : typeof value === 'string'
-        ? [value]
-        : []
-    const onlyValue = values.length === 1 ? values[0] : undefined
-    // A Provider value is an ID; the cell names it as the filter chip does.
-    const shown = (value: string) =>
-      field.key === 'provider' ? providerName(value) : value
-    if (onlyValue !== undefined)
-      return (
-        <button
-          {...workspaceTabLinkProps(
-            itemFilterHref(item, { field: field.key, value: onlyValue }),
-            shown(onlyValue),
-          )}
-          type="button"
-          className="browse-open"
-          onClick={() => addFilter({ field: field.key, value: onlyValue })}
-          title={`Filter ${field.label}: ${shown(onlyValue)}`}
-        >
-          {shown(onlyValue)}
-        </button>
-      )
-    return (
-      <Pills max={2} label={field.label}>
-        {values.map((value) => (
-          <Pill asChild key={value}>
-            <button
-              {...workspaceTabLinkProps(
-                itemFilterHref(item, { field: field.key, value }),
-                shown(value),
-              )}
-              type="button"
-              onClick={() => addFilter({ field: field.key, value })}
-              title={`Filter ${field.label}: ${shown(value)}`}
-            >
-              <PillLabel>{shown(value)}</PillLabel>
-            </button>
-          </Pill>
-        ))}
-      </Pills>
-    )
-  }
+      : (ratings && ratingsColumnWidth(field)) || mediaColumnWidth(field))
 
   function ratingValue(item: MediaItem, key: string) {
     const row = item.ratings
@@ -1314,66 +1204,14 @@ function MediaBrowse({
   function renderValue(item: MediaItem, field: BrowseField) {
     const rating = ratingValue(item, field.key)
     if (rating !== undefined) return rating
-    if (field.key === 'collection')
-      return (
-        <CollectionLinks
-          item={item}
-          mediaType={item.mediaType}
-          filterHref={filterHref}
-        />
-      )
-    const values = getBrowseValues(item)
-    const value = values[field.key]
-    if (['artist', 'director', 'actor', 'writer'].includes(field.key)) {
-      const credits = creatorCredits(item, field.key)
-      return credits.length ? (
-        <CreatorLinks
-          creators={credits}
-          kind={field.key === 'artist' ? 'artist' : 'person'}
-          fallbackHref={(value) => filterHref({ field: field.key, value })}
-        />
-      ) : (
-        <EmptyValue />
-      )
-    }
-    if (['genre', 'albumTag', 'artistTag'].includes(field.key)) {
-      const tags =
-        field.key === 'genre'
-          ? item.tags.map((tag) => tag.name)
-          : Array.isArray(value)
-            ? value
-            : []
-      const artistTags =
-        field.key === 'genre' && item.mediaType === 'album'
-          ? item.artistTags
-          : undefined
-      return tags.length || artistTags?.length ? (
-        <BrowseTagBadges
-          field={field.key}
-          tags={tags}
-          artistTags={artistTags}
-          onFilter={addFilter}
-          filterHref={(filter) => itemFilterHref(item, filter)}
-          max={2}
-        />
-      ) : (
-        <EmptyValue />
-      )
-    }
-    if (value === undefined || isMissing(value)) return <EmptyValue />
-    if (field.rating && typeof value === 'number') {
-      const rating = getProviderRating(field, values)
-      return rating ? (
-        <span className="ds-mono">{ratingScore(rating)}</span>
-      ) : (
-        <EmptyValue />
-      )
-    }
-    if (field.type === 'text' && field.filterable && field.key !== 'title')
-      return filterValues(item, field, value)
-    if (field.key === 'runtimeMinutes' && typeof value === 'number')
-      return formatRuntime(value)
-    return formatBrowseValue(field, value)
+    return (
+      <MediaBrowseValue
+        item={item}
+        field={field}
+        onFilter={addFilter}
+        filterHref={(filter) => itemFilterHref(item, filter)}
+      />
+    )
   }
 
   /** The rating a card or row shows: the sorted one, or the headline one. */
@@ -1381,14 +1219,8 @@ function MediaBrowse({
     const field = listRatingField
     if (ratings && field) return renderValue(item, field)
     if (!field?.rating) return null
-    const rating = getProviderRating(field, getBrowseValues(item))
     return (
-      <Rating
-        source={ratingSource(field.rating, field.label)}
-        value={rating ? ratingScore(rating) : null}
-        sorted={field.key === sortBy}
-        title={field.label}
-      />
+      <MediaRating item={item} field={field} sorted={field.key === sortBy} />
     )
   }
 
@@ -1411,7 +1243,7 @@ function MediaBrowse({
         {sortBy === 'dateAdded' ? 'Added ' : ''}
         {sortBy === 'collection' ? (
           <CollectionLinks item={item} mediaType={item.mediaType} />
-        ) : value === undefined || isMissing(value) ? (
+        ) : value === undefined || isMissingBrowseValue(value) ? (
           <EmptyValue />
         ) : (
           formatBrowseValue(sortField, value)
@@ -1508,21 +1340,10 @@ function MediaBrowse({
       />
     )
   }
-  function creatorCredits(item: MediaItem, role: string) {
-    return item.mediaType === 'album' && role === 'artist'
-      ? albumDisplayArtists(item)
-      : item.credits.filter((credit) => credit.role === role)
-  }
   function creators(item: MediaItem, showYear = false) {
-    const role = item.mediaType === 'album' ? 'artist' : 'director'
-    const credits = creatorCredits(item, role)
-    return credits.length ? (
+    return mediaCreatorCredits(item).length ? (
       <>
-        <CreatorLinks
-          creators={credits}
-          kind={item.mediaType === 'album' ? 'artist' : 'person'}
-          fallbackHref={(value) => filterHref({ field: role, value })}
-        />
+        <MediaCreatorLinks item={item} filterHref={filterHref} />
         {showYear && item.releaseDate ? ' · ' : null}
       </>
     ) : null
@@ -1570,7 +1391,7 @@ function MediaBrowse({
   const listRatingField =
     sortField?.rating || (ratings && sortBy === 'ratingImdbPersonal')
       ? sortField
-      : fields.find((field) => field.key === headlineRating[mediaType])
+      : fields.find((field) => field.key === mediaHeadlineRatingKey[mediaType])
   function listMeta(item: MediaItem) {
     const values = getBrowseValues(item)
     const number = listNumberField ? values[listNumberField.key] : undefined
@@ -2194,7 +2015,8 @@ function MediaBrowse({
                         <>
                           {ratings && <RowValue kind="rating">Score</RowValue>}
                           <RowValue kind="rating">
-                            {listRatingField && columnLabel(listRatingField)}
+                            {listRatingField &&
+                              mediaColumnLabel(listRatingField)}
                           </RowValue>
                           <RowValue kind="num">
                             {listNumberField?.label}
@@ -2295,7 +2117,7 @@ function MediaBrowse({
                       ...columns.map((field, column) =>
                         !ratings &&
                         column === columns.length - 1 &&
-                        pillColumns.has(field.key) &&
+                        mediaPillColumns.has(field.key) &&
                         widths[field.key] === undefined
                           ? undefined
                           : widthFor(field),
@@ -2321,7 +2143,7 @@ function MediaBrowse({
                           key={field.key}
                           label={
                             (ratings && ratingHeaders.get(field.key)) ||
-                            columnLabel(field)
+                            mediaColumnLabel(field)
                           }
                           title={ratings ? field.label : undefined}
                           active={sortBy === field.key}
@@ -2537,6 +2359,10 @@ function MediaBrowse({
       )}
       {!embedded && (
         <DetailInspector
+          libraryPlaylist={{
+            library: mediaType === 'album' ? 'albums' : 'films',
+            addFilter: (filter) => addFilter(filter, true),
+          }}
           media={{
             onFilter:
               inspector?.active?.kind === mediaType ? addFilter : undefined,
