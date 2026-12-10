@@ -7,8 +7,12 @@ import { expect, test, type Page } from '@playwright/test'
 type Stored = { href: string; browse: Record<string, string> }
 
 async function open(page: Page, href: string) {
-  await page.evaluate(`window.next.router.push(${JSON.stringify(href)})`)
-  await expect(page).toHaveURL(href)
+  // A page still loading its rows can replace a push made straight after
+  // load with its own address, so push again until the address holds.
+  await expect(async () => {
+    await page.evaluate(`window.next.router.push(${JSON.stringify(href)})`)
+    await expect(page).toHaveURL(href, { timeout: 30_000 })
+  }).toPass()
 }
 
 async function start(page: Page, href: string) {
@@ -27,6 +31,7 @@ async function tabs(page: Page): Promise<{ active: number; tabs: Stored[] }> {
   return page.evaluate(() => {
     const raw = sessionStorage.getItem('media-manager:workspace-tabs') ?? '{}'
     const { state } = JSON.parse(raw)
+    if (!state) return { active: -1, tabs: [] }
     return {
       active: state.tabs.findIndex(
         (tab: { id: string }) => tab.id === state.activeId,
@@ -42,6 +47,12 @@ async function tabs(page: Page): Promise<{ active: number; tabs: Stored[] }> {
 async function newTab(page: Page) {
   await page.getByRole('button', { name: 'New tab' }).click()
   await expect(page).toHaveURL(/\/search$/)
+}
+
+/** Waits for `href` to show in the tab at `active`. */
+async function at(page: Page, href: string, active: number) {
+  await expect(page).toHaveURL(new RegExp(`${href.replace(/[?.]/g, '\\$&')}$`))
+  await expect.poll(async () => (await tabs(page)).active).toBe(active)
 }
 
 test('Back into an entry another open tab made selects that tab and leaves this tab alone', async ({
@@ -184,4 +195,37 @@ test('switching tabs keeps the app shell and loads no new document', async ({
     ),
   ).toBe('kept')
   await stillSameDocument(page)
+})
+
+test('Back out of the app and Forward into it again keeps every tab', async ({
+  page,
+}) => {
+  await page.goto('data:text/html,<title>Before</title>')
+  await start(page, '/tracks')
+  await open(page, '/tracks?q=rain')
+  await newTab(page)
+  await open(page, '/films')
+  while (!page.url().startsWith('data:')) {
+    // Each page is stored on its tab before the next Back.
+    const shown = new URL(page.url())
+    await expect
+      .poll(async () => {
+        const { active, tabs: stored } = await tabs(page)
+        return stored[active]?.href
+      })
+      .toBe(shown.pathname + shown.search)
+    await page.goBack()
+  }
+  await page.goForward()
+  await expect(page).toHaveURL(/\/tracks$/)
+  await expect
+    .poll(() => tabs(page))
+    .toMatchObject({
+      active: 0,
+      // Back through tab 2's pages left it at its first.
+      tabs: [{ browse: { tracks: 'q=rain' } }, { href: '/search' }],
+    })
+  await expect(page.getByRole('tab')).toHaveCount(2)
+  while (!page.url().endsWith('/films')) await page.goForward()
+  await at(page, '/films', 1)
 })

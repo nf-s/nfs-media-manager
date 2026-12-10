@@ -64,9 +64,14 @@ const StoredWorkspace = z.object({
   state: WorkspaceStateSchema,
 })
 
+/**
+ * The saved workspace of `owner`. With `href`, only when its selected tab
+ * shows that address, as after a reload; with null, at any address, as after
+ * Back or Forward into one of this browser tab's earlier documents.
+ */
 export function readWorkspace(
   owner: string,
-  href: string,
+  href: string | null,
 ): WorkspaceState | null {
   try {
     const raw = window.sessionStorage.getItem(storageKey)
@@ -74,7 +79,8 @@ export function readWorkspace(
     const result = StoredWorkspace.safeParse(JSON.parse(raw))
     if (!result.success || result.data.owner !== owner) return null
     const state = result.data.state
-    return state.tabs.find((tab) => tab.id === state.activeId)?.href === href
+    return href === null ||
+      state.tabs.find((tab) => tab.id === state.activeId)?.href === href
       ? state
       : null
   } catch {

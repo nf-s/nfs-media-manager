@@ -137,16 +137,21 @@ export function WorkspaceFrame({
     booted.current = true
     const href = locationHref()
     const navigation = performance.getEntriesByType('navigation')[0]
-    // A new browser tab can inherit sessionStorage from its opener. Only
-    // a reload resumes that browser tab's workspace.
+    const type = navigation && 'type' in navigation ? navigation.type : null
+    // A new browser tab can inherit sessionStorage from its opener. Only a
+    // reload, or Back or Forward into this browser tab's earlier pages,
+    // resumes that browser tab's workspace. The history entry then says
+    // which tab shows the page.
     const saved =
-      navigation && 'type' in navigation && navigation.type === 'reload'
+      type === 'reload'
         ? readWorkspace(owner, href)
-        : null
+        : type === 'back_forward'
+          ? readWorkspace(owner, null)
+          : null
     const active = saved && currentTab(saved)
     if (saved && active) {
       rememberLibrary(active.library)
-      restored.current = active
+      if (active.href === href) restored.current = active
       publish(saved)
     } else {
       const fresh = makeWorkspaceTab(

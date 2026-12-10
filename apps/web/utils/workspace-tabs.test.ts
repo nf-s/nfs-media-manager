@@ -179,6 +179,9 @@ test('workspace storage restores only the current owner and active address', (t)
   assert.equal(readWorkspace('different-owner', href), null)
   assert.equal(readWorkspace(owner, other.href), null)
   assert.equal(readWorkspace(owner, '/films?q=Night+Cities&view=list'), null)
+  // Back or Forward into an earlier document resumes it at any address.
+  assert.deepEqual(readWorkspace(owner, null), state)
+  assert.equal(readWorkspace('different-owner', null), null)
 
   forgetWorkspace()
   assert.equal(readWorkspace(owner, href), null)
