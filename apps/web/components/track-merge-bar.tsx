@@ -23,12 +23,15 @@ export function TrackMergeBar({
   selection,
   total,
   actions,
+  records,
 }: {
   selection: RowSelection | BrowseSelection
   /** How many tracks the table lists. */
   total?: number
   /** Other actions on the selection, before Merge. */
   actions?: ReactNode
+  /** How many selected rows are tracks in the app, when some are not. */
+  records?: number
 }) {
   return (
     <MergeBar
@@ -37,6 +40,7 @@ export function TrackMergeBar({
       total={total}
       adapter={interactiveTrackMergeAdapter}
       actions={actions}
+      records={records}
     />
   )
 }
@@ -44,18 +48,29 @@ export function TrackMergeBar({
 /** One action bar for Tracks Browse and every table of catalog tracks. */
 export function TrackSelectionBar({
   selection,
+  records,
   children,
 }: {
   selection: BrowseSelection
+  /**
+   * How many selected rows are tracks in the app, when some are not: Add
+   * to playlist needs one and Merge two.
+   */
+  records?: number
   children?: ReactNode
 }) {
   return (
     <TrackMergeBar
       selection={selection}
+      records={records}
       actions={
         <>
           {children}
-          <BrowseAddToPlaylist selection={selection} library="tracks" />
+          <BrowseAddToPlaylist
+            selection={selection}
+            library="tracks"
+            records={records}
+          />
         </>
       }
     />

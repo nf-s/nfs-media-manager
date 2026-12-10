@@ -24,6 +24,7 @@ import {
   SpotifyTrackSearchStatusInputSchema,
   SpotifyTrackSearchStatusSchema,
   spotifyInteractiveTrackSearchQuery,
+  spotifyTrackSearchQuery,
   type SpotifyTrackSearchFreshness,
   type SpotifyTrackSearchInput,
 } from '@repo/schemas/spotify-track-search'
@@ -185,24 +186,6 @@ type SearchJob = Pick<
   typeof scrapeJob.$inferSelect,
   keyof typeof searchJobColumns
 >
-
-function searchOption(value: string, maxLength: number) {
-  return value
-    .replace(/["\\:]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, maxLength)
-    .trimEnd()
-}
-
-/** The Spotify search query for a track's title and first artist. */
-export function spotifyTrackSearchQuery(title: string, artist: string) {
-  const track = searchOption(title, 110)
-  const artistName = searchOption(artist, 70)
-  return track
-    ? `track:"${track}"${artistName ? ` artist:"${artistName}"` : ''}`
-    : ''
-}
 
 async function trackSearchTargets(
   database: Pick<typeof db, 'select'>,

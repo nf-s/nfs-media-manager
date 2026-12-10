@@ -3,12 +3,19 @@ import {
   similarItemKey,
   similarNameKey,
   tidalSuggestionTitle,
+  isLastfmSimilarItem,
   type LastfmSimilarItem,
   type SimilarHopBranch,
   type SimilarHops,
+  type SimilarLookupPlan,
+  type SimilarLookupRow,
+  type SimilarLookupState,
   type TidalSimilarItem,
 } from '@repo/schemas/tidal'
 import type { BrowseFilter } from '@repo/schemas/browse'
+import { validIsrc } from '@repo/schemas/isrc'
+import { spotifyTrackSearchQuery } from '@repo/schemas/spotify-track-search'
+import { formatCount, formatItemCount } from '@repo/ui/lib/format'
 import { z } from 'zod'
 
 /** A track's Similar sources, chosen in the URL (`similarSource`). */
@@ -485,4 +492,83 @@ export function withArtistsHidden(
     : filters.filter(
         (filter) => !artists.some((artist) => excludes(filter, artist)),
       )
+}
+
+/** What a Match click sends for an Explore row's item (SIMILAR-24). */
+export function exploreLookupRow(
+  item: TidalSimilarItem | LastfmSimilarItem,
+): SimilarLookupRow {
+  return isLastfmSimilarItem(item)
+    ? { provider: 'lastfm', key: item.lastfmPath }
+    : { provider: 'tidal', key: item.tidalId }
+}
+
+/** The ISRC a lookup of the item would send, in its stored form. */
+function lookupIsrc(item: TidalSimilarItem | LastfmSimilarItem) {
+  return validIsrc(
+    isLastfmSimilarItem(item)
+      ? item.musicbrainz?.status === 'matched'
+        ? item.musicbrainz.isrc
+        : null
+      : item.code,
+  )
+}
+
+/**
+ * Where an Explore row stands for a Match click (SIMILAR-24): `ready` when
+ * it cannot play and has never been looked up, `pending` while a queued or
+ * running lookup of the seed, a read's or a click's, holds it, `failed` when
+ * its newest Match lookup failed; null when there is nothing to match. As
+ * the server's plan does, a TIDAL suggestion needs a valid ISRC and no Core
+ * match, and a Last.fm one with no ISRC a title Spotify can be searched by.
+ * The plan also leaves out what the row does not carry (a Core owner, an
+ * ambiguous library match), so it decides what a click spends.
+ */
+export function exploreLookupState(
+  item: TidalSimilarItem | LastfmSimilarItem,
+  lookups: SimilarLookupState | undefined,
+): 'ready' | 'pending' | 'failed' | null {
+  const isrc = lookupIsrc(item)
+  const path = isLastfmSimilarItem(item) ? item.lastfmPath : null
+  const holds = (keys: {
+    isrcs: readonly string[]
+    paths: readonly string[]
+  }) =>
+    Boolean(
+      (isrc && keys.isrcs.includes(isrc)) ||
+      (path && keys.paths.includes(path)),
+    )
+  if (item.state === 'library' || item.state === 'spotify') return null
+  if (lookups && holds(lookups.pending)) return 'pending'
+  if (item.state !== 'unsearched') return null
+  if (
+    isLastfmSimilarItem(item)
+      ? !isrc && !spotifyTrackSearchQuery(item.title, item.artists[0] ?? '')
+      : !isrc || item.catalogCoreMatched
+  )
+    return null
+  return lookups && holds(lookups.failed) ? 'failed' : 'ready'
+}
+
+const CREDITS = { one: 'credit', other: 'credits' }
+const SEARCHES = { one: 'search', other: 'searches' }
+
+/**
+ * What a Match click would spend now, as its plan counts it: "Sonovault 8
+ * credits · Spotify 4 to 12 searches".
+ */
+export function exploreLookupCost(plan: SimilarLookupPlan) {
+  if (!plan.rows) return 'Nothing to look up'
+  const spotify =
+    plan.spotifyMax > plan.spotify
+      ? `${formatCount(plan.spotify)} to ${formatItemCount(plan.spotifyMax, SEARCHES)}`
+      : formatItemCount(plan.spotify, SEARCHES)
+  return [
+    plan.sonovault
+      ? `Sonovault ${formatItemCount(plan.sonovault, CREDITS)}`
+      : null,
+    plan.spotifyMax ? `Spotify ${spotify}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ')
 }

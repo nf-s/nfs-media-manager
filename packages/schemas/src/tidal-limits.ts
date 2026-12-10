@@ -41,3 +41,10 @@ export const LASTFM_HOP_LIMIT = 100
  * only when this many Last.fm branch lists name it.
  */
 export const LASTFM_HOP_MIN_LISTS = 3
+
+/**
+ * The most Explore rows one Match click looks up (SIMILAR-24): the paid step
+ * of one Last.fm read (its first 100 positions), so a click spends at most
+ * what a Read can, in Sonovault jobs of 20 as a Read queues them.
+ */
+export const SIMILAR_LOOKUP_ROW_LIMIT = 100

@@ -12,6 +12,7 @@ import {
   TidalSimilarSchema,
   type LastfmSimilar,
   type SimilarHops,
+  type SimilarLookupRow,
   type TidalSimilar,
   type TidalSimilarUnmatched,
 } from '@repo/schemas/tidal'
@@ -27,6 +28,7 @@ import { ConfigContext } from './providers'
 import { PlaybackViewContext } from './playback-provider'
 import { type BrowseView } from '@/utils/media-grid'
 import type { SimilarAlbumEntry } from './similar-album-browser'
+import type { ExploreLookup } from './similar-items'
 import { idlePlaybackState } from '@/utils/playback-engine'
 import { createSimilarTracksPlaybackSource } from '@/utils/playback-source'
 import { similarBrowseRows } from '@/utils/similar-track-browse'
@@ -1584,6 +1586,95 @@ test('Explore shows a running read and a failed one', () => {
   assert.doesNotMatch(tidalOnly, /No similar tracks from TIDAL or Last\.fm/)
 })
 
+test('the Match on Spotify line reports the request beside a plain button', () => {
+  const tidalRow: SimilarLookupRow = { provider: 'tidal', key: '940101' }
+  const lastfmRow: SimilarLookupRow = {
+    provider: 'lastfm',
+    key: 'hop band/hop song',
+  }
+  const idle: ExploreLookup = {
+    requesting: [],
+    failed: new Map(),
+    done: null,
+    onLookup: () => assert.fail('Rendering must not match'),
+  }
+  const line = (rows: SimilarLookupRow[], lookup: Partial<ExploreLookup>) =>
+    render(
+      <components.ExploreLookupAction
+        seedId="seed-track"
+        rows={rows}
+        lookup={{ ...idle, ...lookup }}
+      />,
+    )
+  const counting = line([tidalRow], {})
+  assert.match(counting, /<span class="ds-muted">Counting lookups…<\/span>/)
+  assert.doesNotMatch(counting, /data-feedback|data-size/)
+  assert.match(
+    line([tidalRow], { requesting: [tidalRow] }),
+    /<span role="status">Matching 1 row…<\/span>/,
+  )
+  assert.match(
+    line([tidalRow], {
+      failed: new Map([['tidal:940101', 'Example failure.']]),
+    }),
+    /<span role="alert">Example failure\.<\/span>/,
+  )
+  // Spotify refused its job: the rows it held stay selected and unmatched.
+  const sent = new Set(['tidal:940101', 'lastfm:hop band/hop song'])
+  const refused = line([lastfmRow], {
+    done: { sent, queued: 1, refused: 'Provider is cooling down' },
+  })
+  assert.match(
+    refused,
+    /class="ds-selectbar-result" role="status">.*<span>Queued 1 row · Spotify: Provider is cooling down<\/span>/,
+  )
+  assert.match(
+    line([], { done: { sent, queued: 2, refused: null } }),
+    /<span>Queued 2 rows<\/span>/,
+  )
+  // A row the request did not send brings back what a click would spend.
+  const another: SimilarLookupRow = { provider: 'tidal', key: '940102' }
+  assert.match(
+    line([lastfmRow, another], {
+      done: { sent, queued: 1, refused: 'Provider is cooling down' },
+    }),
+    /<span class="ds-muted">Counting lookups…<\/span>/,
+  )
+})
+
+test('an Explore row a click found nothing to look up for says so', () => {
+  const idle: ExploreLookup = {
+    requesting: [],
+    failed: new Map(),
+    done: null,
+    onLookup: () => assert.fail('Rendering must not match'),
+  }
+  const row = (lookup: ExploreLookup) =>
+    render(
+      <components.ExploreSimilarBody
+        tidal={tidalTrackList({
+          items: [suggestion('100021', 'unsearched', 'Lonely song')],
+        })}
+        lastfm={neverReadLastfm}
+        lookup={lookup}
+        readTidal={noRead}
+        readLastfm={noRead}
+        onShowTidal={() => assert.fail('Rendering must not switch')}
+        choice={null}
+      />,
+    )
+  const ready = row(idle)
+  assert.match(ready, />Unavailable</)
+  assert.doesNotMatch(ready, /Nothing to look up/)
+  const sent = new Set(['tidal:100021'])
+  const nothing = row({ ...idle, done: { sent, queued: 0, refused: null } })
+  assert.match(nothing, />Nothing to look up</)
+  assert.doesNotMatch(nothing, />Unavailable</)
+  // A click that queued its lookups leaves the row to the lookup's state.
+  const queued = row({ ...idle, done: { sent, queued: 1, refused: null } })
+  assert.doesNotMatch(queued, /Nothing to look up/)
+})
+
 test('an Explore track’s evidence names each list’s position and match', () => {
   const evidence = {
     tidal: { position: 39, of: 100 },
@@ -1791,6 +1882,11 @@ const hopsRead = (tidalRead: number, lastfmRead: number): SimilarHops => {
     tidalItems: [],
     lastfmItems: [],
     versionGroups: {},
+    lookups: {
+      job: null,
+      pending: { isrcs: [], paths: [] },
+      failed: { isrcs: [], paths: [], error: null },
+    },
   })
 }
 

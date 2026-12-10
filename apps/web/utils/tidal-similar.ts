@@ -18,3 +18,7 @@ export const similarHopsPath = (id: string) =>
   `${similarPath('track', id)}/hops`
 
 export const similarHopsKey = (id: string) => ['tracks', 'similar-hops', id]
+
+/** Explore's Match click (SIMILAR-24); `/plan` answers its cost first. */
+export const similarLookupPath = (id: string) =>
+  `${similarPath('track', id)}/lookup`

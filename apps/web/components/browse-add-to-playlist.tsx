@@ -28,6 +28,7 @@ import {
   invalidateLibraryPlaylists,
   libraryItemCount,
   libraryPlaylistNouns,
+  notInAppReason,
   outsideLibraryReason,
 } from '@/utils/library-playlists'
 import {
@@ -37,17 +38,27 @@ import {
 import { useConfig } from './providers'
 import { errorMessage } from './lastfm-sync'
 
-type Props = { selection: BrowseSelection; library: LibraryPlaylistLibrary }
+type Props = {
+  selection: BrowseSelection
+  library: LibraryPlaylistLibrary
+  /** How many selected rows are records in the app, when some are not. */
+  records?: number
+}
 
-export function BrowseAddToPlaylist({ selection, library }: Props) {
+export function BrowseAddToPlaylist({ selection, library, records }: Props) {
   const [open, setOpen] = useState(false)
-  const outside = selection.libraryScope === 'outside'
+  const blocked =
+    selection.libraryScope === 'outside'
+      ? outsideLibraryReason
+      : records === 0
+        ? notInAppReason
+        : undefined
   return (
     <>
       <Button
         type="button"
-        disabled={outside}
-        title={outside ? outsideLibraryReason : undefined}
+        disabled={blocked !== undefined}
+        title={blocked}
         onClick={() => setOpen(true)}
       >
         Add to playlist

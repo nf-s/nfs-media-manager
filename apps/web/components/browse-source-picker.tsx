@@ -382,11 +382,15 @@ function SourcePickerDialog({
 export function BrowseSourceActions({
   selection,
   identityLabel,
+  records,
 }: {
   selection: BrowseSelection
   identityLabel: string
+  /** How many selected rows are records in the app, when some are not. */
+  records?: number
 }) {
   const [current, setCurrent] = useState<SourcePicker>()
+  const none = records === 0
   return (
     <>
       {pickersFor(selection.table, identityLabel).map((picker) => {
@@ -395,11 +399,14 @@ export function BrowseSourceActions({
           <Button
             key={picker.action}
             type="button"
+            disabled={none}
             onClick={() => setCurrent(picker)}
             title={
-              picker.action === 'members'
-                ? 'Scrape the items in the selected playlists'
-                : undefined
+              none
+                ? 'Rows not in the app cannot be scraped.'
+                : picker.action === 'members'
+                  ? 'Scrape the items in the selected playlists'
+                  : undefined
             }
           >
             <Icon className="ds-i" aria-hidden="true" />

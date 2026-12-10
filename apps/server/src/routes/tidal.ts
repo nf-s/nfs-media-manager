@@ -1,7 +1,10 @@
 import { createRoute } from '@hono/zod-openapi'
 import {
   SimilarHopsParamsSchema,
-  SimilarHopsSchema,
+  SimilarHopsResponseSchema,
+  SimilarLookupInputSchema,
+  SimilarLookupPlanSchema,
+  SimilarLookupResultSchema,
   TidalSimilarAddParamsSchema,
   TidalSimilarAddResultSchema,
   TidalSimilarParamsSchema,
@@ -35,7 +38,12 @@ import {
 } from '@/services/tidal-track-match'
 import { getTidalSimilar, refreshTidalSimilar } from '@/services/tidal-similar'
 import { addTidalSimilarToLibrary } from '@/services/tidal-similar-library'
-import { getSimilarHops, refreshSimilarHops } from '@/services/similar-hops'
+import {
+  compactSimilarHops,
+  getSimilarHops,
+  refreshSimilarHops,
+} from '@/services/similar-hops'
+import { lookUpSimilarRows, planSimilarLookup } from '@/services/similar-lookup'
 
 const app = createOpenAPIApp()
 
@@ -200,7 +208,7 @@ app.openapi(
           "The stored TIDAL and Last.fm lists of the track's first similar tracks (two hops); no provider request",
         content: {
           'application/json': {
-            schema: createResponseSchema(SimilarHopsSchema),
+            schema: createResponseSchema(SimilarHopsResponseSchema),
           },
         },
       },
@@ -212,10 +220,12 @@ app.openapi(
     requireOwnerUser(c)
     return generateJsonResponse(
       c,
-      await getSimilarHops({
-        ...c.req.valid('param'),
-        ...c.req.valid('query'),
-      }),
+      compactSimilarHops(
+        await getSimilarHops({
+          ...c.req.valid('param'),
+          ...c.req.valid('query'),
+        }),
+      ),
       200,
     )
   },
@@ -233,7 +243,7 @@ app.openapi(
           "Read, in this request, one provider's lists of the track's first similar tracks that are not stored yet (two hops, links only)",
         content: {
           'application/json': {
-            schema: createResponseSchema(SimilarHopsSchema),
+            schema: createResponseSchema(SimilarHopsResponseSchema),
           },
         },
       },
@@ -245,7 +255,84 @@ app.openapi(
   async (c) =>
     generateJsonResponse(
       c,
-      await refreshSimilarHops(c.req.valid('param'), requireOwnerUser(c).id),
+      compactSimilarHops(
+        await refreshSimilarHops(c.req.valid('param'), requireOwnerUser(c).id),
+      ),
+      200,
+    ),
+)
+
+const similarLookupRequest = {
+  params: SimilarHopsParamsSchema.pick({ id: true }),
+  body: {
+    required: true,
+    content: { 'application/json': { schema: SimilarLookupInputSchema } },
+  },
+}
+
+app.openapi(
+  createRoute({
+    method: 'post',
+    path: '/similar/tracks/{id}/lookup/plan',
+    middleware: [authMiddleware(), mutationOriginMiddleware()],
+    request: similarLookupRequest,
+    responses: {
+      200: {
+        description:
+          'What looking up the chosen Explore rows would spend now; no provider request and no job',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(SimilarLookupPlanSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      404: jsonErrorResponse('Track or similar track not found'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) => {
+    requireOwnerUser(c)
+    return generateJsonResponse(
+      c,
+      await planSimilarLookup({
+        ...c.req.valid('param'),
+        ...c.req.valid('json'),
+      }),
+      200,
+    )
+  },
+)
+
+app.openapi(
+  createRoute({
+    method: 'post',
+    path: '/similar/tracks/{id}/lookup',
+    middleware: [authMiddleware(), mutationOriginMiddleware()],
+    request: similarLookupRequest,
+    responses: {
+      200: {
+        description:
+          'Queue the Sonovault and Spotify lookups of the chosen Explore rows',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(SimilarLookupResultSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      404: jsonErrorResponse('Track or similar track not found'),
+      422: validationErrorResponse,
+      429: jsonErrorResponse('The provider is rate limited, busy or halted'),
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await lookUpSimilarRows(requireOwnerUser(c).id, {
+        ...c.req.valid('param'),
+        ...c.req.valid('json'),
+      }),
       200,
     ),
 )

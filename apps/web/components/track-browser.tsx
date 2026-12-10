@@ -404,6 +404,12 @@ type TrackRecommendations = {
   end: ReactNode
   /** A line under the count line, such as Explore's depth (SIMILAR-23). */
   line?: ReactNode
+  /**
+   * Actions on the selected rows, before Add to playlist. With them every
+   * row can be selected, including one with no track in the app
+   * (Explore's Match on Spotify, SIMILAR-24).
+   */
+  selectionActions?: (rows: readonly SimilarBrowseRow[]) => ReactNode
   renderRow: (options: SimilarTrackRowOptions) => ReactNode
   /** Fields only this provider's recommendations have, shown by default. */
   fields: readonly BrowseField[]
@@ -421,6 +427,9 @@ const recommendationFields: Record<TrackSimilarSource, readonly BrowseField[]> =
 
 /** Room for two evidence pills and the evidence button. */
 const exploreEvidenceWidth = 250
+
+/** The selection ID of a recommendation with no track in the app. */
+const SIMILAR_ROW_SELECTION = 'similar-row:'
 
 const similarStorage: Record<TrackSimilarSource, string> = {
   tidal: 'similar-track',
@@ -501,6 +510,7 @@ export function SimilarTrackBrowser({
   count,
   end,
   line,
+  selectionActions,
   children,
 }: {
   /** Each provider's list remembers its own layout. */
@@ -518,6 +528,7 @@ export function SimilarTrackBrowser({
   count: TrackRecommendations['count']
   end: ReactNode
   line?: ReactNode
+  selectionActions?: TrackRecommendations['selectionActions']
   children: TrackRecommendations['renderRow']
 }) {
   const host = useEmbeddedBrowse(
@@ -617,6 +628,7 @@ export function SimilarTrackBrowser({
         count,
         end,
         line,
+        selectionActions,
         renderRow: children,
         activateMetadata: () => setActiveSeed(seedId),
         metadataState,
@@ -1159,13 +1171,39 @@ function TrackBrowse({
   }, [collapseVersions, expandedSlot, expandedVisible])
   // The loaded table rows in order, with open release versions under their track.
   const rangeSelection = useTableBrowseSelection('tracks', params, query, view)
+  const selectsEveryRow = Boolean(recommendations?.selectionActions)
+  const selectionId = (row: SimilarBrowseRow) =>
+    row.detailId ??
+    (selectsEveryRow
+      ? `${SIMILAR_ROW_SELECTION}${similarItemKey(row.item)}`
+      : undefined)
   const similarSelection = useLocalTrackSelection(
     scrollIdentity,
-    similarSlots?.map(({ row }) => row.detailId) ?? [],
+    similarSlots?.map(({ row }) => selectionId(row)) ?? [],
   )
   const selection = recommendations
     ? similarSelection.selection
     : rangeSelection
+  // Rows with no track in the app are selected for their own actions only.
+  const trackSelection = selectsEveryRow
+    ? {
+        ...selection,
+        resolve: async () =>
+          (await selection.resolve()).filter(
+            (id) => !id.startsWith(SIMILAR_ROW_SELECTION),
+          ),
+      }
+    : selection
+  const selectedSimilarRows =
+    recommendations?.selectionActions && selection.count > 0
+      ? (similarSlots ?? []).flatMap(({ row }) => {
+          const id = selectionId(row)
+          const position = id ? similarSelection.indices.get(id) : undefined
+          return id && position !== undefined && selection.has(position, id)
+            ? [row]
+            : []
+        })
+      : []
   // The tags of the results shown, beside them (TAGP-02), on the page only.
   const tagPanelShown = !embedded && !recommendations
   const tagPanel = useBrowseTagPanel({
@@ -1207,11 +1245,12 @@ function TrackBrowse({
     index: number
   }) {
     if (!recommendations || !similarPlayback) return null
-    const { detailId, item, track } = row
-    const position = detailId
-      ? similarSelection.indices.get(detailId)
+    const { item, track } = row
+    const selectId = selectionId(row)
+    const position = selectId
+      ? similarSelection.indices.get(selectId)
       : undefined
-    const selected = position !== undefined && selection.has(position, detailId)
+    const selected = position !== undefined && selection.has(position, selectId)
     return (
       <Fragment key={similarItemKey(item)}>
         {recommendations.renderRow({
@@ -1222,11 +1261,11 @@ function TrackBrowse({
           select:
             view === 'table' ? (
               <TableCell sticky={0}>
-                {detailId && position !== undefined && (
+                {selectId && position !== undefined && (
                   <BrowseSelectRow
                     index={position}
                     selection={selection}
-                    id={detailId}
+                    id={selectId}
                     title={track.title}
                   />
                 )}
@@ -1234,8 +1273,8 @@ function TrackBrowse({
             ) : null,
           selected,
           rowProps:
-            detailId && position !== undefined
-              ? browseSelectableRow(selection, position, detailId)
+            selectId && position !== undefined
+              ? browseSelectableRow(selection, position, selectId)
               : undefined,
           index,
           sortedValue: gridSortValue(track),
@@ -2178,7 +2217,17 @@ function TrackBrowse({
           {/* Select these in the tags panel selects in any layout. */}
           {(view === 'table' ||
             (tagPanelShown && (selection.count > 0 || selection.receipt))) && (
-            <TrackSelectionBar selection={selection} />
+            <TrackSelectionBar
+              selection={trackSelection}
+              records={
+                selectsEveryRow
+                  ? selectedSimilarRows.filter(({ detailId }) => detailId)
+                      .length
+                  : undefined
+              }
+            >
+              {recommendations?.selectionActions?.(selectedSimilarRows)}
+            </TrackSelectionBar>
           )}
         </DetailListFrame>
       </div>

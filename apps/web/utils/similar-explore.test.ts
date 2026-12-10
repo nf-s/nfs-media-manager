@@ -7,6 +7,7 @@ import {
   similarItemKey,
   type LastfmSimilarItem,
   type SimilarHops,
+  type SimilarLookupState,
   type TidalSimilarItem,
 } from '@repo/schemas/tidal'
 import type { BrowseFilter } from '@repo/schemas/browse'
@@ -14,6 +15,9 @@ import {
   exploreEvidenceByKey,
   exploreEvidenceMatches,
   exploreHopRequests,
+  exploreLookupCost,
+  exploreLookupRow,
+  exploreLookupState,
   exploreReadAt,
   exploreSimilarEntries,
   hidesArtists,
@@ -319,6 +323,12 @@ function branch(
 
 const from = (key: string) => `Branch artist – Branch ${key}`
 
+const noLookups: SimilarLookupState = {
+  job: null,
+  pending: { isrcs: [], paths: [] },
+  failed: { isrcs: [], paths: [], error: null },
+}
+
 function hopsOf(
   values: {
     itemId?: string
@@ -327,6 +337,7 @@ function hopsOf(
     tidalItems?: TidalSimilarItem[]
     lastfmItems?: LastfmSimilarItem[]
     versionGroups?: Record<string, string>
+    lookups?: SimilarLookupState
   } = {},
 ): SimilarHops {
   return SimilarHopsSchema.parse({
@@ -336,6 +347,7 @@ function hopsOf(
     tidalItems: values.tidalItems ?? [],
     lastfmItems: values.lastfmItems ?? [],
     versionGroups: values.versionGroups ?? {},
+    lookups: values.lookups ?? noLookups,
   })
 }
 
@@ -748,4 +760,138 @@ test('merging 20 TIDAL lists of 20 and 20 Last.fm lists of 100 stays fast', () =
   const elapsed = performance.now() - started
   assert.ok(entries.length > tidal.length)
   assert.ok(elapsed < 500, `The merge took ${elapsed.toFixed(0)} ms`)
+})
+
+test('Match is offered only on rows that cannot play and were never looked up', () => {
+  const unsearched = tidalItem('901', 'One', {
+    code: 'usaaa2600001',
+    state: 'unsearched',
+  })
+  assert.equal(exploreLookupState(unsearched, noLookups), 'ready')
+  assert.deepEqual(exploreLookupRow(unsearched), {
+    provider: 'tidal',
+    key: '901',
+  })
+  // A TIDAL suggestion is looked up by its ISRC only.
+  assert.equal(
+    exploreLookupState(
+      tidalItem('902', 'Two', { state: 'unsearched' }),
+      noLookups,
+    ),
+    null,
+  )
+  assert.equal(
+    exploreLookupState(
+      tidalItem('903', 'Three', { libraryId: 'l3' }),
+      noLookups,
+    ),
+    null,
+  )
+  // Searched and not found: nothing to match until the lookup is due.
+  assert.equal(
+    exploreLookupState(
+      tidalItem('904', 'Four', { code: 'USAAA2600004', state: 'none' }),
+      noLookups,
+    ),
+    null,
+  )
+  const byName = lastfmItem('Five', 0.5)
+  assert.equal(exploreLookupState(byName, noLookups), 'ready')
+  assert.deepEqual(exploreLookupRow(byName), {
+    provider: 'lastfm',
+    key: 'example artist/five',
+  })
+})
+
+test('Match is not offered where the plan would look nothing up', () => {
+  // An ISRC that is not valid, and a suggestion Core matched.
+  assert.equal(
+    exploreLookupState(
+      tidalItem('905', 'Five', { code: 'not-an-isrc', state: 'unsearched' }),
+      noLookups,
+    ),
+    null,
+  )
+  const coreMatched = TidalSimilarItemSchema.parse({
+    ...tidalItem('906', 'Six', { code: 'USAAA2600006', state: 'unsearched' }),
+    catalogCoreMatched: true,
+  })
+  assert.equal(exploreLookupState(coreMatched, noLookups), null)
+  // A Last.fm suggestion with no ISRC and no title to search Spotify by.
+  assert.equal(exploreLookupState(lastfmItem(':', 0.5), noLookups), null)
+  // With an ISRC it goes to Sonovault whatever its title.
+  assert.equal(
+    exploreLookupState(
+      lastfmItem('"', 0.5, { isrc: 'USAAA2600007' }),
+      noLookups,
+    ),
+    'ready',
+  )
+  // A hyphenated ISRC is held in its stored form.
+  const hyphenated = tidalItem('908', 'Eight', {
+    code: 'us-aaa-26-00008',
+    state: 'unsearched',
+  })
+  assert.equal(exploreLookupState(hyphenated, noLookups), 'ready')
+  assert.equal(
+    exploreLookupState(hyphenated, {
+      ...noLookups,
+      pending: { isrcs: ['USAAA2600008'], paths: [] },
+    }),
+    'pending',
+  )
+})
+
+test('a row is pending while any lookup holds its ISRC or path, failed after', () => {
+  const tidal = tidalItem('901', 'One', {
+    code: 'USAAA2600001',
+    state: 'unsearched',
+  })
+  const lastfm = lastfmItem('Two', 0.5, { isrc: 'USAAA2600002' })
+  const byName = lastfmItem('Three', 0.4)
+  const pending: SimilarLookupState = {
+    ...noLookups,
+    pending: { isrcs: ['USAAA2600001', 'USAAA2600002'], paths: [] },
+    failed: {
+      isrcs: [],
+      paths: ['example artist/three'],
+      error: 'Spotify is cooling down.',
+    },
+  }
+  assert.equal(exploreLookupState(tidal, pending), 'pending')
+  assert.equal(exploreLookupState(lastfm, pending), 'pending')
+  assert.equal(exploreLookupState(byName, pending), 'failed')
+})
+
+test('the cost line counts credits and searches, with the most Sonovault misses add', () => {
+  assert.equal(
+    exploreLookupCost({
+      rows: 12,
+      skipped: 3,
+      sonovault: 8,
+      spotify: 4,
+      spotifyMax: 12,
+    }),
+    'Sonovault 8 credits · Spotify 4 to 12 searches',
+  )
+  assert.equal(
+    exploreLookupCost({
+      rows: 1,
+      skipped: 0,
+      sonovault: 0,
+      spotify: 1,
+      spotifyMax: 1,
+    }),
+    'Spotify 1 search',
+  )
+  assert.equal(
+    exploreLookupCost({
+      rows: 0,
+      skipped: 2,
+      sonovault: 0,
+      spotify: 0,
+      spotifyMax: 0,
+    }),
+    'Nothing to look up',
+  )
 })

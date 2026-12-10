@@ -3,6 +3,7 @@ import {
   LASTFM_HOP_LIMIT,
   LASTFM_SIMILAR_LIMIT,
   SIMILAR_HOP_BRANCHES,
+  SIMILAR_LOOKUP_ROW_LIMIT,
   TIDAL_HOP_LIMIT,
   TIDAL_SIMILAR_TRACK_LIMIT,
 } from './tidal-limits'
@@ -11,6 +12,7 @@ export {
   LASTFM_HOP_MIN_LISTS,
   LASTFM_SIMILAR_LIMIT,
   SIMILAR_HOP_BRANCHES,
+  SIMILAR_LOOKUP_ROW_LIMIT,
   TIDAL_HOP_LIMIT,
   SIMILAR_TRACKS_LIMIT,
   TIDAL_SIMILAR_LIMIT,
@@ -873,6 +875,83 @@ export const SimilarHopsSourceSchema = z.object({
 export type SimilarHopsSource = z.infer<typeof SimilarHopsSourceSchema>
 
 /**
+ * One Explore row a Match click looks up (SIMILAR-24): a TIDAL suggestion by
+ * its TIDAL ID or a Last.fm suggestion by its path, as the seed's own lists
+ * or its Two hops lists name it.
+ */
+export const SimilarLookupRowSchema = z.object({
+  provider: SimilarProviderSchema,
+  key: z.string().min(1).max(1000),
+})
+export type SimilarLookupRow = z.infer<typeof SimilarLookupRowSchema>
+
+/**
+ * The rows of a Match click (`POST /tidal/similar/tracks/{id}/lookup`, and
+ * `.../lookup/plan` for its cost), each once.
+ */
+export const SimilarLookupInputSchema = z.strictObject({
+  rows: z
+    .array(SimilarLookupRowSchema)
+    .min(1)
+    .max(SIMILAR_LOOKUP_ROW_LIMIT)
+    .refine(
+      (rows) =>
+        new Set(rows.map(({ provider, key }) => `${provider}:${key}`)).size ===
+        rows.length,
+      'Choose each row once.',
+    ),
+})
+export type SimilarLookupInput = z.infer<typeof SimilarLookupInputSchema>
+
+/**
+ * What a Match click would spend now (SIMILAR-24), counting only rows that
+ * still need each lookup: `sonovault` credits, one per ISRC sent, and Spotify
+ * searches, `spotify` for rows with no ISRC (by name) plus, up to
+ * `spotifyMax`, one for each ISRC Sonovault does not map. `rows` is how many
+ * rows it looks up; `skipped` the rest (they play already, have nothing to
+ * look up by, or were looked up recently).
+ */
+export const SimilarLookupPlanSchema = z.object({
+  rows: z.number().int().nonnegative(),
+  skipped: z.number().int().nonnegative(),
+  sonovault: z.number().int().nonnegative(),
+  spotify: z.number().int().nonnegative(),
+  spotifyMax: z.number().int().nonnegative(),
+})
+export type SimilarLookupPlan = z.infer<typeof SimilarLookupPlanSchema>
+
+/**
+ * A Match click's plan and the lookup jobs it queued. `rows` counts the rows
+ * whose lookups were queued. `refused` is Spotify's refusal of the click's
+ * Spotify job when its Sonovault jobs were queued without it: the rows that
+ * job held are not counted and hold no job. Null when nothing was refused.
+ */
+export const SimilarLookupResultSchema = SimilarLookupPlanSchema.extend({
+  jobs: z.array(TidalSimilarJobSchema),
+  refused: z.string().nullable(),
+})
+export type SimilarLookupResult = z.infer<typeof SimilarLookupResultSchema>
+
+const lookupKeys = z.object({
+  isrcs: z.array(z.string().min(1).max(40)),
+  paths: z.array(LastfmSuggestionPathSchema),
+})
+
+/**
+ * The seed's lookups as Explore shows them on its rows: `job`, the latest
+ * Match click lookup job, one queued or running first; the ISRCs and Last.fm
+ * paths any queued or running Sonovault or Spotify lookup of the seed holds,
+ * a read's or a click's (`pending`); and those whose newest Match lookup in
+ * the last day failed (`failed`), with its error.
+ */
+export const SimilarLookupStateSchema = z.object({
+  job: TidalSimilarJobSchema.nullable(),
+  pending: lookupKeys,
+  failed: lookupKeys.extend({ error: z.string().nullable() }),
+})
+export type SimilarLookupState = z.infer<typeof SimilarLookupStateSchema>
+
+/**
  * A track's second hop (`GET /tidal/similar/tracks/{id}/hops`): the stored
  * lists of its first TIDAL and Last.fm results, each track they name once,
  * with what the library and stored lookups say of it, the seed left out.
@@ -890,8 +969,38 @@ export const SimilarHopsSchema = z.object({
     .array(LastfmSimilarItemSchema)
     .max(SIMILAR_HOP_BRANCHES * LASTFM_HOP_LIMIT),
   versionGroups: z.record(z.string(), z.string()),
+  lookups: SimilarLookupStateSchema,
 })
 export type SimilarHops = z.infer<typeof SimilarHopsSchema>
+
+/**
+ * The second hop as the server sends it: an item may leave out the keys
+ * whose default gives the same value back, and a Last.fm item its
+ * `playcount` and `mbid`. `SimilarHopsSchema` parses it.
+ */
+export const SimilarHopsResponseSchema = SimilarHopsSchema.extend({
+  tidalItems: z
+    .array(
+      TidalSimilarItemSchema.partial({
+        genres: true,
+        genreSource: true,
+        genreArtist: true,
+        genreEvidence: true,
+        libraryMatch: true,
+      }),
+    )
+    .max(SIMILAR_HOP_BRANCHES * TIDAL_HOP_LIMIT),
+  lastfmItems: z
+    .array(
+      LastfmSimilarItemSchema.partial({
+        libraryMatch: true,
+        spotify: true,
+        spotifySource: true,
+      }),
+    )
+    .max(SIMILAR_HOP_BRANCHES * LASTFM_HOP_LIMIT),
+})
+export type SimilarHopsResponse = z.infer<typeof SimilarHopsResponseSchema>
 
 /** Two hops reads one provider's branch lists (`POST .../hops/{provider}`). */
 export const SimilarHopsParamsSchema = z.object({

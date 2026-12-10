@@ -65,6 +65,27 @@ export const SpotifyTrackSearchMarketSchema = z
 
 export const SpotifyTrackSearchQuerySchema = z.string().trim().pipe(id)
 
+function searchOption(value: string, maxLength: number) {
+  return value
+    .replace(/["\\:]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLength)
+    .trimEnd()
+}
+
+/**
+ * The Spotify search query for a track's title and first artist; empty when
+ * the title has nothing to search by.
+ */
+export function spotifyTrackSearchQuery(title: string, artist: string) {
+  const track = searchOption(title, 110)
+  const artistName = searchOption(artist, 70)
+  return track
+    ? `track:"${track}"${artistName ? ` artist:"${artistName}"` : ''}`
+    : ''
+}
+
 /** The initial query shown by Match to Spotify. */
 export function spotifyInteractiveTrackSearchQuery(
   title: string,

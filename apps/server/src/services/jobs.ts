@@ -1950,6 +1950,13 @@ const taskDispatchPriority = new Map<string, number>([
   [SONOVAULT_TRACK_LOOKUP_TASK, 1],
 ])
 
+/**
+ * A similar lookup queued by a Last.fm read or an Explore Match click, which
+ * also searches by name; a TIDAL read's has no `similarProvider`.
+ */
+const lastfmOrExploreLookup = (input: Record<string, unknown>) =>
+  input.similarProvider === 'lastfm' || input.similarProvider === 'explore'
+
 const taskJobs = new Map<string, TaskJobDefinition>([
   [
     PUBLIC_SPOTIFY_SEARCH_TASK,
@@ -2085,13 +2092,14 @@ const taskJobs = new Map<string, TaskJobDefinition>([
     SONOVAULT_SIMILAR_LOOKUP_TASK,
     {
       provider: 'sonovault',
-      // Only a Last.fm read queues new ones: a further batch of its ISRCs.
+      // Only a Last.fm read (a further batch of its ISRCs) and an Explore
+      // Match click queue new ones.
       prepare: (userId, input) =>
-        input.similarProvider === 'lastfm'
+        lastfmOrExploreLookup(input)
           ? prepareLastfmSonovaultLookup(userId, input)
           : prepareSonovaultSimilarLookup(),
       run: (context, input) =>
-        input.similarProvider === 'lastfm'
+        lastfmOrExploreLookup(input)
           ? runLastfmSonovaultLookup(context, input)
           : runSonovaultSimilarLookup(context, input),
     },
@@ -2198,13 +2206,14 @@ const taskJobs = new Map<string, TaskJobDefinition>([
     SPOTIFY_SIMILAR_LOOKUP_TASK,
     {
       provider: 'spotify',
-      // A Last.fm page's lookup also searches by name (SIMILAR-16).
+      // A Last.fm page's lookup, and an Explore Match click's, also searches
+      // by name (SIMILAR-16).
       prepare: (userId, input) =>
-        input.similarProvider === 'lastfm'
+        lastfmOrExploreLookup(input)
           ? prepareLastfmSpotifyLookup(userId, input)
           : prepareSpotifySimilarLookup(userId, input),
       run: (context, input) =>
-        input.similarProvider === 'lastfm'
+        lastfmOrExploreLookup(input)
           ? runLastfmSpotifyLookup(context, input)
           : runSpotifySimilarLookup(context, input),
     },

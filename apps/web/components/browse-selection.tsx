@@ -192,6 +192,8 @@ type SelectionFooterProps = {
   identityLabel: string
   actions?: ReactNode
   status?: ReactNode
+  /** How many selected rows are records in the app, when some are not. */
+  records?: number
 }
 
 export function BrowseSelectionFooter(props: SelectionFooterProps) {
@@ -233,6 +235,7 @@ function SelectionFooter({
   identityLabel,
   actions,
   status,
+  records,
 }: SelectionFooterProps) {
   const { total, count, receipt } = selection
   const [dialog, setDialog] = useState<'receipt' | 'ids'>()
@@ -290,6 +293,7 @@ function SelectionFooter({
             <BrowseSourceActions
               selection={selection}
               identityLabel={identityLabel}
+              records={records}
             />
             {actions}
             <Button

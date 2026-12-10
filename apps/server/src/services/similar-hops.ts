@@ -12,11 +12,14 @@ import {
   TidalSimilarItemSchema,
   TidalSuggestionSchema,
   similarNameKey,
+  type LastfmSimilarItem,
   type LastfmSuggestion,
   type SimilarHopBranch,
   type SimilarHops,
+  type SimilarHopsResponse,
   type SimilarHopsSource,
   type SimilarProvider,
+  type TidalSimilarItem,
   type TidalSuggestion,
 } from '@repo/schemas/tidal'
 import { db } from '@/lib/db'
@@ -47,6 +50,7 @@ import { readLastfmTrackTargets } from './lastfm-track-facts'
 import { providerOperation } from './manual-add'
 import { createProviderRequest } from './provider-requests'
 import { saveProviderResponseCapture } from './provider-response-history'
+import { similarLookupState } from './similar-lookup'
 import {
   mapLastfmSuggestions,
   mapSuggestions,
@@ -89,7 +93,7 @@ type StoredList<Item> = {
 const tidalPosition = (item: TidalSuggestion, index: number) =>
   item.catalogPosition ?? index + 1
 
-async function requireSeed(database: Reader, id: string) {
+export async function requireSeed(database: Reader, id: string) {
   const [track] = await database
     .select({ id: mediaItem.id, title: mediaItem.title })
     .from(mediaItem)
@@ -110,7 +114,7 @@ async function requireSeed(database: Reader, id: string) {
 }
 
 /** The seed's own stored list from one provider, as stored. */
-async function seedList(database: Reader, id: string, provider: string) {
+export async function seedList(database: Reader, id: string, provider: string) {
   const [row] = await database
     .select({ items: tidalSimilar.items })
     .from(tidalSimilar)
@@ -304,6 +308,35 @@ async function storedLastfmLists(
     })
   })
   return lists
+}
+
+/** Each track the branch lists name, once, by TIDAL ID or Last.fm path. */
+function uniqueHopSuggestions(
+  tidalLists: ReadonlyMap<string, StoredList<TidalSuggestion>>,
+  lastfmLists: ReadonlyMap<string, StoredList<LastfmSuggestion>>,
+) {
+  const tidal = new Map<string, TidalSuggestion>()
+  for (const list of tidalLists.values())
+    for (const item of list.items)
+      if (!tidal.has(item.tidalId)) tidal.set(item.tidalId, item)
+  const lastfm = new Map<string, LastfmSuggestion>()
+  for (const list of lastfmLists.values())
+    for (const item of list.items)
+      if (!lastfm.has(item.lastfmPath)) lastfm.set(item.lastfmPath, item)
+  return { tidal, lastfm }
+}
+
+/**
+ * The tracks the seed's stored branch lists name (SIMILAR-23), each once, as
+ * the second hop reads them: no provider request.
+ */
+export async function hopSuggestions(database: Reader, id: string) {
+  const branches = await readSeedBranches(database, id)
+  const [tidalLists, lastfmLists] = await Promise.all([
+    storedTidalLists(database, branches.tidal),
+    storedLastfmLists(database, branches.lastfm),
+  ])
+  return uniqueHopSuggestions(tidalLists, lastfmLists)
 }
 
 async function storeBranchList(input: {
@@ -705,10 +738,16 @@ async function presentTidalItems(
     })
 }
 
+/**
+ * The Last.fm hop rows presented, and the tracks the seed's own Last.fm list
+ * maps to, from one name lookup of both: a lookup costs a fixed scan of the
+ * artists before its names, so the two lists share it.
+ */
 async function presentLastfmItems(
   database: Reader,
   seed: SeedIdentity,
   suggestions: readonly LastfmSuggestion[],
+  own: readonly LastfmSuggestion[],
   browse: boolean,
 ) {
   const candidates = suggestions.filter((item) => {
@@ -721,9 +760,16 @@ async function presentLastfmItems(
       !seed.names.has(similarNameKey(item.artists[0], item.title) ?? '')
     )
   })
-  const mapped = (await mapLastfmSuggestions(database, candidates)).filter(
-    ({ trackId }) => !(trackId && seed.versions.has(trackId)),
-  )
+  const mappedAll = await mapLastfmSuggestions(database, [
+    ...candidates,
+    ...own,
+  ])
+  const ownTrackIds = mappedAll
+    .slice(candidates.length)
+    .flatMap(({ trackId }) => trackId ?? [])
+  const mapped = mappedAll
+    .slice(0, candidates.length)
+    .filter(({ trackId }) => !(trackId && seed.versions.has(trackId)))
   const [tracks, spotify] = await Promise.all([
     similarTrackDetails(
       database,
@@ -732,7 +778,7 @@ async function presentLastfmItems(
     ),
     mapLastfmSpotify(database, mapped),
   ])
-  return mapped.map(({ trackId, ...item }, index) =>
+  const items = mapped.map(({ trackId, ...item }, index) =>
     LastfmSimilarItemSchema.parse({
       ...item,
       ...spotify[index],
@@ -742,6 +788,7 @@ async function presentLastfmItems(
       ),
     }),
   )
+  return { items, ownTrackIds }
 }
 
 function branchOf<Item>(
@@ -805,29 +852,28 @@ export async function getSimilarHops(input: {
     storedTidalLists(db, branches.tidal),
     storedLastfmLists(db, branches.lastfm),
   ])
-  const uniqueTidal = new Map<string, TidalSuggestion>()
-  for (const list of tidalLists.values())
-    for (const item of list.items)
-      if (!uniqueTidal.has(item.tidalId)) uniqueTidal.set(item.tidalId, item)
-  const uniqueLastfm = new Map<string, LastfmSuggestion>()
-  for (const list of lastfmLists.values())
-    for (const item of list.items)
-      if (!uniqueLastfm.has(item.lastfmPath))
-        uniqueLastfm.set(item.lastfmPath, item)
-  const [tidalItems, lastfmItems, directTidal, directLastfm] =
-    await Promise.all([
-      presentTidalItems(db, identity, [...uniqueTidal.values()], browse),
-      presentLastfmItems(db, identity, [...uniqueLastfm.values()], browse),
-      mapSuggestions(
-        db,
-        'track',
-        TidalListSchema.safeParse(seedTidal).data ?? [],
-      ),
-      mapLastfmSuggestions(
-        db,
-        LastfmListSchema.safeParse(seedLastfm).data ?? [],
-      ),
-    ])
+  const unique = uniqueHopSuggestions(tidalLists, lastfmLists)
+  const [
+    tidalItems,
+    { items: lastfmItems, ownTrackIds },
+    directTidal,
+    lookups,
+  ] = await Promise.all([
+    presentTidalItems(db, identity, [...unique.tidal.values()], browse),
+    presentLastfmItems(
+      db,
+      identity,
+      [...unique.lastfm.values()],
+      LastfmListSchema.safeParse(seedLastfm).data ?? [],
+      browse,
+    ),
+    mapSuggestions(
+      db,
+      'track',
+      TidalListSchema.safeParse(seedTidal).data ?? [],
+    ),
+    similarLookupState(db, id),
+  ])
   const tidalKeys = new Set(tidalItems.map(({ tidalId }) => tidalId))
   const lastfmKeys = new Set(lastfmItems.map(({ lastfmPath }) => lastfmPath))
   const tidal: SimilarHopsSource = {
@@ -870,7 +916,7 @@ export async function getSimilarHops(input: {
     ...tidalItems.flatMap((item) => item.library?.id ?? []),
     ...lastfmItems.flatMap((item) => item.library?.id ?? []),
     ...directTidal.flatMap((item) => item.library?.id ?? []),
-    ...directLastfm.flatMap((item) => item.trackId ?? []),
+    ...ownTrackIds,
   ]
   return {
     itemId: id,
@@ -879,6 +925,63 @@ export async function getSimilarHops(input: {
     tidalItems,
     lastfmItems,
     versionGroups: await versionGroups(db, [...new Set(libraryIds)]),
+    lookups,
+  }
+}
+
+/**
+ * A TIDAL hop item without the keys whose schema default gives the same
+ * value back on parse.
+ */
+function compactTidalItem({
+  genres,
+  genreSource,
+  genreArtist,
+  genreEvidence,
+  libraryMatch,
+  ...item
+}: TidalSimilarItem): SimilarHopsResponse['tidalItems'][number] {
+  return {
+    ...item,
+    ...(genres.length ? { genres } : {}),
+    ...(genreSource ? { genreSource } : {}),
+    ...(genreArtist ? { genreArtist } : {}),
+    ...(genreEvidence ? { genreEvidence } : {}),
+    ...(libraryMatch ? { libraryMatch } : {}),
+  }
+}
+
+/**
+ * A Last.fm hop item without the keys whose schema default gives the same
+ * value back on parse, and without Last.fm's `playcount` and `mbid`, which
+ * the web does not read.
+ */
+function compactLastfmItem({
+  libraryMatch,
+  spotify,
+  spotifySource,
+  ...item
+}: LastfmSimilarItem): SimilarHopsResponse['lastfmItems'][number] {
+  const sent: SimilarHopsResponse['lastfmItems'][number] = {
+    ...item,
+    ...(libraryMatch ? { libraryMatch } : {}),
+    ...(spotify ? { spotify } : {}),
+    ...(spotifySource ? { spotifySource } : {}),
+  }
+  delete sent.playcount
+  delete sent.mbid
+  return sent
+}
+
+/**
+ * The second hop as the routes send it: about a thousand items, so each
+ * leaves out what parsing restores and what the web does not read.
+ */
+export function compactSimilarHops(hops: SimilarHops): SimilarHopsResponse {
+  return {
+    ...hops,
+    tidalItems: hops.tidalItems.map(compactTidalItem),
+    lastfmItems: hops.lastfmItems.map(compactLastfmItem),
   }
 }
 

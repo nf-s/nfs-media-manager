@@ -17,11 +17,14 @@ import {
   useQueryClient,
   type QueryClient,
 } from '@tanstack/react-query'
-import { RefreshCw } from 'lucide-react'
+import { Check, RefreshCw } from 'lucide-react'
 import { formatBrowseValue } from '@repo/schemas/browse'
 import {
   LastfmSimilarSchema,
   SimilarHopsSchema,
+  SimilarLookupPlanSchema,
+  SimilarLookupResultSchema,
+  SIMILAR_LOOKUP_ROW_LIMIT,
   TidalSimilarAddResultSchema,
   TidalSimilarSchema,
   isLastfmSimilarItem,
@@ -32,6 +35,7 @@ import {
   type LastfmSpotifySource,
   type SimilarHops,
   type SimilarItem,
+  type SimilarLookupRow,
   type SimilarProvider,
   type TidalSimilar,
   type TidalSimilarItem,
@@ -70,7 +74,11 @@ import {
 } from '@repo/ui/components/ds/suggestion'
 import { FilterLine } from '@repo/ui/components/ds/toolbar'
 import { Button, type ButtonFeedback } from '@repo/ui/components/ui/button'
-import { TableCell, TableRow } from '@repo/ui/components/ui/table'
+import {
+  TableCell,
+  TableRow,
+  TableSelectionResult,
+} from '@repo/ui/components/ui/table'
 import { formatCount, formatDate, formatItemCount } from '@repo/ui/lib/format'
 import { usePhoneWidth } from '@/hooks/useGridDensity'
 import { fetchApiData } from '@/utils/api'
@@ -135,6 +143,7 @@ import {
   similarHopsKey,
   similarHopsPath,
   similarKey,
+  similarLookupPath,
   similarPath,
 } from '@/utils/tidal-similar'
 import {
@@ -159,6 +168,9 @@ import {
   TrackSimilarSourceSchema,
   exploreEvidenceByKey,
   exploreHopRequests,
+  exploreLookupCost,
+  exploreLookupRow,
+  exploreLookupState,
   exploreReadAt,
   exploreSimilarEntries,
   isDirectEntry,
@@ -333,12 +345,62 @@ export function useSimilarHops(id: string, refreshing = false) {
         signal,
       }),
     staleTime: clientCacheStaleTime,
-    refetchInterval: (query) =>
+    // Rows held by a read's lookup (`lookups.pending`) are followed too.
+    refetchInterval: ({ state: { data } }) =>
       refreshing ||
-      isActiveSimilarJob(query.state.data?.tidal.job) ||
-      isActiveSimilarJob(query.state.data?.lastfm.job)
+      isActiveSimilarJob(data?.tidal.job) ||
+      isActiveSimilarJob(data?.lastfm.job) ||
+      isActiveSimilarJob(data?.lookups.job) ||
+      Boolean(data?.lookups.pending.isrcs.length) ||
+      Boolean(data?.lookups.pending.paths.length)
         ? LASTFM_SYNC_POLL_MS
         : false,
+  })
+}
+
+/**
+ * What a Match click on these rows would spend now (SIMILAR-24). Asking
+ * reads stored lists and lookups only: no provider request.
+ */
+export function useSimilarLookupPlan(
+  id: string,
+  rows: readonly SimilarLookupRow[],
+) {
+  const { apiBaseUrl } = useConfig()
+  return useQuery({
+    queryKey: [...similarHopsKey(id), 'lookup-plan', rows],
+    enabled: rows.length > 0 && rows.length <= SIMILAR_LOOKUP_ROW_LIMIT,
+    staleTime: 0,
+    queryFn: ({ signal }) =>
+      fetchApiData(
+        apiBaseUrl,
+        `${similarLookupPath(id)}/plan`,
+        SimilarLookupPlanSchema,
+        { method: 'POST', body: JSON.stringify({ rows }), signal },
+      ),
+  })
+}
+
+/**
+ * Explore's Match click (SIMILAR-24): queues the Sonovault and Spotify
+ * lookups of the rows, then follows them on the Two hops list.
+ */
+export function useSimilarLookup(id: string) {
+  const { apiBaseUrl } = useConfig()
+  const client = useQueryClient()
+  return useMutation({
+    retry: false,
+    mutationFn: (rows: readonly SimilarLookupRow[]) =>
+      fetchApiData(
+        apiBaseUrl,
+        similarLookupPath(id),
+        SimilarLookupResultSchema,
+        {
+          method: 'POST',
+          body: JSON.stringify({ rows }),
+        },
+      ),
+    onSettled: () => client.invalidateQueries({ queryKey: similarHopsKey(id) }),
   })
 }
 
@@ -613,6 +675,23 @@ export function useSimilarTrackOverviewMatch(trackId: string) {
     : null
 }
 
+/**
+ * An Explore row's Match click (SIMILAR-24): `ready` offers Match on
+ * Spotify in More; `pending` while its lookup runs; `failed` with the error,
+ * offered again; `none` when a click on it found nothing to look up.
+ */
+export type SimilarRowLookup = {
+  state: 'ready' | 'pending' | 'failed' | 'none'
+  error?: string | null
+  onLookup: () => void
+}
+
+const lookupNotes = {
+  pending: 'Matching…',
+  failed: 'Could not match',
+  none: 'Nothing to look up',
+}
+
 export function SimilarTrack({
   seedId,
   row,
@@ -633,6 +712,7 @@ export function SimilarTrack({
   evidence = [],
   spotifySearch,
   showArtistWithTitle,
+  lookup,
 }: SimilarTrackRowOptions & {
   seedId: string
   detailId: string | undefined
@@ -644,6 +724,8 @@ export function SimilarTrack({
   /** A Last.fm suggestion's manual Spotify search, offered while it cannot play. */
   spotifySearch?: SpotifySearchSuggestion
   showArtistWithTitle?: boolean
+  /** Explore's Match click for a row that cannot play (SIMILAR-24). */
+  lookup?: SimilarRowLookup
 }) {
   const { item } = row
   const playlistEntry = 'playlistEntryKey' in item
@@ -677,13 +759,19 @@ export function SimilarTrack({
     (reference?.openBySpotify ? 'Album' : null)
   const playbackTrack = similarPlaybackTrack({ ...row, detailId })
   const playable = libraryTrackPlayable(playbackTrack)
+  const lookupState = !playable && lookup ? lookup.state : null
   const unavailableReason = playlistEntry
     ? item.occurrence?.unavailableReason
-    : undefined
+    : lookupState && lookupState !== 'ready'
+      ? lookupNotes[lookupState]
+      : undefined
   const unavailable = !playable && (
     <span
       className="ds-cell-note ds-truncate"
-      title={unavailableReason ?? undefined}
+      title={
+        (lookupState === 'failed' ? lookup?.error : unavailableReason) ??
+        undefined
+      }
     >
       {unavailableReason ?? 'Unavailable'}
     </span>
@@ -729,6 +817,8 @@ export function SimilarTrack({
       />
     ))
   const menuItems: DetailMenuItem[] = []
+  if (lookup && (lookupState === 'ready' || lookupState === 'failed'))
+    menuItems.push({ label: 'Match on Spotify', onSelect: lookup.onLookup })
   // A playlist entry names its library track in `track`.
   const libraryMatchId =
     item.library?.id ?? (item.track?.inLibrary ? item.track.id : undefined)
@@ -1022,11 +1112,13 @@ export function SimilarRow({
   item,
   awaitingSave = false,
   options,
+  lookup,
 }: {
   itemId: string
   item: TidalSimilarItem
   awaitingSave?: boolean
   options: SimilarTrackRowOptions
+  lookup?: SimilarRowLookup
 }) {
   const { addition, detailId, inLibrary } = useSimilarAddition({
     kind: 'track',
@@ -1042,6 +1134,7 @@ export function SimilarRow({
       detailId={detailId}
       addition={addition}
       inLibrary={inLibrary}
+      lookup={lookup}
     />
   )
 }
@@ -1888,9 +1981,11 @@ export function LastfmSimilarBody({
 function LastfmSimilarTrack({
   options,
   similar,
+  lookup,
 }: {
   options: SimilarTrackRowOptions
   similar: LastfmSimilar
+  lookup?: SimilarRowLookup
 }) {
   const { item } = options.row
   const lastfm = isLastfmSimilarItem(item) ? item : null
@@ -1904,6 +1999,7 @@ function LastfmSimilarTrack({
       detailId={options.row.detailId}
       // Last.fm suggestions offer no Add to Library (SIMILAR-08).
       inLibrary={Boolean(options.row.track.inLibrary)}
+      lookup={lookup}
       evidence={
         lastfm
           ? [...evidence, ...lastfmSpotifyEvidence(lastfm, similar)]
@@ -2102,6 +2198,117 @@ function ExploreDepthLine({
   )
 }
 
+/** Explore's Match click (SIMILAR-24), with its request's state. */
+export type ExploreLookup = {
+  /** The rows the request is sending now. */
+  requesting: readonly SimilarLookupRow[]
+  /** The rows of a failed request, by `provider:key`, with its error. */
+  failed: ReadonlyMap<string, string>
+  /**
+   * The last request's answer: the rows it sent, by `provider:key`, how many
+   * it queued lookups for and why Spotify refused the rest.
+   */
+  done: {
+    sent: ReadonlySet<string>
+    queued: number
+    refused: string | null
+  } | null
+  onLookup: (rows: readonly SimilarLookupRow[]) => void
+}
+
+const lookupRowKey = ({ provider, key }: SimilarLookupRow) =>
+  `${provider}:${key}`
+const ROWS = { one: 'row', other: 'rows' }
+
+/** The rows of a Match click on these items: those not matched yet. */
+function exploreLookupRows(
+  items: readonly (TidalSimilarItem | LastfmSimilarItem)[],
+  lookups: SimilarHops['lookups'] | undefined,
+) {
+  return items.flatMap((item) => {
+    const state = exploreLookupState(item, lookups)
+    return state === 'ready' || state === 'failed'
+      ? [exploreLookupRow(item)]
+      : []
+  })
+}
+
+/**
+ * The selection's Match on Spotify (SIMILAR-24) with one line beside it: what
+ * the click would spend now, counting only the selected rows that still need
+ * each lookup; then the request running, what it queued or why it failed,
+ * while the selection holds no row it did not send. The line goes before the
+ * button where the bar's actions end on the right, and after it on phones,
+ * where they start on the left, so the button keeps its place as it changes.
+ */
+export function ExploreLookupAction({
+  seedId,
+  rows,
+  lookup,
+}: {
+  seedId: string
+  rows: readonly SimilarLookupRow[]
+  lookup: ExploreLookup
+}) {
+  const phone = usePhoneWidth()
+  const over = rows.length > SIMILAR_LOOKUP_ROW_LIMIT
+  const plan = useSimilarLookupPlan(seedId, rows)
+  const requesting = lookup.requesting.length > 0
+  const sentOnly = (sent: { has: (key: string) => boolean }) =>
+    rows.every((row) => sent.has(lookupRowKey(row)))
+  const error =
+    !requesting && sentOnly(lookup.failed)
+      ? lookup.failed.values().next().value
+      : undefined
+  const done =
+    !requesting && lookup.done && sentOnly(lookup.done.sent)
+      ? lookup.done
+      : null
+  if (!rows.length && !requesting && !done && error === undefined) return null
+  const cost = over
+    ? `Select up to ${formatItemCount(SIMILAR_LOOKUP_ROW_LIMIT, ROWS)} to match`
+    : plan.data
+      ? exploreLookupCost(plan.data)
+      : plan.isError
+        ? 'Could not count the lookups'
+        : 'Counting lookups…'
+  const line = requesting ? (
+    <span role="status">
+      {`Matching ${formatItemCount(lookup.requesting.length, ROWS)}…`}
+    </span>
+  ) : error !== undefined ? (
+    <span role="alert">{error}</span>
+  ) : done ? (
+    <TableSelectionResult
+      icon={<Check className="ds-i" data-size="sm" aria-hidden="true" />}
+    >
+      {`Queued ${formatItemCount(done.queued, ROWS)}`}
+      {done.refused !== null && ` · Spotify: ${done.refused}`}
+    </TableSelectionResult>
+  ) : (
+    <span className="ds-muted">{cost}</span>
+  )
+  const button = (
+    <Button
+      disabled={requesting || over || !plan.data?.rows}
+      onClick={() => lookup.onLookup(rows)}
+    >
+      Match on Spotify
+    </Button>
+  )
+  return phone ? (
+    <>
+      {button}
+      {line}
+    </>
+  ) : (
+    <>
+      {line}
+      {button}
+    </>
+  )
+}
+
 /** A read Explore can ask for, with its request's state. */
 export type ExploreRead = {
   /** The read is running in a request. */
@@ -2175,9 +2382,12 @@ export function ExploreSimilarBody({
   readLastfm,
   onShowTidal,
   choice,
+  lookup,
 }: {
   tidal: TidalSimilar
   lastfm: LastfmSimilar
+  /** Matches rows that cannot play on a click (SIMILAR-24); absent offers none. */
+  lookup?: ExploreLookup
   /** The stored lists of the first results (SIMILAR-23), once loaded. */
   hops?: SimilarHops
   depth?: ExploreDepth
@@ -2210,6 +2420,32 @@ export function ExploreSimilarBody({
     [merged],
   )
   const evidence = useMemo(() => exploreEvidenceByKey(entries), [entries])
+  const lookups = hops?.lookups
+  function rowLookup(
+    item: TidalSimilarItem | LastfmSimilarItem,
+  ): SimilarRowLookup | undefined {
+    const state = lookup && exploreLookupState(item, lookups)
+    if (!lookup || !state) return undefined
+    const row = exploreLookupRow(item)
+    const key = lookupRowKey(row)
+    const requestError = lookup.failed.get(key)
+    // A click that queued nothing for the row says so on it.
+    const nothing =
+      lookup.done?.queued === 0 &&
+      lookup.done.refused === null &&
+      lookup.done.sent.has(key)
+    return {
+      state: lookup.requesting.some((sent) => lookupRowKey(sent) === key)
+        ? 'pending'
+        : requestError
+          ? 'failed'
+          : state !== 'pending' && nothing
+            ? 'none'
+            : state,
+      error: requestError ?? lookups?.failed.error,
+      onLookup: () => lookup.onLookup([row]),
+    }
+  }
   const tidalGap: ExploreGap | null = tidal.matched
     ? exploreGap(
         'TIDAL',
@@ -2293,6 +2529,21 @@ export function ExploreSimilarBody({
           </>
         )}
         end={choice}
+        selectionActions={
+          lookup &&
+          ((rows) => (
+            <ExploreLookupAction
+              seedId={tidal.itemId}
+              rows={exploreLookupRows(
+                rows.flatMap(({ item }) =>
+                  'playlistEntryKey' in item ? [] : [item],
+                ),
+                lookups,
+              )}
+              lookup={lookup}
+            />
+          ))
+        }
         line={
           onDepthChange && (
             <ExploreDepthLine
@@ -2316,6 +2567,9 @@ export function ExploreSimilarBody({
                 seedId={tidal.itemId}
                 detailId={options.row.detailId}
                 inLibrary={Boolean(options.row.track.inLibrary)}
+                lookup={
+                  'playlistEntryKey' in item ? undefined : rowLookup(item)
+                }
               />
             )
           if (isLastfmSimilarItem(item))
@@ -2324,6 +2578,7 @@ export function ExploreSimilarBody({
                 key={similarItemKey(item)}
                 options={options}
                 similar={lastfm}
+                lookup={rowLookup(item)}
               />
             )
           if ('playlistEntryKey' in item) return null
@@ -2333,6 +2588,7 @@ export function ExploreSimilarBody({
               itemId={tidal.itemId}
               item={item}
               options={options}
+              lookup={rowLookup(item)}
             />
           )
         }}
@@ -2947,6 +3203,38 @@ function ExploreSimilarItems({
   const readLastfmHops = useReadSimilarHops(id, 'lastfm')
   const readingHops = readTidalHops.isPending || readLastfmHops.isPending
   const hops = useSimilarHops(id, readingHops)
+  const match = useSimilarLookup(id)
+  const client = useQueryClient()
+  // A Match lookup that finished may have matched direct rows too.
+  const lookupActive = isActiveSimilarJob(hops.data?.lookups.job)
+  const wasLookupActive = useRef(lookupActive)
+  useEffect(() => {
+    if (wasLookupActive.current && !lookupActive) {
+      void client.invalidateQueries({ queryKey: similarKey('track', id) })
+      void client.invalidateQueries({ queryKey: lastfmSimilarKey(id) })
+    }
+    wasLookupActive.current = lookupActive
+  }, [client, id, lookupActive])
+  const sent = match.variables ?? []
+  const lookup: ExploreLookup = {
+    requesting: match.isPending ? sent : [],
+    failed: match.isError
+      ? new Map(
+          sent.map((row) => [
+            lookupRowKey(row),
+            errorMessage(match.error, 'Could not match.'),
+          ]),
+        )
+      : new Map(),
+    done: match.data
+      ? {
+          sent: new Set(sent.map(lookupRowKey)),
+          queued: match.data.rows,
+          refused: match.data.refused,
+        }
+      : null,
+    onLookup: (rows) => match.mutate(rows),
+  }
   const depth = readExploreDepth(view.params)
   function chooseDepth(next: ExploreDepth) {
     const params = new URLSearchParams(view.params)
@@ -3005,6 +3293,7 @@ function ExploreSimilarItems({
         }}
         onShowTidal={onShowTidal}
         choice={choice}
+        lookup={lookup}
       />
       {hopsError && (
         <Notice tone="danger">

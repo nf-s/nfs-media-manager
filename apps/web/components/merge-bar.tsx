@@ -1099,6 +1099,7 @@ export function MergeBar<Plan>({
   adapter,
   actions,
   browse,
+  records,
 }: {
   selection: RowSelection | BrowseSelection
   /** How many rows the table lists. */
@@ -1107,6 +1108,11 @@ export function MergeBar<Plan>({
   /** Other actions on the selection, such as Add to playlist, before Merge. */
   actions?: ReactNode
   browse?: { identityLabel: string; mergeLimit?: number }
+  /**
+   * How many selected rows are records that can be merged, when some
+   * selected rows are not (Explore's rows with no track in the app).
+   */
+  records?: number
 }) {
   const client = useQueryClient()
   const [changes, setChanges] = useState<LibraryChange[]>([])
@@ -1142,7 +1148,8 @@ export function MergeBar<Plan>({
   const browseSelection = 'resolve' in selection ? selection : undefined
   const mergeLimit = browse?.mergeLimit ?? 50
   const plural = browseSelection?.table.split('/').at(-1) ?? 'rows'
-  const disabled = selection.matching || selection.count < 2
+  const mergeable = records ?? selection.count
+  const disabled = selection.matching || mergeable < 2
   function submit(ids: string[], keepId?: string) {
     const key = ids.join(' ')
     setLastKey(key)
@@ -1168,7 +1175,7 @@ export function MergeBar<Plan>({
           ? browseSelection
             ? 'Merge requires an explicit range or individually selected rows'
             : mergeNeedsTickedRows
-          : selection.count < 2
+          : mergeable < 2
             ? adapter.wording.selectMore
             : undefined
       }
@@ -1189,6 +1196,7 @@ export function MergeBar<Plan>({
         <BrowseSelectionFooter
           selection={browseSelection}
           {...browse}
+          records={records}
           actions={
             <>
               {actions}
@@ -1251,7 +1259,7 @@ export function MergeBar<Plan>({
       {browseSelection &&
         browse &&
         reviewIdentity === browseSelection.identity &&
-        browseSelection.count > mergeLimit && (
+        mergeable > mergeLimit && (
           <MergeLimitDialog
             selection={browseSelection}
             identityLabel={browse.identityLabel}
@@ -1263,8 +1271,8 @@ export function MergeBar<Plan>({
       {browseSelection &&
         browse &&
         reviewIdentity === browseSelection.identity &&
-        browseSelection.count >= 2 &&
-        browseSelection.count <= mergeLimit && (
+        mergeable >= 2 &&
+        mergeable <= mergeLimit && (
           <BrowseMergeReview
             selection={browseSelection}
             plural={plural}

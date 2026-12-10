@@ -10,7 +10,10 @@ import {
 } from '@repo/schemas/musicbrainz-local'
 import { spotifyTrackUri } from '@repo/schemas/playback-items'
 import { SONOVAULT_SIMILAR_LOOKUP_TASK } from '@repo/schemas/sonovault'
-import type { SpotifyTrackSearchCandidate } from '@repo/schemas/spotify-track-search'
+import {
+  spotifyTrackSearchQuery,
+  type SpotifyTrackSearchCandidate,
+} from '@repo/schemas/spotify-track-search'
 import {
   LASTFM_SIMILAR_LIMIT,
   LASTFM_SIMILAR_MATCH_LIMIT,
@@ -55,7 +58,6 @@ import {
   spotifySearchMatchesSource,
   type RecordingEvidence,
 } from './spotify-track-search-evidence'
-import { spotifyTrackSearchQuery } from './spotify-track-search'
 import { SPOTIFY_MISS_RETRY_MS, spotifyLookupDue } from './tidal-similar'
 
 type Reader = Pick<typeof db, 'select'>
@@ -68,7 +70,7 @@ const LENGTH_TOLERANCE_MS = 3_000
 /** Spotify durations within this many seconds settle several results. */
 const DURATION_TIE_SEC = 3
 /** Sonovault resolves at most this many of a Last.fm page's ISRCs a request. */
-const SONOVAULT_BATCH = TIDAL_SIMILAR_LIMIT
+export const SONOVAULT_BATCH = TIDAL_SIMILAR_LIMIT
 
 const ID_METHODS: ReadonlySet<string> = new Set([
   'mbid',
@@ -104,11 +106,20 @@ const SearchEntrySchema = LastfmSuggestionSchema.pick({
   isrc: z.string().trim().min(1).max(40).optional(),
   retry: z.literal(true).optional(),
 })
-type SearchEntry = z.infer<typeof SearchEntrySchema>
+export type SearchEntry = z.infer<typeof SearchEntrySchema>
+
+/**
+ * Who queued a lookup job: a Last.fm read (`lastfm`), whose jobs its list
+ * follows, or an Explore Match click (`explore`, SIMILAR-24), whose jobs
+ * neither list follows. A click's jobs share a fresh ID of their own as
+ * `originJobId`, since no job queued them.
+ */
+const LookupFlavourSchema = z.enum(['lastfm', 'explore'])
+type LookupFlavour = z.infer<typeof LookupFlavourSchema>
 
 const LastfmSpotifyLookupParamsSchema = z
   .object({
-    similarProvider: z.literal('lastfm'),
+    similarProvider: LookupFlavourSchema,
     kind: z.literal('track'),
     itemId,
     originJobId,
@@ -131,7 +142,7 @@ const LastfmSpotifyLookupOptionsSchema = LastfmSpotifyLookupParamsSchema.and(
 )
 
 const LastfmSonovaultLookupParamsSchema = z.object({
-  similarProvider: z.literal('lastfm'),
+  similarProvider: LookupFlavourSchema,
   kind: z.literal('track'),
   itemId,
   originJobId,
@@ -512,7 +523,12 @@ export async function prepareLastfmSpotifyLookup(
     ...params,
     groupKey: createStableId(
       SPOTIFY_SIMILAR_LOOKUP_TASK,
-      JSON.stringify([userId, 'lastfm', params.itemId, params.originJobId]),
+      JSON.stringify([
+        userId,
+        params.similarProvider,
+        params.itemId,
+        params.originJobId,
+      ]),
     ),
   }
 }
@@ -530,7 +546,7 @@ export async function prepareLastfmSonovaultLookup(
       SONOVAULT_SIMILAR_LOOKUP_TASK,
       JSON.stringify([
         userId,
-        'lastfm',
+        params.similarProvider,
         params.itemId,
         params.originJobId,
         params.batch,
@@ -543,6 +559,7 @@ export async function prepareLastfmSonovaultLookup(
 async function queueSpotifyLookup(
   userId: string | null,
   input: {
+    similarProvider: LookupFlavour
     itemId: string
     originJobId: string
     codes: readonly string[]
@@ -554,7 +571,7 @@ async function queueSpotifyLookup(
   try {
     await createTaskJob(SPOTIFY_SIMILAR_LOOKUP_TASK, userId, {
       taskOptions: {
-        similarProvider: 'lastfm',
+        similarProvider: input.similarProvider,
         kind: 'track',
         itemId: input.itemId,
         originJobId: input.originJobId,
@@ -594,6 +611,83 @@ const searchEntry = (
   durationSec,
   ...(item.mbid ? { mbid: item.mbid } : {}),
 })
+
+export type LastfmLookupPlan = {
+  /** The ISRCs to send to Sonovault, each once, in Last.fm's order. */
+  sonovault: SimilarTrackCheck[]
+  /**
+   * Every suggestion the Spotify job may search, in Last.fm's order: by the
+   * ISRC sent to Sonovault should it not map it, else by name.
+   */
+  searches: SearchEntry[]
+  /** The suggestions with a lookup planned, by their own ISRC or name. */
+  paths: Set<string>
+}
+
+/**
+ * The paid lookups of mapped suggestions (SIMILAR-15, SIMILAR-16), with no
+ * request. A suggestion that plays costs nothing. A matched MusicBrainz ISRC
+ * whose lookup is due goes to Sonovault, once per ISRC, with the Spotify
+ * search by that ISRC as its fallback; `planned` ISRCs are already sent and
+ * cover the suggestions that carry them. With `retryOutOfTime` a suggestion
+ * MusicBrainz ran out of time for is asked again in the Spotify job first;
+ * otherwise, like any other, it is searched by name when that is due and its
+ * title has something to search by.
+ */
+export async function planLastfmLookups(
+  database: Reader,
+  items: readonly MappedLastfmItem[],
+  options: {
+    now: Date
+    retryOutOfTime: boolean
+    planned?: ReadonlySet<string>
+  },
+): Promise<LastfmLookupPlan> {
+  const { now } = options
+  const rows = await readSpotifyRows(database, items)
+  const sonovault: SimilarTrackCheck[] = []
+  const searches: SearchEntry[] = []
+  const isrcs = new Set(options.planned)
+  const seen = new Set(options.planned)
+  const paths = new Set<string>()
+  for (const item of items) {
+    if (trackPlays(item) || spotifyMapping(item, rows).spotify) continue
+    const outcome = item.musicbrainz
+    const matched = outcome?.status === 'matched' ? outcome : null
+    const durationSec = lengthSec(matched?.lengthMs ?? null) ?? item.durationSec
+    if (matched?.isrc) {
+      if (
+        !seen.has(matched.isrc) &&
+        spotifyLookupDue(rows.byIsrc.get(matched.isrc), now)
+      ) {
+        sonovault.push({
+          code: matched.isrc,
+          title: item.title,
+          durationSec: lengthSec(matched.lengthMs),
+        })
+        searches.push({ ...searchEntry(item, durationSec), isrc: matched.isrc })
+        isrcs.add(matched.isrc)
+      }
+      seen.add(matched.isrc)
+      if (isrcs.has(matched.isrc)) paths.add(item.lastfmPath)
+      continue
+    }
+    if (options.retryOutOfTime && outOfTime(outcome)) {
+      searches.push({ ...searchEntry(item, item.durationSec), retry: true })
+      paths.add(item.lastfmPath)
+      continue
+    }
+    // The Spotify job makes no search for a name with nothing to search by.
+    if (
+      spotifyTrackSearchQuery(item.title, item.artists[0] ?? '') &&
+      spotifyLookupDue(rows.byPath.get(item.lastfmPath), now)
+    ) {
+      searches.push(searchEntry(item, durationSec))
+      paths.add(item.lastfmPath)
+    }
+  }
+  return { sonovault, searches, paths }
+}
 
 export type LastfmSuggestionLookup = {
   /** The suggestions with what MusicBrainz said about each. */
@@ -673,39 +767,12 @@ export async function lookUpLastfmSuggestions(
     (outcome) => outcome.status === 'unavailable',
   )
 
-  const rows = await readSpotifyRows(db, items)
-  const sonovault: SimilarTrackCheck[] = []
-  // Every suggestion the Spotify job may search, in Last.fm's order.
-  const planned: SearchEntry[] = []
-  const isrcs = new Set<string>()
   // Later positions keep only what the library and MusicBrainz know.
-  for (const item of items.slice(0, LASTFM_SIMILAR_MATCH_LIMIT)) {
-    if (trackPlays(item) || spotifyMapping(item, rows).spotify) continue
-    const outcome = item.musicbrainz
-    const matched = outcome?.status === 'matched' ? outcome : null
-    const durationSec = lengthSec(matched?.lengthMs ?? null) ?? item.durationSec
-    if (matched?.isrc) {
-      if (
-        !isrcs.has(matched.isrc) &&
-        spotifyLookupDue(rows.byIsrc.get(matched.isrc), now)
-      ) {
-        sonovault.push({
-          code: matched.isrc,
-          title: item.title,
-          durationSec: lengthSec(matched.lengthMs),
-        })
-        planned.push({ ...searchEntry(item, durationSec), isrc: matched.isrc })
-      }
-      isrcs.add(matched.isrc)
-      continue
-    }
-    if (outOfTime(outcome)) {
-      planned.push({ ...searchEntry(item, item.durationSec), retry: true })
-      continue
-    }
-    if (spotifyLookupDue(rows.byPath.get(item.lastfmPath), now))
-      planned.push(searchEntry(item, durationSec))
-  }
+  const { sonovault, searches: planned } = await planLastfmLookups(
+    db,
+    items.slice(0, LASTFM_SIMILAR_MATCH_LIMIT),
+    { now, retryOutOfTime: true },
+  )
 
   const userId = context.requestedByUserId
   // The ISRCs Sonovault did not map or could not be asked about.
@@ -776,6 +843,7 @@ export async function lookUpLastfmSuggestions(
   }
   const searchedIsrcs = new Set(spotifyCodes)
   const spotify = await queueSpotifyLookup(userId, {
+    similarProvider: 'lastfm',
     itemId: input.itemId,
     originJobId: context.jobId,
     codes: [],
@@ -1050,6 +1118,7 @@ export async function runLastfmSonovaultLookup(
       tracks: options.tracks,
       queueSpotify: (codes) =>
         queueSpotifyLookup(context.requestedByUserId, {
+          similarProvider: options.similarProvider,
           itemId: options.itemId,
           originJobId: context.jobId,
           codes,

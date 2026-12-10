@@ -32,7 +32,8 @@ import {
   type SelectionRows,
 } from '@/utils/row-selection'
 import { ConfigContext } from './providers'
-import { TrackMergeBar } from './track-merge-bar'
+import { TrackMergeBar, TrackSelectionBar } from './track-merge-bar'
+import { useBrowseSelection } from '@/hooks/useBrowseSelection'
 import { AddToPlaylistButton } from './library-playlist-picker'
 import { trackMergeAdapter } from './track-merge-review'
 import type { PlaylistSubject } from '@/utils/library-playlists'
@@ -526,6 +527,63 @@ test('the Tracks bar offers Add to playlist, then Merge, then Clear selection', 
       ['Add to playlist', 'Merge', 'icon'],
     )
     assert.match(html, /aria-label="Clear selection"/)
+    assert.equal(network.mock.callCount(), 0)
+  } finally {
+    client.clear()
+  }
+})
+
+/** Two selected Explore rows, `records` of them tracks in the app. */
+function ExploreRowsBar({ records }: { records: number }) {
+  const base = useBrowseSelection({
+    identity: 'explore-rows',
+    request: { table: 'tracks', query: { libraryScope: 'all' } },
+    visible: null,
+  })
+  return (
+    <TrackSelectionBar
+      selection={{ ...base, count: 2, resolve: async () => [] }}
+      records={records}
+    />
+  )
+}
+
+test('Explore rows with no track in the app neither scrape, add to a playlist nor merge', (t) => {
+  const network = t.mock.method(globalThis, 'fetch', async () => {
+    throw new Error('Network forbidden in UI tests')
+  })
+  const client = new QueryClient()
+  const bar = (records: number) =>
+    renderToStaticMarkup(
+      <Providers client={client}>
+        <ExploreRowsBar records={records} />
+      </Providers>,
+    )
+  try {
+    const none = bar(0)
+    assert.match(none, />2 selected<\/button>/)
+    assert.match(
+      none,
+      /<button[^>]*disabled=""[^>]*title="Rows not in the app cannot be scraped\."[^>]*>.*?Scrape…<\/button>/,
+    )
+    assert.match(
+      none,
+      /<button[^>]*disabled=""[^>]*title="Rows not in the app cannot be added to a playlist\."[^>]*>Add to playlist<\/button>/,
+    )
+    assert.match(
+      none,
+      /<button[^>]*disabled=""[^>]*title="Select two or more tracks to merge"[^>]*>Merge<\/button>/,
+    )
+    const one = bar(1)
+    assert.match(
+      one,
+      /<button class="ds-btn" type="button"><svg[^]*?Scrape…<\/button>/,
+    )
+    assert.doesNotMatch(one, /cannot be scraped/)
+    assert.doesNotMatch(one, /disabled=""[^>]*>Add to playlist</)
+    assert.match(one, /disabled=""[^>]*>Merge</)
+    const two = bar(2)
+    assert.doesNotMatch(two, /disabled=""[^>]*>Merge</)
     assert.equal(network.mock.callCount(), 0)
   } finally {
     client.clear()

@@ -168,6 +168,8 @@ export function matchingSubject(
 /** PL-02: why Add to playlist cannot take items outside the library. */
 export const outsideLibraryReason =
   'Items outside the library cannot be added to a playlist.'
+export const notInAppReason =
+  'Rows not in the app cannot be added to a playlist.'
 
 /**
  * Why Add to playlist cannot take a whole-result selection, or null: at the

@@ -396,7 +396,11 @@ function uniqueSpotifyCodes<T extends { key: string }>(items: T[]) {
   })
 }
 
-async function eligibleSpotifyLookups(
+/**
+ * The suggestions not in the library by code or TIDAL ID, with a valid code
+ * whose Spotify lookup is due, each with its code key.
+ */
+export async function eligibleSpotifyLookups(
   database: Reader,
   kind: TidalSimilarKind,
   suggestions: readonly TidalSuggestion[],
@@ -477,13 +481,25 @@ async function queueSpotifySearch(
   }
 }
 
+/**
+ * A suggestion that Core neither owns nor matches, so a paid lookup may
+ * enrich it: what a read sends on of its first 20 positions.
+ */
+export const unfamiliarSuggestion = (
+  item: MappedSimilarItem,
+  coreOwners: ReadonlySet<string>,
+) =>
+  !coreOwners.has(item.tidalId) &&
+  !item.catalogCoreMatched &&
+  !item.coreSpotifyCorroborated
+
 type SpotifyMapping = {
   message: string | null
   options: Record<string, JsonValue>
 }
 
 /** Resolve reuse before lookups that enrich an unfamiliar suggestion. */
-async function similarCoreOwners(
+export async function similarCoreOwners(
   kind: TidalSimilarKind,
   suggestions: readonly TidalSuggestion[],
 ) {
@@ -708,10 +724,7 @@ export async function runTidalSimilar(
     // paged; later rows keep what the library and Core already know.
     const unfamiliar = items.filter(
       (item, index) =>
-        index < TIDAL_SIMILAR_LIMIT &&
-        !coreOwners.has(item.tidalId) &&
-        !item.catalogCoreMatched &&
-        !item.coreSpotifyCorroborated,
+        index < TIDAL_SIMILAR_LIMIT && unfamiliarSuggestion(item, coreOwners),
     )
     const unfamiliarIds = new Set(unfamiliar.map((item) => item.tidalId))
     const codes = uniqueSpotifyCodes(
@@ -1029,7 +1042,8 @@ export { jobColumns as similarJobColumns, summarize as summarizeSimilarJob }
  * a Sonovault job queued before the read did the Sonovault lookup itself.
  * Lookups a Last.fm read queued (`similarProvider` `lastfm`) belong to the
  * Last.fm list, where one still queued or running comes first, since a read
- * can queue several.
+ * can queue several. Lookups an Explore Match click queued (`explore`)
+ * belong to neither list.
  */
 export async function latestSimilarJob(
   database: Pick<typeof db, 'select'>,
@@ -1047,7 +1061,7 @@ export async function latestSimilarJob(
         sql`${scrapeJob.options}->>'itemId' = ${id}`,
         lastfm
           ? sql`${scrapeJob.options}->>'similarProvider' = 'lastfm'`
-          : sql`${scrapeJob.options}->>'similarProvider' is distinct from 'lastfm'`,
+          : sql`coalesce(${scrapeJob.options}->>'similarProvider', 'tidal') not in ('lastfm', 'explore')`,
       ),
     )
     .orderBy(

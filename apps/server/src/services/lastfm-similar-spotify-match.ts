@@ -4,6 +4,7 @@ import { DIRECT_PROVIDER_RESPONSE_SOURCE } from '@repo/schemas/provider-response
 import {
   SPOTIFY_TRACK_SEARCH_LIMIT,
   SpotifyTrackSearchCandidateSchema,
+  spotifyTrackSearchQuery,
 } from '@repo/schemas/spotify-track-search'
 import {
   LastfmSimilarParamsSchema,
@@ -26,7 +27,6 @@ import { spotifyCodeMatchFromCandidate } from './lastfm-similar-lookup'
 import { searchSpotifyTrackCandidatesInRequest } from './manual-add'
 import { matchIdentity, recordMatchDecision } from './match-decisions'
 import { storeSpotifyCodeLookup } from './spotify-similar-lookup'
-import { spotifyTrackSearchQuery } from './spotify-track-search'
 import {
   spotifyMatchCandidates,
   spotifyMatchIdentity,
