@@ -13,6 +13,7 @@ import ImportsWorkspace, { ImportStatusNotice } from './imports-workspace'
 import JobsWorkspace from './jobs-workspace'
 import { LibrarySelector, MediaScopeContent } from './media-scope'
 import { ConfigContext } from './providers'
+import SystemWorkspace from './system-workspace'
 
 const network = mock.method(globalThis, 'fetch', async () => {
   throw new Error('Network forbidden in navigation tests')
@@ -66,6 +67,37 @@ function renderMarkup(path: string, search: string, children: ReactNode) {
   }
 }
 
+/** The System tabs by label, and the label of the current one. */
+function systemTabs(html: string) {
+  const hrefs = new Map<string, string>()
+  let current = ''
+  for (const [, mark, href, label] of html.matchAll(
+    /<a class="ds-tab"( aria-current="page")? href="([^"]*)"><span class="shell-section-text"><span class="ds-truncate">([^<]*)<\/span>/g,
+  )) {
+    if (label === undefined || href === undefined) continue
+    hrefs.set(label, href.replaceAll('&amp;', '&'))
+    if (mark) current = label
+  }
+  return { hrefs, current }
+}
+
+/** The rail and the System section as a System page's layout shows them. */
+function systemPage(path: string, search: string) {
+  return render(
+    path,
+    search,
+    <>
+      <AppNavigation />
+      <SystemWorkspace>
+        <p>Page content</p>
+      </SystemWorkspace>
+    </>,
+  )
+}
+
+const currentSystem = /aria-current="page" href="[^"]*">System</
+const currentBrowse = /aria-current="page" href="[^"]*">Browse</
+
 test('Tracks navigation offers only supported destinations without changing library', () => {
   const html = render('/tracks', 'q=fixture', <AppNavigation />)
   assert.match(html, /aria-current="page" href="\/tracks\?q=fixture">Browse/)
@@ -73,12 +105,12 @@ test('Tracks navigation offers only supported destinations without changing libr
   assert.match(html, /href="\/imports\?mediaType=track">Imports/)
   assert.doesNotMatch(html, />Tags<|mediaType=album/)
   assert.doesNotMatch(html, /href="\/artists/)
-  // Jobs and Providers sit once under System for every library.
-  assert.match(html, /href="\/jobs\?mediaType=track">Jobs</)
-  assert.match(html, /href="\/providers">Providers</)
+  // Jobs and Providers sit once inside System, which opens on Track jobs.
+  assert.match(html, /href="\/jobs\?mediaType=track">System</)
+  assert.doesNotMatch(html, />Jobs<|>Providers<|>Matches<|>History</)
 })
 
-test('each library activates Matches without activating Browse', () => {
+test('each library’s Matches page marks System and its Matches tab current, not Browse', () => {
   for (const path of [
     '/tracks',
     '/albums',
@@ -86,14 +118,12 @@ test('each library activates Matches without activating Browse', () => {
     '/films',
     '/subscriptions',
   ]) {
-    const html = render(`${path}/matches`, 'q=fixture', <AppNavigation />)
-    assert.ok(
-      html.includes(
-        `aria-current="page" href="${path}/matches?q=fixture">Matches`,
-      ),
-    )
-    assert.ok(html.includes(`href="${path}">Browse`))
-    assert.ok(!html.includes(`aria-current="page" href="${path}">Browse`))
+    const html = systemPage(`${path}/matches`, 'q=fixture')
+    assert.match(html, currentSystem, path)
+    assert.doesNotMatch(html, currentBrowse, path)
+    const tabs = systemTabs(html)
+    assert.equal(tabs.current, 'Matches', path)
+    assert.equal(tabs.hrefs.get('Matches'), `${path}/matches`, path)
   }
 })
 
@@ -110,39 +140,30 @@ test('Ratings is a separate destination in the film and album libraries', () => 
     assert.doesNotMatch(render(path, '', <AppNavigation />), />Ratings</)
 })
 
-test('Tracks History is current on its own page without Browse or Matches', () => {
-  const html = render('/tracks/changes', 'actor=owner', <AppNavigation />)
-  assert.match(
-    html,
-    /aria-current="page" href="\/tracks\/changes\?actor=owner">History/,
-  )
-  assert.ok(html.indexOf('>Matches') < html.indexOf('>History'))
-  assert.ok(html.includes('href="/tracks">Browse'))
-  assert.ok(!html.includes('aria-current="page" href="/tracks">Browse'))
-  assert.ok(!html.includes('aria-current="page" href="/tracks/matches"'))
+test('Tracks History marks System and its History tab current, not Browse or Matches', () => {
+  const html = systemPage('/tracks/changes', 'actor=owner')
+  assert.match(html, currentSystem)
+  assert.doesNotMatch(html, currentBrowse)
+  const tabs = systemTabs(html)
+  assert.equal(tabs.current, 'History')
+  assert.equal(tabs.hrefs.get('History'), '/tracks/changes')
+  assert.equal(tabs.hrefs.get('Matches'), '/tracks/matches')
+  assert.ok(html.indexOf('>Matches<') < html.indexOf('>History<'))
 })
 
-test('Albums and Artists History are current on their own page without Browse or Matches', () => {
+test('Albums and Artists History mark System and their History tab current, and the rail has no History', () => {
   for (const library of ['albums', 'artists']) {
-    const html = render(
-      `/${library}/changes`,
-      'actor=automatic',
-      <AppNavigation />,
-    )
-    assert.ok(
-      html.includes(
-        `aria-current="page" href="/${library}/changes?actor=automatic">History`,
-      ),
-    )
-    assert.ok(html.indexOf('>Matches') < html.indexOf('>History'))
-    assert.ok(html.includes(`href="/${library}">Browse`))
-    assert.ok(!html.includes(`aria-current="page" href="/${library}">Browse`))
-    assert.ok(!html.includes(`aria-current="page" href="/${library}/matches"`))
+    const html = systemPage(`/${library}/changes`, 'actor=automatic')
+    assert.match(html, currentSystem, library)
+    assert.doesNotMatch(html, currentBrowse, library)
+    const tabs = systemTabs(html)
+    assert.equal(tabs.current, 'History', library)
+    assert.equal(tabs.hrefs.get('History'), `/${library}/changes`)
+    assert.equal(tabs.hrefs.get('Matches'), `/${library}/matches`)
+    assert.ok(html.indexOf('>Matches<') < html.indexOf('>History<'))
   }
-  const albums = render('/albums', '', <AppNavigation />)
-  assert.match(albums, /href="\/albums\/changes">History/)
-  const films = render('/films', '', <AppNavigation />)
-  assert.doesNotMatch(films, />History</)
+  for (const path of ['/albums', '/films'])
+    assert.doesNotMatch(render(path, '', <AppNavigation />), />History</)
 })
 
 test('Artists is a library choice with Browse, including legacy artist links', () => {
@@ -156,7 +177,7 @@ test('Artists is a library choice with Browse, including legacy artist links', (
       </>,
     )
     assert.match(html, /<option value="artist" selected="">Artists<\/option>/)
-    assert.match(html, /href="\/jobs">Jobs/)
+    assert.match(html, /href="\/jobs">System/)
     assert.match(
       html,
       /aria-current="page" href="\/artists(?:\?mediaType=(?:album|track))?">Browse/,
@@ -169,39 +190,46 @@ test('Artists is a library choice with Browse, including legacy artist links', (
   assert.match(films, /href="\/people\?mediaType=film">People/)
 })
 
-test('Jobs opened with the Artists filter links its Metadata tab to artists', () => {
+test('Metadata opened with the Artists filter keeps artists in the System tabs', () => {
   const html = render(
     '/jobs/metadata',
     'mediaType=artist',
     <>
       <LibrarySelector />
       <AppNavigation />
-      <JobsWorkspace>
-        <p>Artist metadata content</p>
-      </JobsWorkspace>
+      <SystemWorkspace>
+        <JobsWorkspace>
+          <p>Artist metadata content</p>
+        </JobsWorkspace>
+      </SystemWorkspace>
     </>,
   )
-  assert.match(
-    html,
-    /aria-current="page" href="\/jobs\/metadata\?mediaType=artist">Metadata/,
-  )
-  assert.match(html, /class="ds-tab" href="\/jobs\?mediaType=artist">Activity/)
+  assert.match(html, currentSystem)
+  const tabs = systemTabs(html)
+  assert.equal(tabs.current, 'Metadata')
+  assert.equal(tabs.hrefs.get('Metadata'), '/jobs/metadata?mediaType=artist')
+  assert.equal(tabs.hrefs.get('Jobs'), '/jobs?mediaType=artist')
+  assert.equal(tabs.hrefs.get('Matches'), '/artists/matches')
+  assert.equal(tabs.hrefs.get('History'), '/artists/changes')
   assert.match(html, /Artist metadata content/)
 })
 
-test('Track Jobs keeps the Tracks filter across its tabs', () => {
+test('Track Metadata keeps the Tracks filter across the System tabs', () => {
   const html = render(
     '/jobs/metadata',
     'mediaType=track',
     <MediaScopeContent>
-      <JobsWorkspace>Track metadata content</JobsWorkspace>
+      <SystemWorkspace>
+        <JobsWorkspace>Track metadata content</JobsWorkspace>
+      </SystemWorkspace>
     </MediaScopeContent>,
   )
-  assert.match(
-    html,
-    /aria-current="page" href="\/jobs\/metadata\?mediaType=track">Metadata/,
-  )
-  assert.match(html, /href="\/jobs\?mediaType=track">Activity/)
+  const tabs = systemTabs(html)
+  assert.equal(tabs.current, 'Metadata')
+  assert.equal(tabs.hrefs.get('Metadata'), '/jobs/metadata?mediaType=track')
+  assert.equal(tabs.hrefs.get('Jobs'), '/jobs?mediaType=track')
+  assert.equal(tabs.hrefs.get('Matches'), '/tracks/matches')
+  assert.equal(tabs.hrefs.get('History'), '/tracks/changes')
   assert.match(html, /Track metadata content/)
 })
 

@@ -21,6 +21,7 @@ import { fetchApiData } from '@/utils/api'
 import { jobActivityPollInterval } from '@/utils/job-cache'
 import { parseLibraryView } from '@/utils/media-scope'
 import { providerLogoUrl } from '@/utils/provider-logos'
+import { providerCountScope } from '@/utils/system-section'
 import {
   blockedQueuedJobs,
   providerOverviewOptions,
@@ -69,6 +70,16 @@ export function toggledStatusHref(
   return `${location.pathname}${query ? `?${query}` : ''}${location.hash}`
 }
 
+/** The overview's providers within a Providers count's scope. */
+export function scopedProviders(
+  providers: readonly ProviderOverviewItem[],
+  scope: { spotifyOnly: boolean },
+) {
+  return providers.filter(
+    (provider) => !scope.spotifyOnly || provider.id === 'spotify',
+  )
+}
+
 type ProviderQueue = {
   provider: ProviderOverviewItem
   status: { state: StatusState; label: string; title?: string }
@@ -102,6 +113,7 @@ export function useJobsSummary() {
   const { apiBaseUrl } = useConfig()
   const params = useSearchParams()
   const library = parseLibraryView(params.get('mediaType'))
+  const scope = providerCountScope('/jobs', params.get('mediaType'))
   const activity = useQuery({
     queryKey: ['job-activity'],
     queryFn: ({ signal }) =>
@@ -115,14 +127,12 @@ export function useJobsSummary() {
     staleTime: 0,
   })
   const overview = useQuery(
-    providerOverviewOptions(apiBaseUrl, library === 'track' ? null : library),
+    providerOverviewOptions(apiBaseUrl, scope.mediaType),
   )
   const counts = library
     ? activity.data?.libraries.find((entry) => entry.mediaType === library)
     : activity.data
-  const providers = (overview.data?.providers ?? []).filter(
-    (provider) => library !== 'track' || provider.id === 'spotify',
-  )
+  const providers = scopedProviders(overview.data?.providers ?? [], scope)
   const blocked = overview.data ? blockedQueuedJobs(providers) : undefined
   return {
     queued: counts?.queued,

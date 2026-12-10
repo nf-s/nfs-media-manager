@@ -7,6 +7,7 @@ import {
   PathnameContext,
   SearchParamsContext,
 } from 'next/dist/shared/lib/hooks-client-context.shared-runtime'
+import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime'
 import {
   LibraryChangeSchema,
   type LibraryChange,
@@ -89,6 +90,19 @@ const artistMerge = LibraryChangeSchema.parse({
 
 const columns = ['when', 'change', 'by', 'scrobbles']
 
+function noNavigation(): never {
+  throw new Error('Unexpected navigation')
+}
+const router = {
+  back: noNavigation,
+  forward: noNavigation,
+  refresh: noNavigation,
+  hmrRefresh: noNavigation,
+  push: noNavigation,
+  replace: noNavigation,
+  prefetch: noNavigation,
+}
+
 function Providers({
   client,
   search = '',
@@ -110,7 +124,9 @@ function Providers({
       >
         <PathnameContext.Provider value={path}>
           <SearchParamsContext.Provider value={new URLSearchParams(search)}>
-            {children}
+            <AppRouterContext.Provider value={router}>
+              {children}
+            </AppRouterContext.Provider>
           </SearchParamsContext.Provider>
         </PathnameContext.Provider>
       </ConfigContext.Provider>

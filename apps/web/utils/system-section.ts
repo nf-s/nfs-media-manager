@@ -6,10 +6,12 @@ import {
   matchesLibraries,
   scopedHref,
   systemPageLibrary,
+  systemTabForPath,
   systemTabs,
   tagLibraries,
   type Library,
   type SystemTab,
+  type WorkspaceScope,
 } from './media-scope'
 import { parseProviderLibrary } from './provider-overview'
 
@@ -57,6 +59,23 @@ export function systemSectionItems(
     tags: scopedHref('/tags', pick(tagLibraries, 'album', [page, rail])),
   }
   return systemTabs.map((id) => ({ id, label: labels[id], href: hrefs[id] }))
+}
+
+/**
+ * The providers the Providers tab counts: on Jobs, those the Jobs page's
+ * Providers button lists (Tracks has Spotify only); elsewhere, those the
+ * Providers tab opens on. `mediaType` is the overview query's library.
+ */
+export function providerCountScope(
+  path: string,
+  mediaType: string | null,
+): { mediaType: WorkspaceScope | null; spotifyOnly: boolean } {
+  const page = systemPageLibrary(path, mediaType)
+  if (systemTabForPath(path) !== 'jobs')
+    return { mediaType: parseProviderLibrary(page), spotifyOnly: false }
+  return page === 'track'
+    ? { mediaType: null, spotifyOnly: true }
+    : { mediaType: page, spotifyOnly: false }
 }
 
 /** Where System opens: Jobs, for Tracks with its own jobs. */

@@ -78,7 +78,7 @@ function subscribeLastLibrary(listener: () => void) {
 }
 
 /**
- * The library the rail shows. Search, Jobs and Providers belong to no library,
+ * The library the rail shows. Search and System pages belong to no library,
  * so the rail keeps the library that was open before them.
  */
 export function useRailLibraryView(): Library {

@@ -13,19 +13,34 @@ import {
 import { providerOverviewOptions } from '@/utils/provider-health'
 import { providerNeedsAttention } from '@/utils/provider-overview'
 import {
+  providerCountScope,
   systemLibraryOptions,
   systemSectionItems,
 } from '@/utils/system-section'
+import { scopedProviders } from './jobs-health'
 import { SectionSidebar, SectionWorkspace } from './section-sidebar'
 import { useRailLibraryView } from './media-scope'
 import { useConfig } from './providers'
 
-/** Providers that need a look, by the rule the Providers page and the Jobs Providers button use. */
-function ProviderAttentionCount() {
+/**
+ * Providers that need a look, by the rule and library of the Jobs page's
+ * Providers button on Jobs, and of the Providers page elsewhere.
+ */
+function ProviderAttentionCount({
+  path,
+  mediaType,
+}: {
+  path: string
+  mediaType: string | null
+}) {
   const { apiBaseUrl } = useConfig()
-  const overview = useQuery(providerOverviewOptions(apiBaseUrl))
-  const count =
-    overview.data?.providers.filter(providerNeedsAttention).length ?? 0
+  const scope = providerCountScope(path, mediaType)
+  const overview = useQuery(
+    providerOverviewOptions(apiBaseUrl, scope.mediaType),
+  )
+  const count = scopedProviders(overview.data?.providers ?? [], scope).filter(
+    providerNeedsAttention,
+  ).length
   if (!count) return null
   return (
     <Count
@@ -56,7 +71,15 @@ export default function SystemWorkspace({
           items={systemSectionItems(path, params.get('mediaType'), rail).map(
             (item) =>
               item.id === 'providers'
-                ? { ...item, count: <ProviderAttentionCount /> }
+                ? {
+                    ...item,
+                    count: (
+                      <ProviderAttentionCount
+                        path={path}
+                        mediaType={params.get('mediaType')}
+                      />
+                    ),
+                  }
                 : item,
           )}
         />

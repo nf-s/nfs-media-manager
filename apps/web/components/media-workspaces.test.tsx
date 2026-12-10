@@ -30,6 +30,7 @@ import FileImportPageClient from './pages/file-import-page-client'
 import ImportsPageClient from './pages/imports-page-client'
 import JobsPageClient from './pages/jobs-page-client'
 import { ConfigContext } from './providers'
+import SystemWorkspace from './system-workspace'
 
 require.extensions['.css'] = (module) => {
   module.exports = {}
@@ -128,6 +129,20 @@ const router = {
   push: noNavigation,
   replace: noNavigation,
   prefetch: noNavigation,
+}
+
+/** The System tabs by label, and the label of the current one. */
+function systemTabs(html: string) {
+  const hrefs = new Map<string, string>()
+  let current = ''
+  for (const [, mark, href, label] of html.matchAll(
+    /<a class="ds-tab"( aria-current="page")? href="([^"]*)"><span class="shell-section-text"><span class="ds-truncate">([^<]*)<\/span>/g,
+  )) {
+    if (label === undefined || href === undefined) continue
+    hrefs.set(label, href.replaceAll('&amp;', '&'))
+    if (mark) current = label
+  }
+  return { hrefs, current }
 }
 
 function render(
@@ -514,16 +529,20 @@ test('freshness changes replace only their provider and retain distinct never, f
     ])
 })
 
-test('jobs sidebar offers one metadata destination and retains album scope', () => {
+test('System tabs keep album scope on Metadata, which offers one metadata destination', () => {
   const html = render(
     '/jobs/metadata',
     'mediaType=album',
-    <JobsWorkspace>
-      <NewScrapePageClient />
-    </JobsWorkspace>,
+    <SystemWorkspace>
+      <JobsWorkspace>
+        <NewScrapePageClient />
+      </JobsWorkspace>
+    </SystemWorkspace>,
   )
-  for (const path of ['/jobs', '/jobs/metadata'])
-    assert.ok(html.includes(`href="${path}?mediaType=album"`))
+  const tabs = systemTabs(html)
+  assert.equal(tabs.current, 'Metadata')
+  assert.equal(tabs.hrefs.get('Jobs'), '/jobs?mediaType=album')
+  assert.equal(tabs.hrefs.get('Metadata'), '/jobs/metadata?mediaType=album')
   assert.match(html, /Album metadata/)
   assert.doesNotMatch(html, /href="\/jobs\/(new|refresh)/)
   assert.match(html, /Music metadata/)
@@ -587,15 +606,13 @@ function navLinks(html: string) {
   return html.match(/<a class="ds-nav-item"/g) ?? []
 }
 
-test('main navigation retains library scope including Tags and direct Spotify links', () => {
+test('main navigation retains library scope in Imports and opens System on Jobs', () => {
   for (const path of ['/albums', '/imports/spotify']) {
     const html = renderNavigation(path, '')
-    for (const section of ['tags', 'imports'])
-      assert.ok(html.includes(`href="/${section}?mediaType=album"`))
-    // Jobs and Providers appear once, under System, for every library.
-    assert.match(html, /System<\/div>/)
-    assert.match(html, /href="\/jobs">Jobs</)
-    assert.match(html, /href="\/providers">Providers</)
+    assert.ok(html.includes('href="/imports?mediaType=album"'))
+    // Jobs, Providers and Tags sit once, inside System, for every library.
+    assert.match(html, /href="\/jobs">System</)
+    assert.doesNotMatch(html, />Jobs<|>Providers<|>Tags<|System<\/div>/)
   }
 })
 
@@ -605,19 +622,18 @@ test('main navigation has one Browse destination and preserves current browse fi
     html,
     /aria-current="page" href="\/albums\?q=artist&amp;view=table&amp;filters=%5B%5D">Browse/,
   )
-  assert.equal(navLinks(html).length, 10)
+  assert.equal(navLinks(html).length, 6)
   assert.match(html, /href="\/albums\/ratings">Ratings/)
-  assert.match(html, /href="\/albums\/matches">Matches/)
-  assert.match(html, /href="\/albums\/changes">History/)
+  assert.doesNotMatch(html, />Matches<|>History</)
   assert.doesNotMatch(html, /href="\/artists/)
   assert.match(html, /href="\/playlists\?mediaType=album">Playlists/)
   assert.match(html, /href="\/collections\?mediaType=album">Collections/)
   assert.doesNotMatch(html, />Albums<|>Films<|href="\/films/)
   const detail = renderNavigation('/films/one', '')
   assert.match(detail, /aria-current="page" href="\/films">Browse/)
-  assert.equal(navLinks(detail).length, 10)
+  assert.equal(navLinks(detail).length, 7)
   assert.match(detail, /href="\/films\/ratings">Ratings/)
-  assert.match(detail, /href="\/films\/matches">Matches/)
+  assert.doesNotMatch(detail, />Matches<|>History</)
   assert.match(
     detail,
     /href="\/people\?mediaType=film">People.*href="\/playlists\?mediaType=film">Playlists.*href="\/collections\?mediaType=film">Collections/,
@@ -701,23 +717,29 @@ test('Search names no library: the selector shows All libraries and the rail lis
   assert.match(albums, /<option value="album" selected="">Albums<\/option>/)
 
   const navigation = renderNavigation('/search', 'q=harbour')
-  assert.doesNotMatch(navigation, />Browse<|>Playlists<|>Imports</)
-  assert.match(navigation, /href="\/jobs">Jobs/)
-  assert.match(navigation, /href="\/providers">Providers/)
+  assert.equal(navLinks(navigation).length, 1)
+  assert.match(navigation, /href="\/jobs">System/)
+  assert.doesNotMatch(
+    navigation,
+    />Browse<|>Playlists<|>Imports<|>Jobs<|>Providers</,
+  )
 })
 
-test('active administration links retain context but do not leak filters to other sections', () => {
+test('the current System link retains its page context but does not leak filters to other sections', () => {
   const html = renderNavigation(
     '/jobs',
     'mediaType=album&status=attention&jobId=one',
   )
   assert.match(
     html,
-    /aria-current="page" href="\/jobs\?mediaType=album&amp;status=attention&amp;jobId=one">Jobs/,
+    /aria-current="page" href="\/jobs\?mediaType=album&amp;status=attention&amp;jobId=one">System/,
   )
-  assert.match(html, /href="\/providers">Providers/)
   assert.match(html, /href="\/albums">Browse/)
-  assert.doesNotMatch(html, /\/providers\?[^"]*(?:jobId|status)=/)
+  assert.doesNotMatch(html, /aria-current="page" href="\/albums">Browse/)
+  assert.doesNotMatch(
+    html,
+    /href="\/(?:albums|playlists|collections|imports)[^"]*(?:jobId|status)=/,
+  )
 })
 
 test('album CSV alias offers catalog formats without film upload or NFO actions', () => {
@@ -857,7 +879,7 @@ test('global import guard links to the other library without leaking its history
   assert.doesNotMatch(html, /album-stage-running/)
 })
 
-test('main navigation preserves explicit scope across administration and route-implied detail scope', () => {
+test('main navigation preserves explicit scope outside System and route-implied detail scope', () => {
   for (const path of [
     '/tags',
     '/imports/csv',
@@ -867,22 +889,26 @@ test('main navigation preserves explicit scope across administration and route-i
     '/jobs/metadata',
     '/providers',
   ]) {
+    const system = path !== '/imports/csv'
     for (const scope of ['album', 'film']) {
       const html = renderNavigation(path, `mediaType=${scope}`)
-      // Jobs and Providers keep the library open before them in the rail.
-      const shown =
-        path.startsWith('/jobs') || path === '/providers' ? 'album' : scope
-      for (const target of ['tags', 'imports'])
-        assert.ok(html.includes(`href="/${target}?mediaType=${shown}"`))
+      // System pages keep the library open before them in the rail.
+      const shown = system ? 'album' : scope
+      assert.ok(html.includes(`href="/imports?mediaType=${shown}"`), path)
+      assert.equal(
+        /aria-current="page" href="[^"]*">System/.test(html),
+        system,
+        path,
+      )
     }
   }
   assert.match(
     renderNavigation('/albums/first', 'mediaType=film'),
-    /href="\/tags\?mediaType=album"/,
+    /href="\/imports\?mediaType=album"/,
   )
   assert.match(
     renderNavigation('/films/first', 'mediaType=album'),
-    /href="\/tags\?mediaType=film"/,
+    /href="\/imports\?mediaType=film"/,
   )
 })
 
@@ -905,10 +931,9 @@ test('Spotify configuration names exact API callback without switching the signe
   )
 })
 
-test('Subscriptions navigation has Browse, Matches, Channels, Playlists, Imports, Jobs and Providers', () => {
+test('Subscriptions navigation has Browse, Channels, Playlists, Imports and System', () => {
   const html = renderNavigation('/subscriptions', 'q=talk')
-  assert.equal(navLinks(html).length, 7)
-  assert.match(html, /href="\/subscriptions\/matches">Matches/)
+  assert.equal(navLinks(html).length, 5)
   assert.match(
     html,
     /aria-current="page" href="\/subscriptions\?q=talk">Browse/,
@@ -917,11 +942,10 @@ test('Subscriptions navigation has Browse, Matches, Channels, Playlists, Imports
     html,
     /href="\/subscriptions\/channels">Channels.*href="\/playlists\?mediaType=subscription">Playlists.*href="\/imports\/youtube\?mediaType=subscription">Imports/,
   )
-  assert.match(html, /href="\/jobs">Jobs/)
-  assert.match(html, /href="\/providers">Providers/)
+  assert.match(html, /href="\/jobs">System/)
   assert.doesNotMatch(
     html,
-    /Tags|Collections|href="\/(albums|films|tags|collections)/,
+    /Matches|Jobs<|Providers|Tags|Collections|href="\/(albums|films|tags|collections)/,
   )
   const playlists = renderNavigation('/playlists', 'mediaType=subscription')
   assert.match(
@@ -937,7 +961,7 @@ test('Subscriptions navigation has Browse, Matches, Channels, Playlists, Imports
   const jobs = renderNavigation('/jobs', 'mediaType=subscription&status=failed')
   assert.match(
     jobs,
-    /aria-current="page" href="\/jobs\?mediaType=subscription&amp;status=failed">Jobs/,
+    /aria-current="page" href="\/jobs\?mediaType=subscription&amp;status=failed">System/,
   )
   const podcasts = renderNavigation('/imports/spotify-podcasts', '')
   assert.match(
@@ -994,21 +1018,23 @@ test('Subscriptions imports list the YouTube and Spotify podcast syncs only', ()
   assert.doesNotMatch(html, /Recent imports|Spotify saved albums|Album CSV/)
 })
 
-test('Jobs has one heading and its tabs, with Subscriptions as a library filter', () => {
+test('Jobs has no page head or tab strip of its own, with Subscriptions as a library filter', () => {
   const html = render(
     '/jobs',
     'mediaType=subscription',
-    <JobsWorkspace>
-      <JobsPageClient />
-    </JobsWorkspace>,
+    <SystemWorkspace>
+      <JobsWorkspace>
+        <JobsPageClient />
+      </JobsWorkspace>
+    </SystemWorkspace>,
   )
-  assert.match(html, /<div class="ds-pagehead"><h1>Jobs<\/h1><\/div>/)
-  assert.match(
-    html,
-    /<a class="ds-tab" aria-current="page" href="\/jobs\?mediaType=subscription">Activity<\/a>/,
-  )
+  assert.doesNotMatch(html, /<h1|ds-pagehead|>Activity<\/a>/)
+  const tabs = systemTabs(html)
+  assert.equal(tabs.current, 'Jobs')
+  assert.equal(tabs.hrefs.get('Jobs'), '/jobs?mediaType=subscription')
   // Subscriptions have no metadata; the tab opens the rail's library.
-  assert.match(html, /href="\/jobs\/metadata\?mediaType=album">Metadata</)
+  assert.equal(tabs.hrefs.get('Metadata'), '/jobs/metadata?mediaType=album')
+  assert.equal(tabs.hrefs.get('Matches'), '/subscriptions/matches')
   assert.match(
     html,
     /<option value="subscription" selected="">Subscriptions<\/option>/,
@@ -1094,19 +1120,18 @@ test('the shared metadata toolbar places active chips above search and count', a
   assert.ok(toolbar < search && search < count)
 })
 
-test('Mixes navigation has Browse, Shows, Playlists and Imports, then Jobs and Providers, and no Matches', () => {
+test('Mixes navigation has Browse, Shows, Playlists, Imports and System, and no Matches', () => {
   const html = renderNavigation('/mixes', 'q=late')
-  assert.equal(navLinks(html).length, 6)
+  assert.equal(navLinks(html).length, 5)
   assert.match(html, /aria-current="page" href="\/mixes\?q=late">Browse/)
   assert.match(
     html,
     /href="\/mixes\/shows">Shows.*href="\/playlists\?mediaType=mix">Playlists.*href="\/imports\/rinse\?mediaType=mix">Imports/,
   )
-  assert.match(html, /href="\/jobs">Jobs/)
-  assert.match(html, /href="\/providers">Providers/)
+  assert.match(html, /href="\/jobs">System/)
   assert.doesNotMatch(
     html,
-    /Matches|Tags|Collections|Channels|href="\/(albums|films|subscriptions)/,
+    /Matches|Jobs<|Providers|Tags|Collections|Channels|href="\/(albums|films|subscriptions)/,
   )
   const shows = renderNavigation('/mixes/shows', '')
   assert.match(shows, /aria-current="page" href="\/mixes\/shows">Shows/)
@@ -1171,14 +1196,15 @@ test('Jobs and Providers offer Mixes as a library filter', () => {
   const jobs = render(
     '/jobs',
     'mediaType=mix',
-    <JobsWorkspace>
-      <JobsPageClient />
-    </JobsWorkspace>,
+    <SystemWorkspace>
+      <JobsWorkspace>
+        <JobsPageClient />
+      </JobsWorkspace>
+    </SystemWorkspace>,
   )
-  assert.match(
-    jobs,
-    /<a class="ds-tab" aria-current="page" href="\/jobs\?mediaType=mix">Activity<\/a>/,
-  )
+  const tabs = systemTabs(jobs)
+  assert.equal(tabs.current, 'Jobs')
+  assert.equal(tabs.hrefs.get('Jobs'), '/jobs?mediaType=mix')
   assert.match(jobs, /<option value="mix" selected="">Mixes<\/option>/)
   assert.match(
     render('/providers', 'mediaType=mix', <ProvidersPageClient />),

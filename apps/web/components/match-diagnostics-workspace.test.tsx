@@ -3,7 +3,11 @@ import { test } from 'node:test'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime'
+import {
+  PathnameContext,
+  SearchParamsContext,
+} from 'next/dist/shared/lib/hooks-client-context.shared-runtime'
+import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime'
 import {
   MatchDiagnosticsPageSchema,
   trackMatchProviderLabels,
@@ -30,13 +34,26 @@ import {
 } from '@/utils/track-duplicates'
 import { TrackListItemSchema } from '@repo/schemas/tracks'
 import { DuplicateReviewPageSchema } from '@repo/schemas/track-duplicates'
-import type { LibraryView } from '@/utils/media-scope'
+import { libraryMatchesHref, type LibraryView } from '@/utils/media-scope'
 import type { RowSelection } from './merge-bar'
 import { describeRowSelection, emptyRowSelection } from '@/utils/row-selection'
 import { ConfigContext } from './providers'
 
 require.extensions['.css'] = (module) => {
   module.exports = {}
+}
+
+function noNavigation(): never {
+  throw new Error('Unexpected navigation')
+}
+const router = {
+  back: noNavigation,
+  forward: noNavigation,
+  refresh: noNavigation,
+  hmrRefresh: noNavigation,
+  push: noNavigation,
+  replace: noNavigation,
+  prefetch: noNavigation,
 }
 
 const emptyPage = MatchDiagnosticsPageSchema.parse({
@@ -72,9 +89,13 @@ async function render(
             apiBaseUrl: 'http://api.example.test',
           }}
         >
-          <SearchParamsContext.Provider value={params}>
-            <MatchDiagnosticsWorkspace library={library} />
-          </SearchParamsContext.Provider>
+          <PathnameContext.Provider value={libraryMatchesHref(library)}>
+            <SearchParamsContext.Provider value={params}>
+              <AppRouterContext.Provider value={router}>
+                <MatchDiagnosticsWorkspace library={library} />
+              </AppRouterContext.Provider>
+            </SearchParamsContext.Provider>
+          </PathnameContext.Provider>
         </ConfigContext.Provider>
       </QueryClientProvider>,
     )

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { systemPageLibrary, systemTabForPath } from './media-scope'
 import {
+  providerCountScope,
   systemHref,
   systemLibraryOptions,
   systemSectionItems,
@@ -132,4 +133,32 @@ test('Matches, History and Tags choose their library inside the page', () => {
     systemLibraryOptions('tags', '/tags/hidden').map((option) => option.href),
     ['/tags/hidden?mediaType=album', '/tags/hidden?mediaType=film'],
   )
+})
+
+test('the Providers tab counts the library of the Jobs Providers button, else of the Providers page', () => {
+  const cases: [
+    string,
+    string | null,
+    ReturnType<typeof providerCountScope>,
+  ][] = [
+    ['/jobs', null, { mediaType: null, spotifyOnly: false }],
+    ['/jobs', 'film', { mediaType: 'film', spotifyOnly: false }],
+    [
+      '/jobs/fixture-job',
+      'subscription',
+      { mediaType: 'subscription', spotifyOnly: false },
+    ],
+    ['/jobs', 'track', { mediaType: null, spotifyOnly: true }],
+    ['/providers', 'album', { mediaType: 'album', spotifyOnly: false }],
+    ['/providers', 'track', { mediaType: null, spotifyOnly: false }],
+    ['/jobs/metadata', 'artist', { mediaType: 'artist', spotifyOnly: false }],
+    ['/films/matches', null, { mediaType: 'film', spotifyOnly: false }],
+    ['/tracks/changes', null, { mediaType: null, spotifyOnly: false }],
+  ]
+  for (const [path, mediaType, scope] of cases)
+    assert.deepEqual(
+      providerCountScope(path, mediaType),
+      scope,
+      `${path}?${mediaType}`,
+    )
 })
