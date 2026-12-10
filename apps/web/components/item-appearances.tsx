@@ -345,6 +345,9 @@ export function ItemAppearances({
   const query = useVirtualTable({
     queryKey: [...itemAppearancesKey(subject, id), filters],
     pageSize: PAGE_SIZE,
+    // As tall as the detail's spare room, as its other lists are: a table
+    // that grew with its rows would show every row and read every page.
+    fitDetail: true,
     loadPage: (page, size, signal) =>
       fetchApiData(
         apiBaseUrl,
@@ -436,8 +439,10 @@ export function ItemAppearances({
       <SecondaryTableScroll
         ref={query.scroller}
         onScroll={query.onScroll}
+        className="dtl-entries"
         role="region"
         aria-label="Appears in"
+        data-inspector-scroll=""
         aria-busy={query.isFetching}
       >
         <table

@@ -1374,6 +1374,10 @@ class TestNode {
     this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener])
   }
   removeEventListener() {}
+  /** No page frame here, so a list fitted to its detail keeps its size. */
+  closest() {
+    return null
+  }
   listensFor(type: string) {
     return this.listeners.has(type)
   }
