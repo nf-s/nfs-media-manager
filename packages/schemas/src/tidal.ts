@@ -562,7 +562,10 @@ export const TidalSimilarItemSchema = TidalSuggestionSchema.extend({
         .regex(/^[A-Za-z0-9]{22}$/)
         .nullable(),
       /** A library track's linked library album. */
-      album: z.object({ id: z.string(), title: name }).nullable(),
+      album: TrackListItemSchema.shape.album
+        .unwrap()
+        .pick({ id: true, title: true })
+        .nullable(),
       albumName: name.nullable(),
       trackCount: z.number().int().nonnegative().nullable(),
     })
