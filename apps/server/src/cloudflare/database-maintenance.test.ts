@@ -6,6 +6,7 @@ import {
 
 const {
   execute,
+  recoverReads,
   log,
   refreshDeviceFeed,
   refreshDuplicates,
@@ -18,6 +19,7 @@ const {
   refreshIdPass,
 } = vi.hoisted(() => ({
   execute: vi.fn(),
+  recoverReads: vi.fn(),
   log: vi.fn(),
   refreshDeviceFeed: vi.fn(),
   refreshDuplicates: vi.fn(),
@@ -30,6 +32,9 @@ const {
   refreshIdPass: vi.fn(),
 }))
 vi.mock('@/lib/db', () => ({ db: { execute } }))
+vi.mock('@/services/jobs', () => ({
+  recoverInterruptedSimilarReads: recoverReads,
+}))
 vi.mock('@/lib/request-log', () => ({ writeRequestLog: log }))
 vi.mock('@/services/browse', () => ({
   refreshTrackFacetVocabularyForMaintenance: refreshFacets,
@@ -137,6 +142,7 @@ describe('scheduled database monitoring', () => {
     })
     await runDatabaseMaintenance(dailyTick + 5 * 60_000)
     expect(execute).not.toHaveBeenCalled()
+    expect(recoverReads).toHaveBeenCalledOnce()
     expect(refreshFacets).toHaveBeenCalledOnce()
     expect(refreshAlbumFacets).toHaveBeenCalledOnce()
     expect(refreshFilmFacets).toHaveBeenCalledOnce()

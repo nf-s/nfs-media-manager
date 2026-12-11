@@ -12,6 +12,7 @@ import {
   type DeviceFeedRunCounts,
 } from '@/services/device-feed'
 import { refreshBrowseSearchForMaintenance } from '@/services/browse-search-index'
+import { recoverInterruptedSimilarReads } from '@/services/jobs'
 import { refreshMusicBrainzIdPassForMaintenance } from '@/services/musicbrainz-id-pass/pending'
 import type { RecordingOrderMaintenanceSource } from '@/services/recording-groups'
 import { refreshResourceSearchForMaintenance } from '@/services/resource-search-index'
@@ -98,6 +99,7 @@ export async function runDatabaseMaintenance(scheduledTime: number) {
   if (tick.getUTCHours() === 20 && tick.getUTCMinutes() === 0)
     await probeDatabase()
   const rebuilds = [
+    recoverInterruptedSimilarReads,
     () =>
       refreshCache(
         { event: 'database.facet-maintenance' },

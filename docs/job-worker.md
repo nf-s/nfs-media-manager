@@ -61,6 +61,16 @@ The [MusicBrainz series pass](musicbrainz-series-pass.md) task (`musicbrainz-loc
 
 The similar-albums tasks (SIMILAR-13 in [ISRC and TIDAL](requirements/isrc-and-tidal.md#similar-albums-from-lists)) are also MusicBrainz tasks run in the request with no provider requests: `collection-similarity-lists`, which `collection-similarity:lists apply` runs in-process to weigh every album collection, and `collection-similar`, which ranks one album's similar albums in the request that opens its Lists source.
 
+### Interrupted Similar Tracks reads
+
+Direct and Two hops reads from TIDAL and Last.fm run within the request.
+If the request ends unexpectedly, the five-minute maintenance check marks a
+running track read failed after 15 minutes without a job update or a provider
+response. It skips jobs locked by a writer and checks them again on the next
+run. The job keeps its responses and an interruption log. Opening the track
+stops polling the failed read. A new read requires an explicit action and
+can make new provider requests.
+
 ## Job activity history
 
 Running jobs save their current stage and any confirmed progress on the job.

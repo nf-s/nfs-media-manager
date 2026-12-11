@@ -139,7 +139,18 @@ import {
   type MediaProviderPlugin,
   type PluginReference,
 } from '@repo/media-plugin-sdk'
-import { and, asc, desc, eq, inArray, notInArray, or, sql } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  inArray,
+  lt,
+  notInArray,
+  or,
+  sql,
+} from 'drizzle-orm'
 import { nanoid } from 'nanoid'
 import { db } from '@/lib/db'
 import { isJsonRecord } from '@/lib/provider-normalizers'
@@ -196,6 +207,7 @@ import {
   libraryImport,
   mediaItem,
   providerCurrentState,
+  providerResponse,
   scrapeJob,
   scrapeJobItem,
   scrapeJobLog,
@@ -458,6 +470,61 @@ async function saveTaskJobEnd(
     metadata: { ...metadata, ...jobActivityEnding(job.options, finishedAt) },
   })
   return logId
+}
+
+// Direct and Two hops reads run in the HTTP request, without a dispatcher
+// lease. A lost request can leave its last stage running indefinitely.
+const similarReadIdleMs = 15 * 60_000
+
+export async function recoverInterruptedSimilarReads() {
+  const cutoff = new Date(Date.now() - similarReadIdleMs)
+  return db.transaction(async (tx) => {
+    const interrupted = await tx
+      .select({ id: scrapeJob.id, options: scrapeJob.options })
+      .from(scrapeJob)
+      .where(
+        and(
+          eq(scrapeJob.status, 'running'),
+          sql`${scrapeJob.options}->>'kind' = 'track'`,
+          inArray(sql`${scrapeJob.options}->>'task'`, [
+            TIDAL_SIMILAR_TASK,
+            LASTFM_SIMILAR_TASK,
+            TIDAL_SIMILAR_HOPS_TASK,
+            LASTFM_SIMILAR_HOPS_TASK,
+          ]),
+          lt(scrapeJob.updatedAt, cutoff),
+        ),
+      )
+      // Skip a read that is committing its result.
+      .for('update', { skipLocked: true })
+    if (!interrupted.length) return
+    // Receipts are stored separately. Check them in a fresh statement after
+    // locking the jobs so a page committed during selection is visible.
+    const recent = await tx
+      .selectDistinct({ id: providerResponse.jobId })
+      .from(providerResponse)
+      .where(
+        and(
+          inArray(
+            providerResponse.jobId,
+            interrupted.map((job) => job.id),
+          ),
+          gte(providerResponse.receivedAt, cutoff),
+        ),
+      )
+    const active = new Set(recent.map((row) => row.id))
+    for (const job of interrupted) {
+      if (active.has(job.id)) continue
+      await saveTaskJobEnd(
+        tx,
+        job,
+        'failed',
+        'error',
+        'Similar Tracks read interrupted. Review any saved responses before retrying.',
+        { reason: 'worker_interrupted' },
+      )
+    }
+  })
 }
 
 /** Ends a task inside its last checkpoint, while its running row is locked. */

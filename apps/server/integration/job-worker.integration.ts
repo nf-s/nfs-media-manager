@@ -33,6 +33,7 @@ const databaseClient = drizzle(pool, { schema })
 const dispatch = vi.fn<(shouldDispatch?: () => boolean) => Promise<void>>()
 const flushDueLastfmPlays = vi.fn<() => Promise<void>>()
 const refreshMusicBrainzIdPass = vi.fn<() => Promise<boolean>>()
+const recoverReads = vi.fn<() => Promise<void>>()
 const fatal = vi.fn<(error: unknown) => void>()
 const network = vi.fn<typeof fetch>()
 const workers: JobWorker[] = []
@@ -43,6 +44,7 @@ vi.mock('@/lib/db', () => ({
   },
 }))
 vi.mock('@/services/jobs', () => ({
+  recoverInterruptedSimilarReads: () => recoverReads(),
   processQueuedJobs: (shouldDispatch?: () => boolean) =>
     dispatch(shouldDispatch),
 }))
@@ -81,6 +83,7 @@ beforeEach(async () => {
   dispatch.mockReset().mockResolvedValue(undefined)
   flushDueLastfmPlays.mockReset().mockResolvedValue(undefined)
   refreshMusicBrainzIdPass.mockReset().mockResolvedValue(false)
+  recoverReads.mockReset().mockResolvedValue(undefined)
   fatal.mockReset()
   network.mockReset().mockRejectedValue(new Error('Outbound network forbidden'))
   await databaseClient.delete(schema.providerCurrentState)
@@ -353,6 +356,25 @@ describe('exclusive worker lifecycle', () => {
       await successor.stop()
       expect(fatal).not.toHaveBeenCalled()
     } finally {
+      held.release()
+      await worker.stop()
+    }
+  })
+
+  it('checks for interrupted Similar reads while dispatch is still busy', async () => {
+    const held = signal()
+    dispatch.mockImplementation(() => held.promise)
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    const worker = await start(10)
+    try {
+      await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce())
+      expect(recoverReads).toHaveBeenCalledOnce()
+      clock.mockReturnValue(now + 5 * 60_000)
+      await vi.waitFor(() => expect(recoverReads).toHaveBeenCalledTimes(2))
+      expect(dispatch).toHaveBeenCalledOnce()
+    } finally {
+      clock.mockRestore()
       held.release()
       await worker.stop()
     }

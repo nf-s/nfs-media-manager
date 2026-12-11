@@ -16,7 +16,10 @@ import {
   vi,
 } from 'vitest'
 import {
+  LASTFM_SIMILAR_HOPS_TASK,
+  LASTFM_SIMILAR_TASK,
   SPOTIFY_SIMILAR_LOOKUP_TASK,
+  TIDAL_SIMILAR_HOPS_TASK,
   TIDAL_SIMILAR_TASK,
   TIDAL_TRACK_MATCH_TASK,
   TidalSuggestionSchema,
@@ -79,7 +82,11 @@ vi.mock('@/lib/provider-secrets', () => ({
         },
 }))
 
-import { getJob, processQueuedJobs } from '@/services/jobs'
+import {
+  getJob,
+  processQueuedJobs,
+  recoverInterruptedSimilarReads,
+} from '@/services/jobs'
 import * as albumCatalogue from '@/services/album-catalogue'
 import {
   dismissCoreMatch,
@@ -910,6 +917,122 @@ describe('TIDAL Similar Core matching', () => {
 })
 
 describe('TIDAL similar items in the request, with offline HTTP', () => {
+  it('recovers only inactive, in-request Similar Tracks jobs', async () => {
+    const old = new Date(Date.now() - 60 * 60_000)
+    const read = {
+      provider: 'tidal',
+      scope: { mediaItemIds: [trackId], mediaType: 'track', limit: 1 },
+      status: 'running',
+      startedAt: old,
+      updatedAt: old,
+      options: { task: TIDAL_SIMILAR_TASK, kind: 'track' },
+    } satisfies typeof schema.scrapeJob.$inferInsert
+    await databaseClient.insert(schema.scrapeJob).values([
+      { ...read, id: 'active', updatedAt: new Date() },
+      { ...read, id: 'queued', status: 'queued' },
+      { ...read, id: 'done', status: 'succeeded' },
+      { ...read, id: 'album', options: { ...read.options, kind: 'album' } },
+      {
+        ...read,
+        id: 'lookup',
+        provider: 'spotify',
+        options: { ...read.options, task: SPOTIFY_SIMILAR_LOOKUP_TASK },
+      },
+      {
+        ...read,
+        id: 'lastfm',
+        provider: 'lastfm',
+        options: { ...read.options, task: LASTFM_SIMILAR_TASK },
+      },
+      {
+        ...read,
+        id: 'tidal-hops',
+        options: { ...read.options, task: TIDAL_SIMILAR_HOPS_TASK },
+      },
+      {
+        ...read,
+        id: 'lastfm-hops',
+        provider: 'lastfm',
+        options: { ...read.options, task: LASTFM_SIMILAR_HOPS_TASK },
+      },
+    ])
+    await recoverInterruptedSimilarReads()
+    const rows = await databaseClient.select().from(schema.scrapeJob)
+    expect(
+      Object.fromEntries(rows.map((row) => [row.id, row.status])),
+    ).toMatchObject({
+      active: 'running',
+      queued: 'queued',
+      done: 'succeeded',
+      album: 'running',
+      lookup: 'running',
+      lastfm: 'failed',
+      'tidal-hops': 'failed',
+      'lastfm-hops': 'failed',
+    })
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('closes an abandoned read once, keeps its receipts and lets the next read finish', async () => {
+    const input = { kind: 'tracks', id: trackId } satisfies Parameters<
+      typeof getTidalSimilar
+    >[0]
+    const read = await refreshTidalSimilar(input, userId)
+    if (!read.job) throw new Error('Missing read')
+    const id = read.job.jobId
+    const old = new Date(Date.now() - 60 * 60_000)
+    await databaseClient.delete(schema.tidalSimilar)
+    await databaseClient
+      .update(schema.scrapeJob)
+      .set({
+        status: 'running',
+        startedAt: old,
+        updatedAt: old,
+        finishedAt: null,
+      })
+      .where(eq(schema.scrapeJob.id, id))
+    const calls = request.mock.calls.length
+    // A new receipt still shows activity even if the stage has not changed.
+    await recoverInterruptedSimilarReads()
+    expect((await getJob(id))?.status).toBe('running')
+    await databaseClient
+      .update(schema.providerResponse)
+      .set({ receivedAt: old })
+      .where(eq(schema.providerResponse.jobId, id))
+    const writer = await pool.connect()
+    try {
+      await writer.query('begin')
+      await writer.query('select id from scrape_job where id = $1 for update', [
+        id,
+      ])
+      await recoverInterruptedSimilarReads()
+      expect((await getJob(id))?.status).toBe('running')
+    } finally {
+      await writer.query('rollback')
+      writer.release()
+    }
+    await recoverInterruptedSimilarReads()
+    await recoverInterruptedSimilarReads()
+    const recovered = await getJob(id)
+    expect(recovered?.status).toBe('failed')
+    expect(recovered?.finishedAt).toBeTruthy()
+    expect(recovered?.logs.filter((log) => log.level === 'error')).toHaveLength(
+      1,
+    )
+    expect(recovered?.logs.at(-1)?.metadata).toMatchObject({
+      reason: 'worker_interrupted',
+    })
+    const preview = await getTidalSimilar(input)
+    expect(preview.job?.status).toBe('failed')
+    expect(preview.items.map((item) => item.tidalId)).toEqual(
+      read.items.map((item) => item.tidalId),
+    )
+    expect(request.mock.calls).toHaveLength(calls)
+    const next = await refreshTidalSimilar(input, userId)
+    expect(next.job?.jobId).not.toBe(id)
+    expect(next.job?.status).toBe('succeeded')
+  })
+
   it('shows the provider response while a playlist write holds the catalog lock', async () => {
     const input = { kind: 'tracks', id: trackId } satisfies Parameters<
       typeof getTidalSimilar

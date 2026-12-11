@@ -5,7 +5,10 @@ import { z } from 'zod'
 import { db } from '@/lib/db'
 import { jobActivityEnding } from '@/lib/job-stage-history'
 import { scrapeJob, scrapeJobItem, scrapeJobLog } from '@/schemas/db'
-import { processQueuedJobs } from '@/services/jobs'
+import {
+  processQueuedJobs,
+  recoverInterruptedSimilarReads,
+} from '@/services/jobs'
 import { refreshDeviceFeedForMaintenance } from '@/services/device-feed'
 import { refreshBrowseSearchForMaintenance } from '@/services/browse-search-index'
 import { refreshResourceSearchForMaintenance } from '@/services/resource-search-index'
@@ -58,6 +61,7 @@ export async function startJobWorker({
   let checking: Promise<void> | undefined
   let stopPromise: Promise<void> | undefined
   let nextScheduleCheck = 0
+  let nextSimilarRecovery = 0
 
   function disableDispatch(): void {
     stopping = true
@@ -199,6 +203,13 @@ export async function startJobWorker({
       ])
     } finally {
       if (watchdog !== undefined) clearTimeout(watchdog)
+    }
+    // A busy dispatcher can keep refilling its slots for hours.
+    if (!stopping && Date.now() >= nextSimilarRecovery) {
+      nextSimilarRecovery = Date.now() + scheduleCheckMs
+      await recoverInterruptedSimilarReads().catch(() => {
+        console.error('Similar Tracks job recovery failed.')
+      })
     }
     if (stopping || processing !== undefined) return
     if (Date.now() >= nextScheduleCheck) {
