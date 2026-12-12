@@ -108,12 +108,19 @@ beforeAll(async () => {
   await admin.query('create database ' + database)
   created = true
   await migrate(databaseClient, { migrationsFolder: './drizzle' })
+  await databaseClient.insert(schema.user).values({
+    id: 'fixture-owner',
+    name: 'Fixture',
+    email: 'fixture@example.test',
+    role: 'admin',
+  })
 })
 beforeEach(async () => {
   request.mockReset()
   request.mockImplementation(async () => {
     throw new Error('Unexpected request')
   })
+  await databaseClient.delete(schema.matchDecision)
   await databaseClient.delete(schema.scrapeJob)
   await databaseClient.delete(schema.mediaItem)
   await databaseClient.delete(schema.providerSnapshot)
@@ -1583,6 +1590,238 @@ describe('find match', () => {
     expect(await listUnresolvedMatches({ kind: 'album', id: albumId })).toEqual(
       { query: null, items: [] },
     )
+  })
+
+  it('dismisses only the selected failure and blocks retries until reopened, keeping the evidence', async () => {
+    const { listNeedsMatch, setMatchAvailability } =
+      await import('@/services/match-review')
+    const { listUnresolvedMatches } = await import('@/services/find-match')
+    const { retryJob } = await import('@/services/jobs')
+    const { listMatchDecisions } = await import('@/services/match-decisions')
+    request.mockResolvedValueOnce(tiedReleaseGroups())
+    const job = await runAlbumJob('musicbrainz')
+    if (!job) throw new Error('Missing failed job')
+    const query = {
+      kind: 'album',
+      page: 1,
+      size: 10,
+      provider: 'musicbrainz',
+    } satisfies Parameters<typeof listNeedsMatch>[0]
+    const page = await listNeedsMatch(query)
+    expect(page).toMatchObject({
+      totalCount: 1,
+      items: [
+        {
+          jobId: job.id,
+          identity: { title: 'Album Fixture', credits: [artistName] },
+          candidateCount: 3,
+        },
+      ],
+    })
+    expect(
+      await listNeedsMatch({ ...query, reason: 'another-reason' }),
+    ).toMatchObject({ totalCount: 0, items: [] })
+    const action = {
+      action: 'no-match',
+      kind: query.kind,
+      id: albumId,
+      jobId: job.id,
+      provider: query.provider,
+    } satisfies Parameters<typeof setMatchAvailability>[0]
+    await expect(
+      setMatchAvailability({ ...action, provider: 'discogs' }, 'fixture-owner'),
+    ).rejects.toMatchObject({ response: { statusCode: 409 } })
+    const { decisionId } = await setMatchAvailability(action, 'fixture-owner')
+    await expect(
+      setMatchAvailability(action, 'fixture-owner'),
+    ).rejects.toMatchObject({ response: { statusCode: 409 } })
+    expect(await listNeedsMatch(query)).toMatchObject({
+      totalCount: 0,
+      items: [],
+    })
+    expect(
+      (await listUnresolvedMatches({ kind: 'album', id: albumId })).items,
+    ).toEqual([])
+    await expect(retryJob(job.id, null, false)).rejects.toMatchObject({
+      response: { statusCode: 409, message: expect.stringContaining('Reopen') },
+    })
+    const reopen = {
+      action: 'restore-automatic',
+      decisionId,
+    } satisfies Parameters<typeof setMatchAvailability>[0]
+    const restored = await setMatchAvailability(reopen, 'fixture-owner')
+    await expect(
+      setMatchAvailability(reopen, 'fixture-owner'),
+    ).rejects.toMatchObject({ response: { statusCode: 409 } })
+    expect((await listNeedsMatch(query)).totalCount).toBe(1)
+    const records = await listMatchDecisions({
+      page: 1,
+      size: 10,
+      action: 'no-match',
+    })
+    expect(records.items).toMatchObject([
+      {
+        supersededById: restored.decisionId,
+        matcher: {
+          jobId: job.id,
+          classification: 'ambiguous',
+          candidates: [{ rank: 1 }, { rank: 2 }, { rank: 3 }],
+        },
+      },
+    ])
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps each album’s saved group and decline reason with its own job item', async () => {
+    const { listUnresolvedMatches } = await import('@/services/find-match')
+    const { jobMatchEvidence } = await import('@/services/match-decisions')
+    const jobId = 'two-items'
+    await databaseClient.insert(schema.mediaItem).values({
+      id: 'other',
+      title: 'Second',
+      slug: 'second',
+      mediaType: 'album',
+    })
+    await databaseClient.insert(schema.scrapeJob).values({
+      id: jobId,
+      provider: 'fixture',
+      scope: {},
+      options: {},
+      status: 'failed',
+    })
+    for (const [index, id] of [albumId, 'other'].entries()) {
+      await databaseClient.insert(schema.scrapeJobItem).values({
+        id,
+        jobId,
+        provider: 'fixture',
+        mediaItemId: id,
+        status: 'failed',
+      })
+      await databaseClient.insert(schema.scrapeJobLog).values({
+        id,
+        jobId,
+        level: 'error',
+        message: 'Unmatched',
+        metadata: {
+          mediaItemId: id,
+          classification: 'needs-review',
+          diagnostics: [
+            {
+              stage: 'release.match',
+              evidence: {
+                reason: 'title-mismatch',
+                queries: [{ candidates: [{ groupId: index + 1, title: id }] }],
+              },
+            },
+          ],
+        },
+      })
+    }
+    const scope = { kind: 'album', id: albumId, jobId } satisfies Parameters<
+      typeof listUnresolvedMatches
+    >[0]
+    const candidates = [
+      { externalId: '1', referenceType: 'group', title: albumId },
+    ]
+    expect((await listUnresolvedMatches(scope)).items).toMatchObject([
+      { reason: 'title-mismatch', candidates },
+    ])
+    expect(await jobMatchEvidence(databaseClient, jobId, scope)).toMatchObject({
+      reasonCode: 'title-mismatch',
+      candidates,
+    })
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('only offers a bulk artist match for unique recording evidence and checks it again on save', async () => {
+    const { listNeedsMatch } = await import('@/services/match-review')
+    const { enqueueArtistEnrichment } =
+      await import('@/services/artist-enrichment')
+    const { ARTIST_ENRICHMENT_TASK } =
+      await import('@repo/schemas/artist-profiles')
+    const provider = 'spotify'
+    const externalId = 'A'.repeat(22)
+    const otherId = 'B'.repeat(22)
+    const jobId = 'artist-review'
+    await databaseClient.insert(schema.scrapeJob).values({
+      id: jobId,
+      provider,
+      status: 'failed',
+      scope: {},
+      options: { task: ARTIST_ENRICHMENT_TASK, artistId },
+    })
+    await databaseClient.insert(schema.scrapeJobLog).values({
+      id: 'artist-failure',
+      jobId,
+      level: 'error',
+      message: 'Ambiguous artist',
+      metadata: {
+        classification: 'ambiguous',
+        diagnostics: [
+          {
+            stage: 'match.candidates',
+            evidence: {
+              reason: 'several-matches',
+              candidates: [externalId, otherId].map((id) => ({
+                referenceType: 'artist',
+                externalId: id,
+                title: artistName,
+                plausible: true,
+              })),
+            },
+          },
+        ],
+      },
+    })
+    const read = () => listNeedsMatch({ kind: 'artist', page: 1, size: 20 })
+    expect((await read()).items[0]?.recordingMatch).toBeUndefined()
+    async function credit(id: string, identifier: string) {
+      await databaseClient.insert(schema.mediaItem).values({
+        id,
+        slug: id,
+        mediaType: 'track',
+        title: id,
+        metadata: {
+          spotifyArtistCredits: [{ id: identifier, name: artistName }],
+        },
+      })
+      await databaseClient
+        .insert(schema.mediaCredit)
+        .values({ mediaItemId: id, artistId, role: 'artist' })
+    }
+    await credit('recording-a', externalId)
+    expect((await read()).items[0]?.recordingMatch).toMatchObject({
+      externalId,
+      tracks: [{ id: 'recording-a' }],
+    })
+    await credit('recording-b', otherId)
+    expect((await read()).items[0]?.recordingMatch).toBeUndefined()
+    const save = () =>
+      enqueueArtistEnrichment(
+        {
+          artistId,
+          provider,
+          providerArtistId: externalId,
+          match: { origin: 'bulk-review', jobId },
+        },
+        null,
+      )
+    await expect(save()).rejects.toMatchObject({
+      response: { statusCode: 409 },
+    })
+    await databaseClient
+      .delete(schema.mediaItem)
+      .where(eq(schema.mediaItem.id, 'recording-b'))
+    await save()
+    expect(
+      (await databaseClient.select().from(schema.matchDecision))[0],
+    ).toMatchObject({
+      jobId,
+      origin: 'bulk-review',
+      chosenExternalId: externalId,
+      details: { recordingIds: ['recording-a'] },
+    })
+    expect(request).not.toHaveBeenCalled()
   })
 
   it('reports an album lookup that found nothing until a newer job replaces it', async () => {

@@ -104,6 +104,56 @@ async function render(
   }
 }
 
+test('Needs match and Decisions keep saved evidence separate from diagnostics and available from Matches', async () => {
+  const html = await render(
+    'album',
+    emptyPage,
+    new URLSearchParams({ matchView: 'needs' }),
+    (client) => {
+      client.setQueryData(
+        [
+          'jobs',
+          'match-review',
+          'needs',
+          'kind=album&sortBy=when&direction=desc',
+          1,
+        ],
+        {
+          page: 1,
+          size: 30,
+          totalCount: 1,
+          pageCount: 1,
+          items: [
+            {
+              id: 'album',
+              identity: { title: 'Fixture album', credits: [], year: 2001 },
+              jobId: 'failed',
+              provider: 'discogs',
+              step: 'album-lookup',
+              outcome: 'needs-review',
+              reason: 'title-mismatch',
+              candidateCount: 1,
+              attemptedAt: '2026-01-01T00:00:00Z',
+            },
+          ],
+        },
+      )
+    },
+  )
+  assert.match(html, /Search needs match/)
+  assert.match(html, /Fixture album/)
+  assert.match(html, /title-mismatch/)
+  assert.match(html, /Decisions/)
+  assert.doesNotMatch(html, /Search matches/)
+  const decisions = await render(
+    'artist',
+    emptyPage,
+    new URLSearchParams({ matchView: 'decisions' }),
+  )
+  assert.match(decisions, /Search decisions/)
+  assert.doesNotMatch(decisions, /No matching items/)
+})
+
 test('diagnostics request a bounded page from the selected library with server-side search and sort', async (t) => {
   const requests: URL[] = []
   const signal = new AbortController().signal

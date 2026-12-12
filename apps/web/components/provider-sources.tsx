@@ -88,6 +88,8 @@ export type ProviderSourceRow = {
   sections?: ReactNode
   /** Searches the provider for candidates: Find match, or Choose. */
   findMatch?: (context: FindMatchContext) => ReactNode
+  /** Can review a saved lookup but offers no provider search. */
+  storedOnly?: boolean
 }
 
 const HISTORY_PAGE = 10
@@ -668,9 +670,13 @@ export function ProviderSources({
   const unresolvedByProvider = new Map(
     (unresolved.data?.items ?? []).map((item) => [item.provider, item]),
   )
-  const ordered = [...rows].sort((left, right) =>
-    left.label.localeCompare(right.label),
-  )
+  const ordered = rows
+    .map((row) =>
+      row.storedOnly && !unresolvedByProvider.has(row.id)
+        ? { ...row, findMatch: undefined }
+        : row,
+    )
+    .sort((left, right) => left.label.localeCompare(right.label))
   const canRefresh = (row: ProviderSourceRow, identified = false) =>
     activeJobs.isSuccess &&
     !pendingProviders.has(row.id) &&
@@ -803,7 +809,9 @@ export function ProviderSources({
           const stored = storedCandidates(row)
           const findMatchAction = stored.length
             ? 'Choose'
-            : (match?.label === 'Needs ID' || match?.label === 'ID known') &&
+            : (unresolvedByProvider.has(row.id) ||
+                  match?.label === 'Needs ID' ||
+                  match?.label === 'ID known') &&
                 row.findMatch
               ? 'Find match'
               : null
@@ -819,6 +827,11 @@ export function ProviderSources({
                     canRefresh: canRefresh(row, true),
                     stored,
                     storedOrigin: storedOrigin(row),
+                    lookup: unresolvedByProvider.get(row.id),
+                    canSearch: !row.storedOnly,
+                    enterIdentifier: row.editor
+                      ? () => setOpened({ provider: row.id, type: 'edit' })
+                      : undefined,
                     query: unresolved.data?.query ?? undefined,
                     cancel: () => setOpened(null),
                     chosen: () =>
@@ -833,7 +846,12 @@ export function ProviderSources({
                 )}
               </SourceBlock>,
             )
-          if (matching && needsId && row.editor)
+          if (
+            matching &&
+            needsId &&
+            row.editor &&
+            !unresolvedByProvider.has(row.id)
+          )
             body.push(
               <SourceBlock key="identifier" title="Identifier">
                 {row.editor(rowCanRefresh, () => setOpened(null))}

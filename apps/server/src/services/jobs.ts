@@ -395,6 +395,7 @@ import {
   prepareArtistEnrichment,
   runArtistEnrichment,
 } from '@/services/artist-enrichment'
+import { requireMatchAvailable, unavailableMatches } from './match-review'
 import {
   loadArtistProviderTarget,
   saveArtistProviderResult,
@@ -2793,6 +2794,8 @@ export async function createTaskJob(
   let created = false
   const jobId = await db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(614104)`)
+    if (artistId && !prepared.verifySnapshotId)
+      await requireMatchAvailable(tx, 'artist', provider, [artistId])
     let original: typeof scrapeJob.$inferSelect | undefined
     if (scheduling.retryOf) {
       const [job] = await tx
@@ -3578,7 +3581,14 @@ export async function queueSpotifyAlbumLookupJobs(
       return { queued: previous.count, warnings: [] }
     }
 
-    const ids = await resolveSelection(tx)
+    const selected = await resolveSelection(tx)
+    const unavailable = await unavailableMatches(
+      tx,
+      'album',
+      provider,
+      selected,
+    )
+    const ids = selected.filter((id) => !unavailable.has(id))
     const secrets = await tx.query.providerSecret.findMany({
       where: (table, operators) => operators.eq(table.provider, provider),
     })
@@ -3740,6 +3750,14 @@ export async function eligibleSelectedMediaSourceIds(
   database: Pick<typeof db, 'query' | 'select'> = db,
 ) {
   if (!ids.length || !supportsSelectedMediaJobs(plugin, mediaType)) return []
+  const unavailable = await unavailableMatches(
+    database,
+    mediaType,
+    plugin.manifest.id,
+    ids,
+  )
+  ids = ids.filter((id) => !unavailable.has(id))
+  if (!ids.length) return []
   if (mediaType === 'film')
     return (
       await database
@@ -3901,6 +3919,7 @@ export async function createJob(
 
   const queuedJobId = await db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(614104)`)
+    await requireMatchAvailable(tx, 'media', parsedInput.provider, mediaItemIds)
     // Link retries under the same lock as queue deduplication, before workers can see them.
     if (scheduling.retryOf) {
       const [original] = await tx

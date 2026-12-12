@@ -376,6 +376,7 @@ export function candidatesFromDiagnostics(diagnostics: readonly unknown[]): {
       reasonCode: reason(release.evidence['reason']),
       candidates: ranked(
         rows.map((candidate) => ({
+          referenceType: 'group',
           externalId: candidate.groupId,
           title: candidate.title,
           credits: [candidate.artist],
@@ -453,7 +454,18 @@ export async function jobMatchEvidence(
   const logs = await database
     .select({ metadata: scrapeJobLog.metadata })
     .from(scrapeJobLog)
-    .where(and(eq(scrapeJobLog.jobId, jobId), eq(scrapeJobLog.level, 'error')))
+    .where(
+      and(
+        eq(scrapeJobLog.jobId, jobId),
+        eq(scrapeJobLog.level, 'error'),
+        item
+          ? sql`(${scrapeJobLog.metadata}->>'mediaItemId' = ${subject.id}
+        or (${scrapeJobLog.metadata}->>'mediaItemId' is null and not exists (
+          select 1 from scrape_job_item other where other.job_id = ${jobId} and other.id <> ${item.id}
+        )))`
+          : undefined,
+      ),
+    )
     .orderBy(desc(scrapeJobLog.createdAt), desc(scrapeJobLog.id))
   const failure = logs
     .map((log) => FailureLogSchema.safeParse(log.metadata))
@@ -566,7 +578,11 @@ export async function recordMatchDecision(
           sql`${matchDecision.details}->>${supersedes.detail} = ${supersedes.value}`,
         )
       : choices.includes(input.action)
-        ? and(earlier, sameStep, inArray(matchDecision.action, choices))
+        ? and(
+            earlier,
+            sameStep,
+            inArray(matchDecision.action, [...choices, 'no-match']),
+          )
         : input.action === 'restore-automatic' || input.action === 'undo'
           ? and(earlier, sameStep)
           : input.action === 'reject-match' && chosenExternalId
@@ -598,6 +614,9 @@ export async function listMatchDecisions(
 ): Promise<MatchDecisionPage> {
   const { page, size, ...filters } = MatchDecisionListQuerySchema.parse(query)
   const where = and(
+    filters.q
+      ? sql`strpos(lower(${matchDecision.subjectIdentity}->>'title'),lower(${filters.q})) > 0`
+      : undefined,
     filters.provider ? eq(matchDecision.provider, filters.provider) : undefined,
     filters.step ? eq(matchDecision.step, filters.step) : undefined,
     filters.reason ? eq(matchDecision.reasonCode, filters.reason) : undefined,
@@ -616,12 +635,24 @@ export async function listMatchDecisions(
       ? lt(matchDecision.decidedAt, endOfRange(filters.to))
       : undefined,
   )
+  const sort = {
+    item: sql`lower(${matchDecision.subjectIdentity}->>'title')`,
+    provider: matchDecision.provider,
+    step: matchDecision.step,
+    action: matchDecision.action,
+    candidates: sql`coalesce(jsonb_array_length(${matchDecision.candidates}),0)`,
+    reason: sql`coalesce(${matchDecision.reasonCode},${matchDecision.classification})`,
+    when: matchDecision.decidedAt,
+  }[filters.sortBy ?? 'when']
   const [rows, [total]] = await Promise.all([
     db
       .select()
       .from(matchDecision)
       .where(where)
-      .orderBy(desc(matchDecision.decidedAt), desc(matchDecision.id))
+      .orderBy(
+        sql`${filters.direction === 'asc' ? asc(sort) : desc(sort)} nulls last`,
+        desc(matchDecision.id),
+      )
       .limit(size)
       .offset((page - 1) * size),
     db.select({ count: count() }).from(matchDecision).where(where),

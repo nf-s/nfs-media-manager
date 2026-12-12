@@ -66,6 +66,7 @@ function render({
   error = false,
   nested = false,
   related = [],
+  review = false,
 }: {
   job?: Job | null
   tab?: string
@@ -73,12 +74,43 @@ function render({
   nested?: boolean
   /** Other jobs already read, such as a retry. */
   related?: Job[]
+  review?: boolean
 } = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { enabled: false } },
   })
   const key = ['jobs', 'detail', fixture.id]
   if (job) client.setQueryData(key, job)
+  if (review)
+    client.setQueryData(
+      ['jobs', 'find-match-unresolved', 'film', 'film-1', fixture.id],
+      {
+        query: 'Synthetic film',
+        items: [
+          {
+            jobId: fixture.id,
+            provider: fixture.provider,
+            outcome: 'needs-review',
+            reason: 'year-mismatch',
+            candidates: [
+              {
+                referenceType: 'group',
+                externalId: '101',
+                title: 'Candidate film',
+                subtitle: 'Fixture Director',
+                releaseDate: '2011',
+                artworkUrl: null,
+                url: 'https://example.test/101',
+                current: false,
+                type: 'Film',
+                reason: 'year-mismatch',
+                plausible: true,
+              },
+            ],
+          },
+        ],
+      },
+    )
   for (const other of related)
     client.setQueryData(['jobs', 'detail', other.id], other)
   if (error)
@@ -306,6 +338,30 @@ test('loading and read errors are distinct, and a refresh error preserves cached
   const stale = render({ error: true }).html
   assert.match(stale, /Could not refresh this job/)
   assert.match(stale, /Synthetic film/)
+})
+
+test('a failed job shows its saved identity and decline reason before a two-step choice', () => {
+  const { html } = render({
+    job: {
+      ...fixture,
+      summary: {
+        headline: 'Review the match',
+        code: null,
+        retryAt: null,
+        actions: ['find-match'],
+      },
+    },
+    review: true,
+  })
+  assert.match(html, /Review the match[\s\S]*Candidate film/)
+  assert.match(html, /Fixture Director · 2011 · Film · year-mismatch/)
+  assert.match(
+    html,
+    /aria-label="Choose Candidate film"[^>]*aria-haspopup="dialog"/,
+  )
+  assert.match(html, /Enter identifier/)
+  assert.match(html, /No match at this provider/)
+  assert.doesNotMatch(html, /Synthetic log message/)
 })
 
 test('overview leads with the summary headline, code, retry time and its actions in order', () => {

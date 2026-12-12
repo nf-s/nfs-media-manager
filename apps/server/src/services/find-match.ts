@@ -1,4 +1,3 @@
-import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
 import {
@@ -6,7 +5,6 @@ import {
   type MediaPluginTestContext,
 } from '@repo/media-plugin-sdk'
 import {
-  ARTIST_ENRICHMENT_TASK,
   ArtistProfileProviderSchema,
   type ArtistProfileProvider,
 } from '@repo/schemas/artist-profiles'
@@ -24,7 +22,6 @@ import {
 } from '@repo/schemas/find-match'
 import {
   MATCH_CANDIDATES_LIMIT,
-  MatchClassificationSchema,
   type MatchDecisionCandidate,
 } from '@repo/schemas/match-decisions'
 import { ProviderSiteUrlSchema } from '@repo/schemas/provider'
@@ -44,7 +41,7 @@ import {
   searchArtistCandidates,
 } from '@/plugins/builtin/artist-providers'
 import { getScrapePlugin } from '@/plugins/registry'
-import { scrapeJob, scrapeJobItem, scrapeJobLog } from '@/schemas/db'
+import { unresolvedFailures } from './match-review'
 import { getAlbumReleaseHints } from './album-release-hints'
 import { readAlbumMatchRejections } from './album-match-rejections'
 import { identifierUrl } from './artist-provider-evidence'
@@ -493,11 +490,6 @@ export async function searchMatchCandidates(
     : searchMedia(options.kind, options)
 }
 
-const FailureLogSchema = z.object({
-  classification: MatchClassificationSchema,
-  diagnostics: z.array(z.unknown()).optional(),
-})
-
 const ArtistDetailsDiagnosticSchema = z.object({
   stage: z.enum(['artist.candidates', 'artist.stored-candidates']),
   evidence: z.object({ candidates: z.array(z.unknown()) }),
@@ -703,7 +695,7 @@ async function addSonovaultSuggestions(
 export async function listUnresolvedMatches(
   query: UnresolvedMatchQuery,
 ): Promise<UnresolvedMatchList> {
-  const { kind, id } = UnresolvedMatchQuerySchema.parse(query)
+  const { kind, id, jobId } = UnresolvedMatchQuerySchema.parse(query)
   const found =
     kind === 'artist'
       ? await db.query.artist.findFirst({
@@ -720,73 +712,16 @@ export async function listUnresolvedMatches(
         })
   if (!found)
     throw new ServerError({ statusCode: 404, message: 'Item not found.' })
-  const latest =
-    kind === 'artist'
-      ? await db
-          .selectDistinctOn([scrapeJob.provider], {
-            id: scrapeJob.id,
-            provider: scrapeJob.provider,
-            status: scrapeJob.status,
-          })
-          .from(scrapeJob)
-          .where(
-            and(
-              sql`${scrapeJob.options}->>'task' = ${ARTIST_ENRICHMENT_TASK}`,
-              sql`${scrapeJob.options}->>'artistId' = ${id}`,
-              sql`${scrapeJob.options}->>'verifySnapshotId' is null`,
-            ),
-          )
-          .orderBy(
-            scrapeJob.provider,
-            desc(scrapeJob.createdAt),
-            desc(scrapeJob.id),
-          )
-      : await db
-          .selectDistinctOn([scrapeJob.provider], {
-            id: scrapeJob.id,
-            provider: scrapeJob.provider,
-            status: scrapeJob.status,
-          })
-          .from(scrapeJob)
-          .innerJoin(scrapeJobItem, eq(scrapeJobItem.jobId, scrapeJob.id))
-          .where(eq(scrapeJobItem.mediaItemId, id))
-          .orderBy(
-            scrapeJob.provider,
-            desc(scrapeJob.createdAt),
-            desc(scrapeJob.id),
-          )
-  const failed = latest.filter((job) => job.status === 'failed')
-  const logs = !failed.length
-    ? []
-    : await db
-        .select({
-          jobId: scrapeJobLog.jobId,
-          metadata: scrapeJobLog.metadata,
-        })
-        .from(scrapeJobLog)
-        .where(
-          and(
-            inArray(
-              scrapeJobLog.jobId,
-              failed.map((job) => job.id),
-            ),
-            eq(scrapeJobLog.level, 'error'),
-          ),
-        )
-        .orderBy(desc(scrapeJobLog.createdAt), desc(scrapeJobLog.id))
   const items: UnresolvedMatchList['items'] = []
+  if (kind === 'track') return { query: null, items }
+  const failed = await unresolvedFailures(kind, id, jobId)
   for (const job of failed) {
-    const failure = logs
-      .filter((log) => log.jobId === job.id)
-      .map((log) => FailureLogSchema.safeParse(log.metadata))
-      .find((log) => log.success)
-    if (!failure?.success) continue
-    const diagnostics = failure.data.diagnostics ?? []
+    const diagnostics = job.diagnostics ?? []
     const evidence = candidatesFromDiagnostics(diagnostics)
     items.push({
       provider: job.provider,
-      jobId: job.id,
-      outcome: failure.data.classification,
+      jobId: job.job_id,
+      outcome: job.outcome,
       reason: evidence.reasonCode,
       candidates: await storedJobCandidates(
         kind,
@@ -797,7 +732,7 @@ export async function listUnresolvedMatches(
       ),
     })
   }
-  if (kind === 'album') await addSonovaultSuggestions(items, id)
+  if (kind === 'album' && !jobId) await addSonovaultSuggestions(items, id)
   if (!items.length) return { query: null, items }
   const text =
     kind === 'artist'

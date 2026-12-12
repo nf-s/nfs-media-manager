@@ -73,6 +73,7 @@ import {
   matchChoiceDecision,
   recordMatchDecision,
 } from './match-decisions'
+import { unavailableMatches, verifyBulkArtistChoice } from './match-review'
 
 const ArtistEnrichmentOptionsSchema = ArtistEnrichmentInputSchema.safeExtend({
   artistId: z.string().min(1),
@@ -219,9 +220,10 @@ export async function collectAlbumArtistProfiles(
   const ids = artists.map(({ id }) => id)
   const saved = await loadCurrentArtistPayloads(provider, ids)
   const existing = new Set(saved.map(({ artistId }) => artistId))
+  const unavailable = await unavailableMatches(db, 'artist', provider, ids)
   let fetched = false
   for (const artist of artists) {
-    if (existing.has(artist.id)) continue
+    if (existing.has(artist.id) || unavailable.has(artist.id)) continue
     await assertActive()
     try {
       const target = await loadArtistProviderTarget(
@@ -616,6 +618,16 @@ async function recordArtistChoice(
   const externalId = job.options['providerArtistId']
   const subject = await artistSubject(tx, input.artistId)
   if (typeof externalId !== 'string' || !subject) return
+  const recording =
+    input.match?.origin === 'bulk-review'
+      ? await verifyBulkArtistChoice(
+          tx,
+          input,
+          input.match.jobId,
+          job.id,
+          externalId,
+        )
+      : undefined
   const { identity, details, ...decision } = await matchChoiceDecision(
     tx,
     input.match,
@@ -627,7 +639,18 @@ async function recordArtistChoice(
     provider: input.provider,
     step: 'artist-profile',
     chosen: { referenceType: 'artist', externalId, identity },
-    details: { ...details, enrichmentJobId: job.id },
+    details: {
+      ...details,
+      enrichmentJobId: job.id,
+      ...(recording
+        ? {
+            recordingIds: recording.tracks.map((track) => track.id),
+            recordingTitles: recording.tracks.map((track) =>
+              track.title.slice(0, 1000),
+            ),
+          }
+        : {}),
+    },
     userId,
   })
 }

@@ -1,6 +1,7 @@
 'use client'
 
 import Link from 'next/link'
+import { JobMatchReview } from './job-match-review'
 import { useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -17,6 +18,7 @@ import {
 } from '@repo/ui/components/ds/detail-header'
 import { KeyValues, Section } from '@repo/ui/components/ds/facts'
 import { Notice } from '@repo/ui/components/ds/feedback'
+import { Select } from '@repo/ui/components/ds/toolbar'
 import { Status, statusLabels } from '@repo/ui/components/ds/status'
 import { Button, type ButtonFeedback } from '@repo/ui/components/ui/button'
 import {
@@ -117,15 +119,16 @@ function fallbackSummary(job: Job): JobSummary {
 }
 
 /** The item a find-match action opens on its Sources tab. */
-function matchTarget(
+function matchTargets(
   job: Job,
-): { kind: 'album' | 'film' | 'artist'; id: string } | null {
+): { kind: 'album' | 'film' | 'artist'; id: string; title?: string | null }[] {
   if (isArtistJob(job) && typeof job.options.artistId === 'string')
-    return { kind: 'artist', id: job.options.artistId }
-  const item = job.items.find((entry) => entry.mediaItemId && entry.mediaType)
-  return item?.mediaItemId && item.mediaType
-    ? { kind: item.mediaType, id: item.mediaItemId }
-    : null
+    return [{ kind: 'artist', id: job.options.artistId }]
+  return job.items.flatMap((item) =>
+    item.status === 'failed' && item.mediaItemId && item.mediaType
+      ? [{ kind: item.mediaType, id: item.mediaItemId, title: item.mediaTitle }]
+      : [],
+  )
 }
 
 /** The header's facts: status, provider, progress and timings; a Jobs row holds them all. */
@@ -223,6 +226,7 @@ export function JobDetail({
     return params
   }
   const [actionPending, setActionPending] = useState(false)
+  const [matchId, setMatchId] = useState<string>()
   const query = useQuery(jobDetailOptions(apiBaseUrl, id))
   const providers = useQuery(providerListOptions(apiBaseUrl))
   const itemWidths = useTableWidths('job-items', itemColumns)
@@ -287,7 +291,8 @@ export function JobDetail({
   const activity = getJobActivityStage(job.options)
   const active = canCancelJob(job)
   const summary = job.summary ?? fallbackSummary(job)
-  const target = matchTarget(job)
+  const targets = matchTargets(job)
+  const target = targets.find((entry) => entry.id === matchId) ?? targets[0]
   const batchId =
     typeof job.options.batchId === 'string' ? job.options.batchId : null
   const singleItem =
@@ -427,6 +432,29 @@ export function JobDetail({
                 </span>
               )}
             </Notice>
+            {target && summary.actions.includes('find-match') && (
+              <>
+                {targets.length > 1 && (
+                  <Select
+                    aria-label="Failed item"
+                    value={target.id}
+                    onChange={(event) => setMatchId(event.target.value)}
+                  >
+                    {targets.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.title ?? item.id}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+                <JobMatchReview
+                  key={JSON.stringify([job.id, target.id])}
+                  scope={target}
+                  provider={job.provider}
+                  jobId={job.id}
+                />
+              </>
+            )}
             {retry.variables === id && retry.isError && (
               <Notice tone="danger">{retry.error.message}</Notice>
             )}

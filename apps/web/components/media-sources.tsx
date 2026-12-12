@@ -8,7 +8,6 @@ import {
 import { ReadButton } from '@/components/read-button'
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { JobSchema } from '@repo/schemas/job'
 import {
   canIdentifyMedia,
   hasProviderIdentifier,
@@ -43,6 +42,7 @@ import {
   IdentifierRow,
   MediaFindMatch,
   mediaProviderIdentifiers,
+  queueMediaRefresh,
 } from './provider-identifiers'
 import {
   ProviderSources,
@@ -257,12 +257,7 @@ export default function MediaSources({
   ids.delete('sonovault')
   ids.delete(musicBrainzCoreProvider)
   async function queueRefresh(id: string) {
-    const job = await fetchApiData(
-      apiBaseUrl,
-      `/api/v1/media/${encodeURIComponent(item.id)}/rescrape`,
-      JobSchema,
-      { method: 'POST', body: JSON.stringify({ provider: id }) },
-    )
+    const job = await queueMediaRefresh(apiBaseUrl, item.id, id)
     // A provider that runs its jobs in the request returns the job finished.
     if (job.status !== 'queued' && job.status !== 'running')
       await client.invalidateQueries({ queryKey: [item.mediaType, item.id] })
@@ -518,18 +513,22 @@ export default function MediaSources({
             </div>
           )
         : undefined,
-      findMatch: provider?.supportsMatchSearch
-        ? (context) => (
-            <MediaFindMatch
-              item={item}
-              provider={id}
-              label={label}
-              context={context}
-              onSaved={onSaved}
-              onRefresh={context.canRefresh ? refreshAndInvalidate : undefined}
-            />
-          )
-        : undefined,
+      storedOnly: !provider?.supportsMatchSearch,
+      findMatch:
+        provider?.supportsMatchSearch || provider?.supportsScrape
+          ? (context) => (
+              <MediaFindMatch
+                item={item}
+                provider={id}
+                label={label}
+                context={context}
+                onSaved={onSaved}
+                onRefresh={
+                  context.canRefresh ? refreshAndInvalidate : undefined
+                }
+              />
+            )
+          : undefined,
       blocks,
       details:
         (id === 'nfo' && nfoPath) ||

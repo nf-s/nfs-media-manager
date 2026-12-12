@@ -1,5 +1,13 @@
 import { z } from 'zod'
-import { MatchClassificationSchema } from './match-decisions'
+import {
+  DirectionSchema,
+  PaginatedDataSchema,
+  PaginationQuerySchema,
+} from './common'
+import {
+  MatchClassificationSchema,
+  MatchDecisionIdentitySchema,
+} from './match-decisions'
 import { ProviderSiteUrlSchema } from './provider'
 import { LastFmUrlSchema } from './provider-identification'
 
@@ -57,6 +65,7 @@ export type MatchSearchResult = z.infer<typeof MatchSearchResultSchema>
 export const UnresolvedMatchQuerySchema = z.object({
   kind: MatchKindSchema,
   id: z.string().min(1).max(500),
+  jobId: z.string().min(1).max(100).optional(),
 })
 export type UnresolvedMatchQuery = z.infer<typeof UnresolvedMatchQuerySchema>
 
@@ -98,6 +107,68 @@ export const UnresolvedMatchListSchema = z.object({
   items: z.array(UnresolvedMatchSchema).max(100),
 })
 export type UnresolvedMatchList = z.infer<typeof UnresolvedMatchListSchema>
+
+const reviewKind = z.enum(['album', 'film', 'artist'])
+const providerId = z.string().trim().min(1).max(100)
+export const NeedsMatchQuerySchema = PaginationQuerySchema.extend({
+  kind: reviewKind,
+  q: z.string().trim().min(1).max(200).optional(),
+  sortBy: z
+    .enum(['item', 'provider', 'reason', 'candidates', 'when'])
+    .optional(),
+  direction: DirectionSchema.optional(),
+  provider: providerId.optional(),
+  reason: z.string().trim().min(1).max(200).optional(),
+}).strict()
+export type NeedsMatchQuery = z.infer<typeof NeedsMatchQuerySchema>
+
+export const NeedsMatchPageSchema = PaginatedDataSchema(
+  z.object({
+    id: z.string(),
+    identity: MatchDecisionIdentitySchema,
+    jobId: z.string(),
+    provider: z.string(),
+    step: z.string(),
+    outcome: MatchClassificationSchema,
+    reason: z.string().nullable(),
+    candidateCount: z.number().int().nonnegative(),
+    /** Only an unambiguous match to independent recording credits is eligible for bulk review. */
+    recordingMatch: z
+      .object({
+        externalId: z.string(),
+        title: z.string(),
+        tracks: z
+          .array(z.object({ id: z.string(), title: z.string() }))
+          .min(1)
+          .max(20),
+      })
+      .optional(),
+    attemptedAt: z.string().datetime(),
+  }),
+)
+export type NeedsMatchPage = z.infer<typeof NeedsMatchPageSchema>
+
+export const MatchAvailabilitySchema = z.discriminatedUnion('action', [
+  z
+    .object({
+      action: z.literal('no-match'),
+      kind: reviewKind,
+      id: z.string().min(1).max(500),
+      provider: providerId,
+      jobId: z.string().min(1).max(100),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('restore-automatic'),
+      decisionId: z.string().min(1).max(100),
+    })
+    .strict(),
+])
+export type MatchAvailability = z.infer<typeof MatchAvailabilitySchema>
+export const MatchAvailabilityResultSchema = z.object({
+  decisionId: z.string(),
+})
 
 const albumCandidate = z.object({ albumId: z.string().trim().min(1).max(500) })
 export const AlbumCandidatePreviewInputSchema = z.union([

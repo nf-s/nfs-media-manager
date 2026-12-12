@@ -2,6 +2,10 @@ import { createRoute, type OpenAPIHono } from '@hono/zod-openapi'
 import {
   AlbumCandidatePreviewSchema,
   AlbumCandidatePreviewInputSchema,
+  MatchAvailabilityResultSchema,
+  MatchAvailabilitySchema,
+  NeedsMatchPageSchema,
+  NeedsMatchQuerySchema,
   MatchSearchInputSchema,
   MatchSearchResultSchema,
   UnresolvedMatchListSchema,
@@ -31,6 +35,7 @@ import {
   listUnresolvedMatches,
   searchMatchCandidates,
 } from '@/services/find-match'
+import { listNeedsMatch, setMatchAvailability } from '@/services/match-review'
 import {
   chooseCoreMatch,
   chooseLiveRecording,
@@ -203,6 +208,62 @@ app.openapi(
     generateJsonResponse(
       c,
       await listUnresolvedMatches(c.req.valid('query')),
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/needs-match',
+    middleware: [authMiddleware()],
+    request: { query: NeedsMatchQuerySchema },
+    responses: {
+      200: {
+        description: 'Latest unmatched lookups in this library',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(NeedsMatchPageSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(c, await listNeedsMatch(c.req.valid('query')), 200),
+)
+
+app.openapi(
+  createRoute({
+    method: 'post',
+    path: '/availability',
+    middleware: [authMiddleware()],
+    request: {
+      body: {
+        required: true,
+        content: { 'application/json': { schema: MatchAvailabilitySchema } },
+      },
+    },
+    responses: {
+      200: {
+        description: 'Provider lookup dismissed or reopened',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(MatchAvailabilityResultSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      409: jsonErrorResponse('Match changed'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await setMatchAvailability(c.req.valid('json'), requireOwnerUser(c).id),
       200,
     ),
 )

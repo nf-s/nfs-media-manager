@@ -2,10 +2,17 @@
 
 import { ReadButton } from '@/components/read-button'
 import { useId, useState } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Job } from '@repo/schemas/job'
 import { ExternalLink } from 'lucide-react'
 import {
+  AlbumCandidatePreviewInputSchema,
+  AlbumCandidatePreviewSchema,
+  MatchAvailabilityResultSchema,
+  StoredMatchCandidateSchema,
+  type AlbumCandidatePreviewInput,
+  type MatchAvailability,
+  type UnresolvedMatch,
   MatchSearchInputSchema,
   MatchSearchResultSchema,
   UnresolvedMatchListSchema,
@@ -23,12 +30,17 @@ import { errorMessage } from './lastfm-sync'
 import { DetailLink } from './detail-link'
 import { MediaThumb } from './media-artwork'
 import { useConfig } from './providers'
+import { ConfirmAction } from './confirm-action'
+import { formatItemCount, formatTrackLength } from '@repo/ui/lib/format'
 
 export type MatchScope = { kind: MatchKind; id: string }
 
 /** What a source row's Find match receives from the Sources list. */
 export type FindMatchContext = {
   canRefresh: boolean
+  lookup?: UnresolvedMatch
+  canSearch?: boolean
+  enterIdentifier?: () => void
   /** Candidates an ambiguous lookup kept, listed without a new search. */
   stored: MatchCandidate[]
   /** Where `stored` came from: a job's kept candidates, or a stored list. */
@@ -71,19 +83,82 @@ export function matchChoice(
 export function useUnresolvedMatches(
   scope: MatchScope | undefined,
   enabled: boolean,
+  jobId?: string,
 ) {
   const { apiBaseUrl } = useConfig()
   return useQuery({
-    queryKey: ['jobs', 'find-match-unresolved', scope?.kind, scope?.id],
+    queryKey: [
+      'jobs',
+      'find-match-unresolved',
+      scope?.kind,
+      scope?.id,
+      ...(jobId ? [jobId] : []),
+    ],
     enabled: Boolean(scope) && enabled,
     queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
-        `/api/v1/find-match/unresolved?${new URLSearchParams(scope ? { kind: scope.kind, id: scope.id } : {})}`,
+        `/api/v1/find-match/unresolved?${new URLSearchParams(scope ? { kind: scope.kind, id: scope.id, ...(jobId ? { jobId } : {}) } : {})}`,
         UnresolvedMatchListSchema,
         { signal },
       ),
   })
+}
+
+export function MatchAvailabilityAction({
+  input,
+  onSaved,
+  disabled,
+}: {
+  input: MatchAvailability
+  onSaved?: () => void
+  disabled?: boolean
+}) {
+  const { apiBaseUrl } = useConfig()
+  const client = useQueryClient()
+  const reopen = input.action === 'restore-automatic'
+  const change = useMutation({
+    retry: false,
+    mutationFn: () =>
+      fetchApiData(
+        apiBaseUrl,
+        '/api/v1/find-match/availability',
+        MatchAvailabilityResultSchema,
+        { method: 'POST', body: JSON.stringify(input) },
+      ),
+    onSuccess: () => {
+      onSaved?.()
+      void client.invalidateQueries({ queryKey: ['jobs'] })
+    },
+  })
+  return (
+    <>
+      <ConfirmAction
+        size="xs"
+        question={reopen ? 'Reopen this match?' : 'No match at this provider?'}
+        details={
+          reopen
+            ? 'Allow lookups again.'
+            : 'Skip this item at this provider until you reopen it in Matches → Decisions.'
+        }
+        disabled={disabled || change.isPending || change.isSuccess}
+        feedback={mutationFeedback(change, {
+          pending: 'Saving…',
+          success: reopen ? 'Reopened' : 'Saved',
+          error: 'Could not save',
+        })}
+        confirmLabel={reopen ? 'Reopen' : 'No match'}
+        onConfirm={() => change.mutate()}
+      >
+        {reopen ? 'Reopen' : 'No match at this provider'}
+      </ConfirmAction>
+      {change.isError && (
+        <Notice tone="danger">
+          {errorMessage(change.error, 'Could not save the decision.')}
+        </Notice>
+      )}
+    </>
+  )
 }
 
 /** The year of a provider date such as `2020`, `2020-05` or `2020-05-01`. */
@@ -135,12 +210,28 @@ export function FindMatch({
 }) {
   const { apiBaseUrl } = useConfig()
   const inputId = useId()
+  const client = useQueryClient()
+  const lookup =
+    context.lookup?.outcome === 'suggested' ? undefined : context.lookup
+  const preview = useMutation({
+    retry: false,
+    mutationFn: (input: AlbumCandidatePreviewInput) =>
+      fetchApiData(
+        apiBaseUrl,
+        '/api/v1/find-match/preview',
+        AlbumCandidatePreviewSchema,
+        {
+          method: 'POST',
+          body: JSON.stringify(input),
+        },
+      ),
+  })
   const [text, setText] = useState<string | null>(null)
   const stored = context.stored
   // The search asked for: none while stored candidates are listed, the
   // item's own text when `q` is absent, or what the owner typed.
   const [request, setRequest] = useState<{ q?: string } | null>(
-    stored.length ? null : {},
+    stored.length || lookup || context.canSearch === false ? null : {},
   )
   const search = useQuery({
     queryKey: [
@@ -191,6 +282,7 @@ export function FindMatch({
       if (result?.refreshError) return
       if (result?.job) context.onJob?.(result.job)
       context.chosen()
+      if (lookup) void client.invalidateQueries({ queryKey: ['jobs'] })
     },
   })
   const value = searchFieldValue(
@@ -199,68 +291,78 @@ export function FindMatch({
     search.data?.query,
     context.query,
   )
-  const items = search.data?.items ?? (request === null ? stored : [])
+  const items = request === null ? stored : (search.data?.items ?? [])
   const listedBy = (candidate: MatchCandidate) =>
     matchChoice(
       candidate,
-      search.data
+      request && search.data
         ? { query: search.data.query }
         : (context.storedOrigin ?? { origin: 'stored-candidates' }),
     )
   const searching = search.isFetching
-  const busy = searching || choose.isPending
+  const busy = searching || choose.isPending || preview.isPending
   return (
     <div className="data-stack">
-      <form
-        className="data-identifier"
-        onSubmit={(event) => {
-          event.preventDefault()
-          const q = value.trim().slice(0, 200)
-          if (!q || busy) return
-          choose.reset()
-          if (request?.q === q) void search.refetch()
-          else setRequest({ q })
-        }}
-      >
-        <Label htmlFor={inputId}>Search {label}</Label>
-        <Input
-          id={inputId}
-          value={value}
-          maxLength={200}
-          disabled={choose.isPending}
-          onChange={(event) => setText(event.target.value)}
-        />
-        <span className="ds-actions">
-          <Button
-            type="submit"
-            disabled={busy || !value.trim()}
-            feedback={mutationFeedback(
-              {
-                isPending: searching,
-                isError: search.isError,
-                isSuccess: search.isSuccess,
-              },
-              {
-                pending: 'Searching…',
-                success: search.data?.items.length
-                  ? `${search.data.items.length} matches`
-                  : 'No matches',
-                error: 'Search failed',
-              },
-            )}
-          >
-            Search
-          </Button>
-          <Button
-            type="button"
+      {lookup && <p className="ds-muted">{lookup.reason ?? lookup.outcome}</p>}
+      {context.canSearch !== false && (
+        <form
+          className="data-identifier"
+          onSubmit={(event) => {
+            event.preventDefault()
+            const q = value.trim().slice(0, 200)
+            if (!q || busy) return
+            choose.reset()
+            preview.reset()
+            if (request?.q === q) void search.refetch()
+            else setRequest({ q })
+          }}
+        >
+          <Label htmlFor={inputId}>Search {label}</Label>
+          <Input
+            id={inputId}
+            value={value}
+            maxLength={200}
             disabled={choose.isPending}
-            onClick={context.cancel}
-          >
-            Cancel
-          </Button>
-        </span>
-      </form>
-      {search.isError && !searching && (
+            onChange={(event) => setText(event.target.value)}
+          />
+          <span className="ds-actions">
+            <Button
+              type="submit"
+              disabled={busy || !value.trim()}
+              feedback={mutationFeedback(
+                {
+                  isPending: searching,
+                  isError: search.isError,
+                  isSuccess: search.isSuccess,
+                },
+                {
+                  pending: 'Searching…',
+                  success: search.data?.items.length
+                    ? `${search.data.items.length} matches`
+                    : 'No matches',
+                  error: 'Search failed',
+                },
+              )}
+            >
+              {lookup ? 'Search again' : 'Search'}
+            </Button>
+            <Button
+              type="button"
+              disabled={choose.isPending}
+              onClick={() => {
+                if (request && lookup) {
+                  setRequest(null)
+                  setText(null)
+                  preview.reset()
+                } else context.cancel()
+              }}
+            >
+              {request && lookup ? 'Saved candidates' : 'Cancel'}
+            </Button>
+          </span>
+        </form>
+      )}
+      {request && search.isError && !searching && (
         <Notice
           tone="danger"
           action={
@@ -304,6 +406,21 @@ export function FindMatch({
       ) : items.length ? (
         <List compact aria-label={`${label} candidates`}>
           {items.map((candidate) => {
+            const saved = StoredMatchCandidateSchema.safeParse(candidate).data
+            const reason =
+              saved?.reason ??
+              (request === null
+                ? (lookup?.reason ?? lookup?.outcome)
+                : undefined)
+            const tracks =
+              scope.kind === 'album'
+                ? AlbumCandidatePreviewInputSchema.safeParse({
+                    albumId: scope.id,
+                    provider,
+                    referenceType: candidate.referenceType,
+                    externalId: candidate.externalId,
+                  }).data
+                : undefined
             const chosen = choose.variables?.candidate
             const pending =
               choose.isPending &&
@@ -337,6 +454,8 @@ export function FindMatch({
                 by={[
                   candidate.subtitle,
                   candidateYear(candidate.releaseDate),
+                  saved?.type,
+                  saved?.reason,
                   candidate.current ? 'Current' : null,
                 ]
                   .filter(Boolean)
@@ -360,8 +479,20 @@ export function FindMatch({
                         </a>
                       </Button>
                     )}
-                    <Button
+                    <ConfirmAction
                       size="xs"
+                      confirm={Boolean(reason)}
+                      question={`Choose ${candidate.title}?`}
+                      details={[
+                        candidate.subtitle,
+                        candidateYear(candidate.releaseDate),
+                        saved?.type,
+                        reason,
+                        'This identifier skips automatic verification.',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                      confirmLabel="Choose"
                       disabled={
                         busy || candidate.current || Boolean(chooseUnavailable)
                       }
@@ -370,8 +501,8 @@ export function FindMatch({
                           ? 'Stored now'
                           : (chooseUnavailable ?? undefined)
                       }
-                      aria-label={`Choose ${candidate.title}`}
-                      onClick={() =>
+                      ariaLabel={`Choose ${candidate.title}`}
+                      onConfirm={() =>
                         choose.mutate({ candidate, match: listedBy(candidate) })
                       }
                       feedback={
@@ -385,14 +516,88 @@ export function FindMatch({
                       }
                     >
                       Choose
-                    </Button>
+                    </ConfirmAction>
                   </span>
                 }
-              />
+              >
+                {tracks && (
+                  <Button
+                    size="xs"
+                    variant="link"
+                    onClick={() => preview.mutate(tracks)}
+                    disabled={busy}
+                    aria-label={`Preview tracks for ${candidate.title}`}
+                  >
+                    Preview tracks
+                  </Button>
+                )}
+              </ListRow>
             )
           })}
         </List>
       ) : null}
+      {preview.isPending && <p role="status">Loading tracks…</p>}
+      {preview.isError && (
+        <Notice tone="danger">
+          {errorMessage(preview.error, 'Could not preview tracks.')}
+        </Notice>
+      )}
+      {preview.data && (
+        <div className="data-stack">
+          <strong>
+            {preview.data.title} · {preview.data.artists.join(', ')} ·{' '}
+            {formatItemCount(preview.data.trackCount, {
+              one: 'track',
+              other: 'tracks',
+            })}
+          </strong>
+          <ol>
+            {preview.data.tracks.map((track) => (
+              <li key={track.position}>
+                {track.title} ·{' '}
+                {formatTrackLength(
+                  track.durationSec === null ? null : track.durationSec * 1000,
+                )}
+              </li>
+            ))}
+          </ol>
+          <Button size="xs" onClick={() => preview.reset()}>
+            Close preview
+          </Button>
+        </div>
+      )}
+      {lookup && scope.kind !== 'track' && (
+        <div className="ds-actions">
+          {context.enterIdentifier ? (
+            <Button size="xs" onClick={context.enterIdentifier}>
+              Enter identifier
+            </Button>
+          ) : (
+            <Button size="xs" asChild>
+              <DetailLink
+                kind={scope.kind}
+                id={scope.id}
+                onClick={context.cancel}
+                tab="sources"
+                view={{ sourceProvider: provider, sourceMode: 'edit' }}
+              >
+                Enter identifier
+              </DetailLink>
+            </Button>
+          )}
+          <MatchAvailabilityAction
+            input={{
+              action: 'no-match',
+              kind: scope.kind,
+              id: scope.id,
+              jobId: lookup.jobId,
+              provider,
+            }}
+            disabled={busy}
+            onSaved={context.chosen}
+          />
+        </div>
+      )}
     </div>
   )
 }

@@ -4,7 +4,6 @@ import { JobStatusIndicator } from './job-indicator'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  ArtistEnrichmentInputSchema,
   ArtistProfileProviderSchema,
   ArtistProviderIdSchema,
   type ArtistIdentifier,
@@ -12,17 +11,15 @@ import {
   type ArtistProviderSnapshot,
 } from '@repo/schemas/artist-profiles'
 import type { EntityRelationship } from '@repo/schemas/entity-relationships'
-import type { MatchChoice } from '@repo/schemas/match-decisions'
-import { JobSchema } from '@repo/schemas/job'
 import type { ProviderSummary } from '@repo/schemas/provider'
 import { Notice } from '@repo/ui/components/ds/feedback'
 import { Pill, Pills } from '@repo/ui/components/ds/pill'
 import { Button, mutationFeedback } from '@repo/ui/components/ui/button'
 import { Input } from '@repo/ui/components/ui/input'
 import { Label } from '@repo/ui/components/ui/label'
-import { fetchApiData } from '@/utils/api'
 import {
   artistProviderLabel,
+  queueArtistRefresh,
   supportsArtistEnrichment,
 } from '@/utils/artist-providers'
 import { useDetailView } from './detail-inspector-context'
@@ -84,30 +81,6 @@ export function ArtistProfileLinks({
       })
   }
   return <ServiceIconLinks links={links} />
-}
-
-function queueArtistRefresh(
-  apiBaseUrl: string,
-  id: string,
-  provider: ArtistProviderId,
-  providerArtistId?: string,
-  match?: MatchChoice,
-) {
-  return fetchApiData(
-    apiBaseUrl,
-    `/api/v1/artists/${encodeURIComponent(id)}/enrichment`,
-    JobSchema,
-    {
-      method: 'POST',
-      body: JSON.stringify(
-        ArtistEnrichmentInputSchema.parse({
-          provider,
-          providerArtistId,
-          match,
-        }),
-      ),
-    },
-  )
 }
 
 function ArtistIdentifierEditor({
@@ -318,35 +291,35 @@ export function ArtistProfileSources({
             />
           )
         : undefined,
-      findMatch:
-        configured && ArtistProfileProviderSchema.safeParse(provider).success
-          ? (context) => (
-              <FindMatch
-                scope={{ kind: 'artist', id }}
-                provider={provider}
-                label={label}
-                context={context}
-                chooseUnavailable={
-                  context.canRefresh ? undefined : 'Cannot refresh now'
-                }
-                choosePending="Requesting refresh…"
-                onChoose={async (candidate, match) => {
-                  const job = await queueArtistRefresh(
-                    apiBaseUrl,
-                    id,
-                    provider,
-                    candidate.externalId,
-                    match,
-                  )
-                  void Promise.all([
-                    client.invalidateQueries({ queryKey: ['jobs'] }),
-                    client.invalidateQueries({ queryKey: ['job-activity'] }),
-                  ])
-                  return { job }
-                }}
-              />
-            )
-          : undefined,
+      storedOnly: !ArtistProfileProviderSchema.safeParse(provider).success,
+      findMatch: configured
+        ? (context) => (
+            <FindMatch
+              scope={{ kind: 'artist', id }}
+              provider={provider}
+              label={label}
+              context={context}
+              chooseUnavailable={
+                context.canRefresh ? undefined : 'Cannot refresh now'
+              }
+              choosePending="Requesting refresh…"
+              onChoose={async (candidate, match) => {
+                const job = await queueArtistRefresh(
+                  apiBaseUrl,
+                  id,
+                  provider,
+                  candidate.externalId,
+                  match,
+                )
+                void Promise.all([
+                  client.invalidateQueries({ queryKey: ['jobs'] }),
+                  client.invalidateQueries({ queryKey: ['job-activity'] }),
+                ])
+                return { job }
+              }}
+            />
+          )
+        : undefined,
       href: catalog.data?.some(({ id }) => id === provider)
         ? providerHref(provider)
         : undefined,

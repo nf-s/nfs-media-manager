@@ -50,9 +50,12 @@ export function ConfirmAction({
   const trigger = useRef<HTMLButtonElement>(null)
   const panel = useRef<HTMLDivElement>(null)
   const cancel = useRef<HTMLButtonElement>(null)
-  const [mounted, setMounted] = useState(false)
+  const [portal, setPortal] = useState<HTMLElement | null>(null)
   const [open, setOpen] = useState(false)
-  useEffect(() => setMounted(true), [])
+  useEffect(() => {
+    // A modal dialog makes popovers mounted outside it inert.
+    setPortal(trigger.current?.closest('dialog') ?? document.body)
+  }, [confirm])
   useEffect(() => {
     if (!open) return
     function position() {
@@ -111,7 +114,7 @@ export function ConfirmAction({
       >
         {children}
       </Button>
-      {mounted &&
+      {portal &&
         createPortal(
           <div
             ref={panel}
@@ -153,7 +156,7 @@ export function ConfirmAction({
               </Button>
             </span>
           </div>,
-          document.body,
+          portal,
         )}
     </>
   )

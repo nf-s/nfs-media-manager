@@ -4,6 +4,8 @@ const mocks = vi.hoisted(() => ({
   session: vi.fn(),
   search: vi.fn(),
   unresolved: vi.fn(),
+  review: vi.fn(),
+  availability: vi.fn(),
   preview: vi.fn(),
   chooseCore: vi.fn(),
   dismissCore: vi.fn(),
@@ -19,6 +21,10 @@ vi.mock('@/lib/auth', () => ({ auth: { api: { getSession: mocks.session } } }))
 vi.mock('@/services/find-match', () => ({
   searchMatchCandidates: mocks.search,
   listUnresolvedMatches: mocks.unresolved,
+}))
+vi.mock('@/services/match-review', () => ({
+  listNeedsMatch: mocks.review,
+  setMatchAvailability: mocks.availability,
 }))
 vi.mock('@/services/album-candidate-preview', () => ({
   previewAlbumCandidate: mocks.preview,
@@ -66,6 +72,38 @@ describe('find match API', () => {
     ).toBe(403)
     expect(mocks.search).not.toHaveBeenCalled()
     expect(mocks.unresolved).not.toHaveBeenCalled()
+  })
+
+  it('requires a failed job or a specific decision to change provider availability', async () => {
+    const request = (body: unknown) =>
+      findMatch.request('/availability', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          origin: 'http://localhost:3001',
+        },
+        body: JSON.stringify(body),
+      })
+    expect(
+      (
+        await request({
+          action: 'no-match',
+          kind: 'album',
+          id: 'item',
+          provider: 'discogs',
+        })
+      ).status,
+    ).toBe(422)
+    expect(mocks.availability).not.toHaveBeenCalled()
+    const input = { action: 'restore-automatic', decisionId: 'decision' }
+    mocks.availability.mockResolvedValue({ decisionId: 'reopened' })
+    expect((await request(input)).status).toBe(200)
+    expect(mocks.availability).toHaveBeenCalledWith(input, 'owner')
+    mocks.session.mockResolvedValue(null)
+    expect((await request(input)).status).toBe(401)
+    expect((await findMatch.request('/needs-match?kind=artist')).status).toBe(
+      401,
+    )
   })
 
   it('validates input before calling the service', async () => {

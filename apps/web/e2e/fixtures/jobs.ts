@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test'
 import { JobSchema, JobEntryPageSchema } from '@repo/schemas/job'
 
 const createdAt = '2026-01-01T00:00:00.000Z'
-function queuedJob(id: string) {
+export function queuedJob(id: string) {
   return JobSchema.parse({
     id,
     provider: 'fixture',

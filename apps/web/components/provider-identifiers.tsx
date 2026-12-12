@@ -4,7 +4,7 @@ import { useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { z } from 'zod'
 import type { ProviderSummary } from '@repo/schemas/provider'
-import type { Job } from '@repo/schemas/job'
+import { JobSchema, type Job } from '@repo/schemas/job'
 import {
   AlbumDetailSchema,
   FilmDetailSchema,
@@ -30,10 +30,25 @@ import { FindMatch, type FindMatchContext } from './find-match'
 import { errorMessage } from './lastfm-sync'
 import { useConfig } from './providers'
 
+type MediaTarget = Pick<AlbumDetail | FilmDetail, 'id' | 'mediaType'>
+
+export function queueMediaRefresh(
+  apiBaseUrl: string,
+  id: string,
+  provider: string,
+) {
+  return fetchApiData(
+    apiBaseUrl,
+    `/api/v1/media/${encodeURIComponent(id)}/rescrape`,
+    JobSchema,
+    { method: 'POST', body: JSON.stringify({ provider }) },
+  )
+}
+
 /** Stores an identifier for an album or film; it wins over scraped ones. */
 function saveMediaIdentifier(
   apiBaseUrl: string,
-  item: AlbumDetail | FilmDetail,
+  item: MediaTarget,
   override: z.infer<typeof ProviderReferenceOverrideSchema>,
   match: MatchChoice,
 ) {
@@ -50,7 +65,7 @@ function saveMediaIdentifier(
 
 /** Films share IMDb and TMDb identifiers across providers. */
 function identifierProvider(
-  item: AlbumDetail | FilmDetail,
+  item: MediaTarget,
   id: string,
   referenceType: string,
 ) {
@@ -71,7 +86,7 @@ export function MediaFindMatch({
   onSaved,
   onRefresh,
 }: {
-  item: AlbumDetail | FilmDetail
+  item: MediaTarget
   provider: string
   label: string
   context: FindMatchContext

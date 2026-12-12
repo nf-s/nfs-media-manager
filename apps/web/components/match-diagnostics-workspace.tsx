@@ -1,6 +1,7 @@
 'use client'
 
 import { ResultSection } from './result-feedback'
+import { MatchReview, MatchViews } from './match-review'
 import { ReadButton } from '@/components/read-button'
 import { useDeferredValue, useEffect, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
@@ -612,6 +613,16 @@ export default function MatchDiagnosticsWorkspace({
 }: {
   library: LibraryView
 }) {
+  const view = useSearchParams().get('matchView')
+  if (
+    library !== 'subscription' &&
+    (view === 'decisions' || (view === 'needs' && library !== 'track'))
+  )
+    return <MatchReview key={library + view} kind={library} view={view} />
+  return <Diagnostics library={library} />
+}
+
+function Diagnostics({ library }: { library: LibraryView }) {
   const { apiBaseUrl } = useConfig()
   const inspector = useDetailInspector()
   const client = useQueryClient()
@@ -1104,6 +1115,7 @@ export default function MatchDiagnosticsWorkspace({
       aria-label={title}
     >
       <PageHead title={title} actions={<SystemLibrarySelect tab="matches" />} />
+      <MatchViews library={library} view="diagnostics" />
       {duplicateReviewSummary}
       {tracks ? (
         <TrackMatchesToolbar

@@ -1535,6 +1535,30 @@ async function main() {
     !s12
   )
     throw new Error('Not enough scraped albums')
+  const savedCandidate = (
+    title: string,
+    referenceType: string,
+    url: string,
+  ): JsonRecord => ({
+    stage: 'match.candidates',
+    evidence: {
+      reason: 'title-mismatch',
+      total: 1,
+      candidates: [
+        {
+          referenceType,
+          externalId: url,
+          title,
+          credits: ['Fixture Artist'],
+          year: 2003,
+          type: 'Album',
+          url,
+          reason: 'title-mismatch',
+          plausible: true,
+        },
+      ],
+    },
+  })
   await addJob({
     provider: 'serply',
     status: 'failed',
@@ -1554,6 +1578,11 @@ async function main() {
                   mediaItemId: s0.id,
                 }),
                 diagnostics: [
+                  savedCandidate(
+                    'Fixture Edition',
+                    'rym-url',
+                    'https://rateyourmusic.com/release/album/fixture-artist/fixture-edition/',
+                  ),
                   {
                     stage: 'search.candidates',
                     evidence: {
@@ -1592,11 +1621,20 @@ async function main() {
             {
               level: 'error',
               message: 'ProviderItemNotFoundError: Album not found',
-              metadata: failure('Album not found', {
-                classification: 'not-found',
-                status: 404,
-                mediaItemId: s2.id,
-              }),
+              metadata: {
+                ...failure('Album not found', {
+                  classification: 'not-found',
+                  status: 404,
+                  mediaItemId: s2.id,
+                }),
+                diagnostics: [
+                  savedCandidate(
+                    'Fixture Release',
+                    'url',
+                    'https://www.last.fm/music/Fixture+Artist/Fixture+Release',
+                  ),
+                ],
+              },
               at: finishedAt,
             },
           ]

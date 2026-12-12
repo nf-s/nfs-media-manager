@@ -26,6 +26,12 @@ An artist filter on a merged artist reads as the artist it was merged into.
 
 ## Albums, artists and films
 
+Select **Needs match** to review the latest unresolved lookups. Filter by provider and reason, then open an item to compare its identity with the saved candidates. Choosing a candidate shows the reason for review before confirmation and moves to the next result. The failed job and the provider's **Sources** row also show saved candidates without a new search. **Search again** requests new results. **Preview tracks** requests the track list for a supported album candidate without changing the match.
+
+**No match at this provider** takes the item out of review and blocks further lookups at that provider. In **Decisions**, open the item and select **Reopen** to allow another attempt. Reopening does not start a job. Each decision keeps the library and selected identities, its origin, and any candidate evidence the failed job supplied, even after the job's logs expire.
+
+For ambiguous artists, **Choose recording matches** is available only where library track credits point to a single candidate. Open the row for the supporting recordings. Each selection is checked again before its artist job is saved. The batch stops at the first unconfirmed request.
+
 Open a provider cell to inspect its Sources row. Use **Find match** where provider search is available, or edit the provider identifier. A corrected identifier takes effect on the next successful lookup. Until then the table can still show the previous response. Albums also have a Last.fm listening column for the artist and release names on linked scrobbles. Use the album's Last.fm linking tools to correct a group.
 
 For an album catalog that returns a title and artist list on the record itself, Matches can display those fields when the returned ID agrees with the snapshot’s selected catalog reference.

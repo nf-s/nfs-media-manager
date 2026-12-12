@@ -138,7 +138,7 @@ describe('candidates a job kept', () => {
     expect(result.candidates).toEqual([
       {
         rank: 1,
-        referenceType: null,
+        referenceType: 'group',
         externalId: '101',
         title: 'Fixture Album (Native Title)',
         credits: ['Fixture Artist'],
@@ -150,7 +150,7 @@ describe('candidates a job kept', () => {
       },
       {
         rank: 2,
-        referenceType: null,
+        referenceType: 'group',
         externalId: '102',
         title: 'Another Album',
         credits: [],

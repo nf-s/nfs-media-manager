@@ -1,5 +1,9 @@
 import { z } from 'zod'
-import { PaginatedDataSchema, PaginationQuerySchema } from './common'
+import {
+  DirectionSchema,
+  PaginatedDataSchema,
+  PaginationQuerySchema,
+} from './common'
 
 /**
  * What a manual matching decision was made about. A library item is named by
@@ -22,10 +26,7 @@ export type MatchDecisionSubjectKind = z.infer<
   typeof MatchDecisionSubjectKindSchema
 >
 
-/**
- * What the owner decided. `no-match` is reserved for "no match at this
- * provider"; nothing writes it yet.
- */
+/** What the owner decided. */
 export const MatchDecisionActionSchema = z.enum([
   /** Chose one of the records listed for the subject. */
   'choose-candidate',
@@ -190,7 +191,7 @@ export const MatchChoiceSchema = z
       'identifier',
       'bulk-review',
     ]),
-    /** Only with `job-candidates`. */
+    /** The original failed lookup for a single or bulk candidate choice. */
     jobId: z.string().trim().min(1).max(100).optional(),
     /** The text of the search that listed the candidate. */
     query: z.string().trim().min(1).max(200).optional(),
@@ -204,10 +205,14 @@ export const MatchChoiceSchema = z
       .optional(),
   })
   .strict()
-  .refine(({ origin, jobId }) => !jobId || origin === 'job-candidates', {
-    path: ['jobId'],
-    message: 'A job is named only for candidates that job kept.',
-  })
+  .refine(
+    ({ origin, jobId }) =>
+      !jobId || origin === 'job-candidates' || origin === 'bulk-review',
+    {
+      path: ['jobId'],
+      message: 'A job is named only for candidates that job kept.',
+    },
+  )
 export type MatchChoice = z.infer<typeof MatchChoiceSchema>
 
 export const MatchDecisionSchema = z.object({
@@ -248,6 +253,19 @@ export type MatchDecision = z.infer<typeof MatchDecisionSchema>
 const filter = z.string().trim().min(1).max(200).optional()
 
 export const MatchDecisionListQuerySchema = PaginationQuerySchema.extend({
+  q: filter,
+  sortBy: z
+    .enum([
+      'item',
+      'provider',
+      'step',
+      'reason',
+      'action',
+      'candidates',
+      'when',
+    ])
+    .optional(),
+  direction: DirectionSchema.optional(),
   provider: filter,
   step: filter,
   /** The matcher's reason code, such as `title-mismatch`. */
