@@ -279,10 +279,36 @@ describe('AI API', () => {
     ])
   })
 
+  it('forwards a playlist search and returns the directory plan', async () => {
+    mockAppSession(true)
+    const input = {
+      mediaType: 'playlist',
+      text: 'Series with at least ten members',
+    }
+    const result = {
+      plan: {
+        q: '',
+        filters: [{ field: 'type', value: 'series', mode: 'required' }],
+        columnRanges: { count: { min: 10 } },
+        sortBy: 'count',
+        direction: 'desc',
+      },
+      explanation: 'Series with at least ten members.',
+      assumptions: [],
+      warnings: [],
+    }
+    search.mockResolvedValueOnce(result)
+    const { default: app } = await import('@/app')
+    const response = await app.request('/api/v1/ai/search', jsonRequest(input))
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ data: result })
+    expect(search).toHaveBeenCalledWith(input)
+  })
+
   it.each([
     { mediaType: 'book', text: 'Albums' },
     { mediaType: 'youtube', text: 'Videos' },
-    { mediaType: 'playlist', text: 'Playlists' },
+    { mediaType: 'playlists', text: 'Playlists' },
     { mediaType: 'album', text: ' ' },
     { mediaType: 'album', text: 'x'.repeat(2001) },
     { mediaType: 'album', text: 'Albums', sql: 'select 1' },
