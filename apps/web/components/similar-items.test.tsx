@@ -650,6 +650,31 @@ test('a failed lookup and a failed read show Failed from their jobs, with Read a
   assert.doesNotMatch(buttonTag(read, 'Read again from TIDAL'), /disabled=""/)
 })
 
+test('a failed refresh keeps failed lookup indicators for the displayed list only', () => {
+  const saved = new Date(Date.parse(createdAt) + 60_000).toISOString()
+  const later = new Date(Date.parse(saved) + 60_000).toISOString()
+  const values = {
+    readAt: saved,
+    job: { ...job('failed'), createdAt: later, finishedAt: later },
+    lookupJobs: {
+      sonovault: job('failed'),
+      spotify: {
+        ...job('failed'),
+        jobId: 'saved-lookup',
+        createdAt: saved,
+        finishedAt: saved,
+      },
+    },
+  }
+  for (const html of [
+    body(values),
+    trackTab(unmatchedTidal, lastfmSimilar(values)),
+  ]) {
+    assert.match(html, opens('Failed', 'Spotify lookup'))
+    assert.doesNotMatch(html, /Sonovault lookup/)
+  }
+})
+
 test('a failed lookup from an earlier read is not shown under a newer read', () => {
   const later = new Date(Date.parse(createdAt) + 60_000).toISOString()
   const newerRead = { ...job('succeeded'), createdAt: later }
