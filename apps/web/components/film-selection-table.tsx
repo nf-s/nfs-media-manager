@@ -4,7 +4,12 @@ import { JobStatusIndicator } from './job-indicator'
 import { ResultButton, ResultSection, useResultAction } from './result-feedback'
 
 import { ReadButton } from '@/components/read-button'
-import { DetailLink } from './detail-link'
+import {
+  MediaBrowseValue,
+  mediaColumnLabel,
+  mediaColumnWidth,
+} from './media-browse-cells'
+import { MediaTableTitle, mediaPlayGroup } from './media-browse-views'
 import { useRouter } from 'next/navigation'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
@@ -14,11 +19,10 @@ import {
 } from '@tanstack/react-query'
 import {
   type BrowseField,
-  type BrowseValues,
+  type BrowseFilter,
   filmBrowseFields,
   albumBrowseFields,
-  formatBrowseValue,
-  getBrowseValues,
+  filmIdentificationStatus,
 } from '@repo/schemas/browse'
 import {
   ProviderFreshnessFilterSchema,
@@ -329,8 +333,8 @@ function SelectionTable({
   const columns = useTableColumns(`${mediaType}-metadata-selection`, [
     ...available.map((field) => ({
       key: field.key,
-      label: field.label,
-      width: selectionFieldWidth(field),
+      label: mediaColumnLabel(field),
+      width: mediaColumnWidth(field),
       fill: field.key === 'title',
       defaultVisible: [
         'title',
@@ -450,6 +454,19 @@ function SelectionTable({
     setBrowseFilters(next)
     clear()
   }
+  function addFilter(filter: BrowseFilter) {
+    if (queue.isPending) return
+    changeFilters({
+      ...browseFilters,
+      filters: [
+        ...filters.filter(
+          (f) => f.field !== filter.field || f.value !== filter.value,
+        ),
+        filter,
+      ],
+    })
+    setDraft('')
+  }
   function applyScope(updates: Record<string, string | null>) {
     if (queue.isPending) return
     const settings = new URLSearchParams(view.params)
@@ -473,6 +490,8 @@ function SelectionTable({
   const now = new Date()
   const noun = mediaType === 'album' ? 'Album' : 'Film'
   const browseHref = embeddedBrowseHref(plural, {}, params)
+  const filterHref = (filter: BrowseFilter) =>
+    browseFilterHref(browseHref, [...filters, filter])
   return (
     <ResultSection
       as="div"
@@ -533,22 +552,9 @@ function SelectionTable({
               disabled: queue.isPending,
               onFocus: facets.activate,
               onValueChange: setDraft,
-              filterHref: (filter) =>
-                browseFilterHref(browseHref, [...filters, filter]),
+              filterHref,
               searchHref: (value) => browseSearchHref(browseHref, { q: value }),
-              onAddFilter: (filter) => {
-                changeFilters({
-                  ...browseFilters,
-                  filters: [
-                    ...filters.filter(
-                      (f) =>
-                        f.field !== filter.field || f.value !== filter.value,
-                    ),
-                    filter,
-                  ],
-                })
-                setDraft('')
-              },
+              onAddFilter: addFilter,
               onApplyText: (value) => {
                 changeFilters({ ...browseFilters, q: value })
                 setDraft('')
@@ -676,12 +682,12 @@ function SelectionTable({
                 <SecondaryTableHead
                   key={field.key}
                   sortKey={field.key}
-                  label={field.label}
+                  label={mediaColumnLabel(field)}
                   sortBy={sortBy}
                   direction={direction}
                   onSort={sort}
                   disabled={queue.isPending}
-                  align={field.type === 'number' ? 'end' : undefined}
+                  align={field.type === 'text' ? undefined : 'end'}
                   sticky={field.key === 'title' ? selectionWidth : undefined}
                   stickyEdge={field.key === 'title'}
                   resizer={columns.resizer(field.key)}
@@ -795,7 +801,6 @@ function SelectionTable({
                 window={films}
                 colSpan={columns.count + 1}
                 renderRow={(item) => {
-                  const values: BrowseValues = getBrowseValues(item)
                   return (
                     <TableRow
                       key={item.id}
@@ -827,30 +832,49 @@ function SelectionTable({
                       {visible.map((field) => (
                         <TableCell
                           key={field.key}
-                          title={formatBrowseValue(field, values[field.key])}
-                          align={field.type === 'number' ? 'end' : undefined}
+                          title={
+                            field.key === 'dateAdded'
+                              ? item.dateAddedSource
+                              : undefined
+                          }
+                          align={field.type === 'text' ? undefined : 'end'}
                           sticky={
                             field.key === 'title' ? selectionWidth : undefined
                           }
                           stickyEdge={field.key === 'title'}
                         >
                           {field.key === 'title' ? (
-                            <span className="ds-cell-id">
-                              <DetailLink
-                                kind={mediaType}
-                                id={item.id}
-                                className="ds-cell-title"
-                              >
-                                {item.title}
-                              </DetailLink>
-                              {item.inLibrary === false && (
-                                <span className="ds-muted">
-                                  Outside library
-                                </span>
-                              )}
-                            </span>
+                            <MediaTableTitle
+                              item={{
+                                kind: item.mediaType,
+                                id: item.id,
+                                title: item.title,
+                                artworkUrl: item.artworkUrl,
+                              }}
+                              notes={
+                                <>
+                                  {item.inLibrary === false && (
+                                    <span className="ds-muted">
+                                      Outside library
+                                    </span>
+                                  )}
+                                  {item.mediaType === 'film' &&
+                                    filmIdentificationStatus(
+                                      item.providerReferences,
+                                    ) === 'Needs ID' && (
+                                      <Pill tone="attention">Needs ID</Pill>
+                                    )}
+                                </>
+                              }
+                              play={mediaPlayGroup(item, 'row')}
+                            />
                           ) : (
-                            formatBrowseValue(field, values[field.key])
+                            <MediaBrowseValue
+                              item={item}
+                              field={field}
+                              onFilter={addFilter}
+                              filterHref={filterHref}
+                            />
                           )}
                         </TableCell>
                       ))}

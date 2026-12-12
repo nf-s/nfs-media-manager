@@ -49,7 +49,6 @@ import { Section, KeyValues } from '@repo/ui/components/ds/facts'
 import { Notice } from '@repo/ui/components/ds/feedback'
 import { RowValue } from '@repo/ui/components/ds/list-row'
 import { EmptyValue, Pill } from '@repo/ui/components/ds/pill'
-import { BrowseActions } from '@repo/ui/components/ds/play'
 import { Button } from '@repo/ui/components/ui/button'
 import { Input } from '@repo/ui/components/ui/input'
 import { TabsContent } from '@repo/ui/components/ui/tabs'
@@ -100,7 +99,7 @@ import { useConfig } from './providers'
 import { CreatorDetailState } from './creator-detail-state'
 import { DetailMore } from './detail-more'
 import { BrowseFilterMenu } from './browse-filter-menu'
-import { libraryAddMenuItem, libraryItemMore } from './item-more'
+import { libraryAddMenuItem } from './item-more'
 import { DetailArt, useDetailTab } from './detail-frame'
 import { PlaylistDetailTabs } from './playlist-detail-tabs'
 import { ListeningTrend } from './listening-trend'
@@ -129,7 +128,12 @@ import {
 } from './secondary-table'
 import { ServiceAnchor } from './service-icon-links'
 import { BrowseFilterPill, BrowseTagBadges } from './browse-controls'
-import { MediaCard, MediaListRow, MediaTableTitle } from './media-browse-views'
+import {
+  MediaCard,
+  MediaListRow,
+  MediaTableTitle,
+  mediaPlayGroup,
+} from './media-browse-views'
 import { albumListMaximum, albumPlays, scrobbleMeter } from './listening-meters'
 import { MediaListHead } from './library-playlist-detail'
 import {
@@ -143,7 +147,6 @@ import {
   mediaColumnWidth,
   mediaCreatorCredits,
 } from './media-browse-cells'
-import { AlbumInlinePlayButton, TilePlayControls } from './play-controls'
 import { usePlayback } from './playback-provider'
 import { useDetailListFiltering } from './track-browse-items'
 import {
@@ -834,14 +837,7 @@ function CollectionContent({
 
   /** The Browse play group: Play, Add to queue and More for an album; More alone for a film. */
   function playGroup(row: CollectionRow, place: 'tile' | 'row') {
-    const item = row.browseItem
-    if (!item) return null
-    if (item.mediaType === 'film') {
-      const more = libraryItemMore('films', item)
-      return more ? <BrowseActions place={place}>{more}</BrowseActions> : null
-    }
-    const Controls = place === 'tile' ? TilePlayControls : AlbumInlinePlayButton
-    return <Controls album={item} more={libraryItemMore('albums', item)} />
+    return row.browseItem ? mediaPlayGroup(row.browseItem, place) : null
   }
 
   function playing({ browseItem: item }: CollectionRow) {

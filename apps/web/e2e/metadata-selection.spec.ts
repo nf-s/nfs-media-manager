@@ -3,6 +3,39 @@ import { applyFieldFilter, readCount, selectRows, urlFilters } from './preview'
 
 const trackCount = /^[\d,]+ tracks$/
 
+for (const library of ['album', 'film']) {
+  test(`Metadata uses Browse titles and actions beside ${library} selection`, async ({
+    page,
+  }) => {
+    await page.goto(`/jobs/metadata?mediaType=${library}`)
+    const table = page.getByRole('table', {
+      name: library === 'album' ? 'Albums to scrape' : 'Films to scrape',
+    })
+    const row = table
+      .locator('tbody tr')
+      .filter({ has: page.locator('a.browse-thumb-link') })
+      .first()
+    const title = row.locator('a.ds-cell-title')
+    await expect(title).toBeVisible()
+    const href = await title.getAttribute('href')
+    if (!href) throw new Error('Missing detail link')
+    await expect(row.locator('a.browse-thumb-link')).toHaveAttribute(
+      'href',
+      href,
+    )
+    await expect(row.locator('[data-place="row"]')).toBeVisible()
+    const checkbox = row.getByRole('checkbox')
+    await checkbox.check()
+    await expect(checkbox).toBeChecked()
+    const review = page.getByRole('button', {
+      name: /^Review [\d,]+ metadata jobs$/,
+    })
+    await expect(review).toBeVisible()
+    await checkbox.uncheck()
+    await expect(review).toBeHidden()
+  })
+}
+
 test('Metadata selection filters tracks by a field, selects rows and keeps the filter on reload', async ({
   page,
 }) => {

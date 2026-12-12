@@ -265,6 +265,8 @@ test('album selection renders artists and provider freshness with no initial sel
   assert.match(html, /Never/)
   assert.match(html, /Select all loaded albums/)
   assert.match(html, /href="\/albums\/album-1"/)
+  assert.match(html, /class="browse-thumb-link"/)
+  assert.match(html, /<span class="ds-play" data-place="row">/)
   assert.match(html, /Needs ID for Music metadata/)
   assert.doesNotMatch(html, /aria-label="Select First album" checked/)
   // The selection bar, with providers and Review, appears once rows are selected.
@@ -308,6 +310,10 @@ test('both metadata tables distinguish legacy imports and offer a multiselect he
     assert.equal(rows.length, 3)
     assert.match(rows[1] ?? '', /<td>Yes<\/td>/)
     assert.match(rows[2] ?? '', /<td>No<\/td>/)
+    for (const row of rows.slice(1)) {
+      assert.match(row, /class="browse-thumb-link"/)
+      assert.match(row, /data-place="row"/)
+    }
     for (const row of rows.slice(1))
       assert.match(
         row,

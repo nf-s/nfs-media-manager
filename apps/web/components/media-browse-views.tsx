@@ -3,9 +3,13 @@
 import type { HTMLAttributes, ReactNode } from 'react'
 import { Card, CardTitle } from '@repo/ui/components/ds/card'
 import { ListRow, RowTitle } from '@repo/ui/components/ds/list-row'
+import { BrowseActions } from '@repo/ui/components/ds/play'
 import type { DetailTarget } from '@/utils/detail-inspector'
 import { DetailLink } from './detail-link'
 import { MediaArt, MediaThumb } from './media-artwork'
+import { libraryItemMore } from './item-more'
+import type { MediaBrowseItem } from './media-browse-cells'
+import { AlbumInlinePlayButton, TilePlayControls } from './play-controls'
 
 /**
  * The card, list row and table title cell of Albums and Films Browse. Every
@@ -86,6 +90,16 @@ export function MediaThumbLink({
   ) : (
     thumb
   )
+}
+
+/** Standard actions for an embedded album or film without a playback sequence. */
+export function mediaPlayGroup(item: MediaBrowseItem, place: 'tile' | 'row') {
+  if (item.mediaType === 'film') {
+    const more = libraryItemMore('films', item)
+    return more ? <BrowseActions place={place}>{more}</BrowseActions> : null
+  }
+  const Controls = place === 'tile' ? TilePlayControls : AlbumInlinePlayButton
+  return <Controls album={item} more={libraryItemMore('albums', item)} />
 }
 
 export function MediaCard({
