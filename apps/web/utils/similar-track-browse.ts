@@ -203,7 +203,7 @@ export function similarTrackPlayback(
   const { item } = row
   const spotifyTrackId = playedSpotifyTrackId(similarPlaybackTrack(row))
   const similar: TrackPlaybackSimilar | undefined =
-    'playlistEntryKey' in item
+    'playlistEntryKey' in item || row.explore?.playlistTracks !== undefined
       ? undefined
       : isLastfmSimilarItem(item)
         ? { source: 'lastfm', seedId, key: item.lastfmPath }
@@ -429,7 +429,8 @@ export function getSimilarBrowseValues(
       : {}),
     ...(row.explore
       ? {
-          [similarEvidenceField.key]: row.explore.sources,
+          [similarEvidenceField.key]:
+            row.explore.playlistTracks ?? row.explore.sources,
           [similarLinksField.key]: row.explore.links,
         }
       : {}),

@@ -1,6 +1,8 @@
 'use client'
 
 import {
+  createContext,
+  useContext,
   useDeferredValue,
   useEffect,
   useId,
@@ -17,6 +19,7 @@ import type {
   LibraryPlaylistDuplicates,
   LibraryPlaylistEntryCheck,
   LibraryPlaylistSummary,
+  RecentPlaylists,
 } from '@repo/schemas/library-playlists'
 import {
   Button,
@@ -73,6 +76,13 @@ const PAGE_SIZE = 25
 const ROW_HEIGHT = 32
 const TOUCH_ROW_HEIGHT = 40
 const phone = '(max-width: 700px)'
+
+export type PlaylistDestination = RecentPlaylists['items'][number]
+
+/** Row menus and the selection bar share the current writable destination. */
+export const FirstPlaylistContext = createContext<
+  PlaylistDestination | undefined
+>(undefined)
 
 type Step =
   | { kind: 'list' }
@@ -372,6 +382,7 @@ function PickerContent({
   const itemId = singleItemId(subject)
   const single = singleTitle(subject) !== null
   const destinations = spotify?.control.destinations
+  const first = useContext(FirstPlaylistContext)
   const recent = useRecentPlaylists({
     library: subject.library,
     scope: spotifyOnly ? 'spotify' : destinations ? 'both' : 'library',
@@ -591,12 +602,29 @@ function PickerContent({
       />
     )
 
-  const shortcuts = q ? [] : recent
+  const preferred =
+    !q &&
+    first &&
+    first.playlist.id !== excludePlaylistId &&
+    (first.source === 'library'
+      ? !spotifyOnly && first.playlist.library === subject.library
+      : Boolean(destinations))
+      ? first
+      : undefined
+  const shortcuts = q
+    ? []
+    : recent.filter(
+        (row) =>
+          !preferred ||
+          row.source !== preferred.source ||
+          row.playlist.id !== preferred.playlist.id,
+      )
+  const pinned = preferred ? [preferred, ...shortcuts] : shortcuts
   const rows = choices.slots.filter(
     ({ item }) =>
       !item ||
       (item.id !== excludePlaylistId &&
-        !shortcuts.some(
+        !pinned.some(
           (row) => row.source === 'library' && row.playlist.id === item.id,
         )),
   )
@@ -612,6 +640,23 @@ function PickerContent({
       />
     )
   }
+  function shortcut({ source, playlist }: PlaylistDestination) {
+    return source === 'library'
+      ? libraryRow(playlist)
+      : spotify && destinations && (
+          <RecentSpotifyPlaylistRow
+            key={playlist.id}
+            playlist={playlist}
+            disabled={busy || destinations.busy(playlist.id)}
+            pending={
+              spotify.control.pendingDestination === playlist.id
+                ? spotify.control.pendingLabel
+                : undefined
+            }
+            onChoose={spotify.choose}
+          />
+        )
+  }
   return (
     <PickerListStep
       headingId={headingId}
@@ -619,6 +664,12 @@ function PickerContent({
       search={search}
       onSearch={setSearch}
     >
+      {preferred && (
+        <div role="group" aria-label="Current playlist" className="ds-pop-list">
+          <div className="ds-pop-head">Current playlist</div>
+          {shortcut(preferred)}
+        </div>
+      )}
       {shortcuts.length > 0 && (
         <div
           role="group"
@@ -626,24 +677,7 @@ function PickerContent({
           className="ds-pop-list"
         >
           <div className="ds-pop-head">Recently added to</div>
-          {shortcuts.map(({ source, playlist }) =>
-            source === 'library'
-              ? libraryRow(playlist)
-              : spotify &&
-                destinations && (
-                  <RecentSpotifyPlaylistRow
-                    key={playlist.id}
-                    playlist={playlist}
-                    disabled={busy || destinations.busy(playlist.id)}
-                    pending={
-                      spotify.control.pendingDestination === playlist.id
-                        ? spotify.control.pendingLabel
-                        : undefined
-                    }
-                    onChoose={spotify.choose}
-                  />
-                ),
-          )}
+          {shortcuts.map(shortcut)}
         </div>
       )}
       {spotify && !spotifyOnly && (
@@ -715,7 +749,7 @@ function PickerContent({
             <ImportedPlaylistResults
               mediaType={spotify.mediaType}
               excludePlaylistId={excludePlaylistId}
-              recentIds={shortcuts.flatMap((row) =>
+              recentIds={pinned.flatMap((row) =>
                 row.source === 'spotify' ? [row.playlist.id] : [],
               )}
               name={q}

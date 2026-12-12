@@ -137,6 +137,11 @@ test('an unknown or missing drawer tab reads as Overview, and old tabs still ope
   assert.equal(parsePlaylistTab('sources'), 'sources')
   assert.equal(parsePlaylistTab('listening'), 'listening')
   assert.equal(parsePlaylistTab('coverage'), 'coverage')
+  assert.equal(parsePlaylistTab('explore'), 'explore')
+  assert.equal(
+    playlistHref('p1', 'explore'),
+    '/playlists?playlist=p1&tab=explore',
+  )
   assert.equal(parsePlaylistTab('sync'), 'sources')
   assert.equal(parsePlaylistTab('tracks'), 'overview')
   assert.equal(parsePlaylistTab(null), 'overview')

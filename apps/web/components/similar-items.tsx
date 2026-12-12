@@ -182,6 +182,7 @@ import {
   readExploreDepth,
   type ExploreDepth,
   type ExploreEvidence,
+  type ExploreHopLinks,
   type TrackSimilarSource,
 } from '@/utils/similar-explore'
 import { SimilarTrackMatchReviewAction } from './similar-track-match-review'
@@ -869,6 +870,7 @@ export function SimilarTrack({
 }) {
   const { item } = row
   const playlistEntry = 'playlistEntryKey' in item
+  const playlistExplore = row.explore?.playlistTracks !== undefined
   const [choosing, setChoosing] = useState(false)
   const report = useReportResult()
   const client = useQueryClient()
@@ -881,7 +883,9 @@ export function SimilarTrack({
   const track = {
     ...row.track,
     id: detailId,
-    detailView: similarMatchOriginView(seedId, item),
+    detailView: playlistExplore
+      ? undefined
+      : similarMatchOriginView(seedId, item),
   }
   const { title } = track
   const reference =
@@ -1017,7 +1021,7 @@ export function SimilarTrack({
     )
   const titleActions = (
     <>
-      {item.matchReview && (
+      {!playlistExplore && item.matchReview && (
         <SimilarTrackMatchReviewAction
           seedId={seedId}
           item={item}
@@ -2147,10 +2151,23 @@ export function ExploreEvidenceDetails({
   evidence: ExploreEvidence
 }) {
   const { tidal, lastfm, tidalLists, lastfmLists } = evidence
+  const sections: [string, ExploreHopLinks | undefined][] = [
+    ['TIDAL', tidalLists],
+  ]
+  if (evidence.playlistTracks !== undefined)
+    sections.push(['Last.fm', lastfmLists])
   return (
     <>
       <KeyValues
         items={[
+          ...(evidence.playlistTracks !== undefined
+            ? [
+                {
+                  label: 'Playlist tracks',
+                  value: formatCount(evidence.playlistTracks),
+                },
+              ]
+            : []),
           ...(tidal
             ? [
                 {
@@ -2167,7 +2184,7 @@ export function ExploreEvidenceDetails({
                 },
               ]
             : []),
-          ...(lastfmLists
+          ...(lastfmLists && evidence.playlistTracks === undefined
             ? [
                 {
                   label: 'Last.fm lists',
@@ -2179,26 +2196,30 @@ export function ExploreEvidenceDetails({
           { label: 'Links', value: formatCount(evidence.links) },
         ]}
       />
-      {tidalLists && (
-        <Section
-          title="TIDAL lists"
-          note={`${formatCount(tidalLists.links.length)} of ${formatCount(tidalLists.of)}`}
-        >
-          <ul className="data-picker" aria-label="TIDAL lists">
-            {tidalLists.links.map((link) => (
-              <li key={link.from}>
-                <span className="ds-cell-lines">
-                  <span className="ds-truncate" title={link.from}>
-                    {link.from}
-                  </span>
-                  <span className="ds-help">
-                    {`Position ${formatCount(link.position)}`}
-                  </span>
-                </span>
-              </li>
-            ))}
-          </ul>
-        </Section>
+      {sections.map(
+        ([provider, lists]) =>
+          lists && (
+            <Section
+              key={provider}
+              title={`${provider} lists`}
+              note={`${formatCount(lists.links.length)} of ${formatCount(lists.of)}`}
+            >
+              <ul className="data-picker" aria-label={`${provider} lists`}>
+                {lists.links.map((link, index) => (
+                  <li key={index}>
+                    <span className="ds-cell-lines">
+                      <span className="ds-truncate" title={link.from}>
+                        {link.from}
+                      </span>
+                      <span className="ds-help">
+                        {`Position ${formatCount(link.position)}`}
+                      </span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          ),
       )}
     </>
   )
@@ -2220,6 +2241,14 @@ export function ExploreEvidencePills({
   return (
     <span className="dtl-similar-evidence">
       <Pills max={2} label={`Evidence for ${title}`}>
+        {evidence.playlistTracks !== undefined && (
+          <Pill>
+            {formatItemCount(evidence.playlistTracks, {
+              one: 'track',
+              other: 'tracks',
+            })}
+          </Pill>
+        )}
         {tidal && <Pill>{`TIDAL ${formatCount(tidal.position)}`}</Pill>}
         {tidalLists && (
           <Pill>{`TIDAL ${formatItemCount(tidalLists.links.length, LISTS)}`}</Pill>

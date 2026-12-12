@@ -113,7 +113,7 @@ import { useDetailInspector, useDetailView } from './detail-inspector-context'
 import { JobStatusIndicator } from './job-indicator'
 import { CreatorDetailState } from './creator-detail-state'
 import { DetailArt } from './detail-frame'
-import { PlaylistDetailTabs } from './playlist-detail-tabs'
+import { PlaylistDetailTabs, PlaylistExploreTab } from './playlist-detail-tabs'
 import { DetailMore, type DetailMenuItem } from './detail-more'
 import { libraryAddMenuItem } from './item-more'
 import ServiceIconLinks from './service-icon-links'
@@ -1439,6 +1439,7 @@ export default function PlaylistDetailView({
       />
       <PlaylistDetailTabs
         music
+        explore
         label="Playlist details"
         value={tab}
         onChange={(value) => {
@@ -1476,6 +1477,18 @@ export default function PlaylistDetailView({
             />
           )}
         </TabsContent>
+        <PlaylistExploreTab
+          target={{
+            kind: showSnapshot ? 'public-playlist' : 'playlist',
+            id: playlist.id,
+          }}
+          name={playlist.name}
+          firstPlaylist={
+            !showSnapshot && playlist.acceptsAdditions
+              ? { source: 'spotify', playlist }
+              : undefined
+          }
+        />
         <TabsContent value="listening">
           <ListeningTrend kind="playlist" id={playlist.id} />
         </TabsContent>

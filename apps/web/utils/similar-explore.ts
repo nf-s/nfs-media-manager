@@ -62,6 +62,8 @@ export type ExploreHopLinks = { links: readonly ExploreHopLink[]; of: number }
 
 /** Where each stored list placed one Explore track. */
 export type ExploreEvidence = {
+  /** Distinct playlist tracks pointing to this suggestion (SIMILAR-26). */
+  playlistTracks?: number
   /** TIDAL's position across its pages, of the stored list's length. */
   tidal: { position: number; of: number } | null
   /** Last.fm's position and match score (0 to 1), of the list's length. */

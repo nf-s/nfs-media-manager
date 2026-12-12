@@ -91,7 +91,7 @@ import { BrowseFilterMenu } from './browse-filter-menu'
 import BrowseToolbar, { BrowseColumnsSection } from './browse-toolbar'
 import { CreatorDetailState } from './creator-detail-state'
 import { DetailArt, useDetailTab } from './detail-frame'
-import { PlaylistDetailTabs } from './playlist-detail-tabs'
+import { PlaylistDetailTabs, PlaylistExploreTab } from './playlist-detail-tabs'
 import { ListeningTrend } from './listening-trend'
 import { useDetailInspector } from './detail-inspector-context'
 import { DetailMore } from './detail-more'
@@ -327,14 +327,15 @@ export function LibraryPlaylistView({
   const music = Boolean(playableLibrary(playlist.library))
   const { tab, setTab } = useDetailTab(
     music
-      ? ['overview', 'listening', 'coverage', 'sources']
-      : ['overview', 'coverage', 'sources'],
+      ? ['overview', 'explore', 'listening', 'coverage', 'sources']
+      : ['overview', 'explore', 'coverage', 'sources'],
   )
   return (
     <article className="dtl-detail">
       {stale && <CreatorDetailState stale retry={retry} subject="playlist" />}
       <LibraryPlaylistHeader playlist={playlist} onDeleted={onDeleted} />
       <PlaylistDetailTabs
+        explore
         label="Playlist details"
         value={tab}
         onChange={setTab}
@@ -347,6 +348,15 @@ export function LibraryPlaylistView({
           )}
           <LibraryPlaylistEntries playlist={playlist} addFilter={addFilter} />
         </TabsContent>
+        <PlaylistExploreTab
+          target={{ kind: 'library-playlist', id: playlist.id }}
+          name={playlist.name}
+          firstPlaylist={
+            playlist.type === 'playlist' && playlist.library === 'tracks'
+              ? { source: 'library', playlist }
+              : undefined
+          }
+        />
         {music && (
           <TabsContent value="listening">
             <ListeningTrend kind="library-playlist" id={playlist.id} />

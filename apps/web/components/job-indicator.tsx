@@ -60,6 +60,7 @@ export function jobIndicatorLabel(job: IndicatedJob, now: Date = new Date()) {
 export function JobStatusIndicator({
   job,
   name,
+  count,
   state,
   label,
   reason,
@@ -67,6 +68,7 @@ export function JobStatusIndicator({
   provider,
 }: {
   job: IndicatedJob | null
+  count?: string
   /** A list row knows its provider but may not have the queue's wait details. */
   provider?: string
   onClick?: MouseEventHandler<HTMLAnchorElement>
@@ -84,7 +86,13 @@ export function JobStatusIndicator({
     !state
   )
     return (
-      <QueuedJob job={job} provider={provider} name={name} onClick={onClick} />
+      <QueuedJob
+        job={job}
+        provider={provider}
+        name={name}
+        count={count}
+        onClick={onClick}
+      />
     )
   const why =
     reason ??
@@ -97,6 +105,7 @@ export function JobStatusIndicator({
     <JobIndicator
       asChild
       state={state ?? jobStatus(job)}
+      count={count}
       label={label ?? (state ? undefined : jobIndicatorLabel(job))}
       name={name}
       title={why ?? undefined}
@@ -111,10 +120,12 @@ function QueuedJob({
   job,
   provider,
   name,
+  count,
   onClick,
 }: {
   job: IndicatedJob
   provider: string
+  count?: string
   name: string
   onClick?: MouseEventHandler<HTMLAnchorElement>
 }) {
@@ -135,6 +146,7 @@ function QueuedJob({
     <JobStatusIndicator
       job={{ ...job, waiting }}
       name={name}
+      count={count}
       onClick={onClick}
     />
   )

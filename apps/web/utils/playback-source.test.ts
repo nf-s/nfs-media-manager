@@ -478,6 +478,23 @@ test('a saved Similar tracks source keeps the selected start and captured row or
     history: [],
   })
   assert.equal(saved.descriptor.type, 'similar-tracks')
+  const playlist = {
+    name: 'Stored playlist',
+    href: '/playlists/library/list-1?tab=explore',
+  }
+  const fromPlaylist = createSimilarTracksPlaybackSource(
+    'list-1',
+    tracks,
+    2,
+    playlist,
+  )
+  const restoredPlaylist = restorePlaybackSource('http://localhost', {
+    ...saved,
+    label: fromPlaylist.label,
+    href: fromPlaylist.href,
+  })
+  assert.equal(restoredPlaylist.href, playlist.href)
+  assert.equal(restoredPlaylist.label, playlist.name)
   assert.equal(
     SavedSourceSchema.safeParse({
       ...saved,

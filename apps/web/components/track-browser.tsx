@@ -397,6 +397,7 @@ export type SimilarTrackRowOptions = {
 }
 
 type TrackRecommendations = {
+  playlistExplore?: { name: string; href: string }
   playlist?: { name: string; href: string; twoLineRows?: boolean }
   seedId: string
   rows: readonly SimilarBrowseRow[]
@@ -536,6 +537,7 @@ export function SimilarTrackBrowser({
   explore?: {
     evidence: ReadonlyMap<string, ExploreEvidence>
     artists: readonly string[]
+    playlist?: TrackRecommendations['playlistExplore']
   }
   /** When the list was read; for Explore, both reads (`exploreReadAt`). */
   readAt: string | null
@@ -550,7 +552,11 @@ export function SimilarTrackBrowser({
     collection,
     {
       scope: {},
-      storage: playlist ? 'playlist-tracks' : similarStorage[source],
+      storage: explore?.playlist
+        ? 'playlist-explore'
+        : playlist
+          ? 'playlist-tracks'
+          : similarStorage[source],
       mediaType: 'album',
       sort: { key: recommendationOrder.key, direction: 'asc' },
     },
@@ -571,7 +577,9 @@ export function SimilarTrackBrowser({
     host.params.get('sortBy') !== recommendationOrder.key
   const catalogIds = items.map(similarDetailId)
   const needsMetadata =
-    Boolean(!playlist && readAt && catalogIds.some(Boolean)) &&
+    Boolean(
+      !playlist && !explore?.playlist && readAt && catalogIds.some(Boolean),
+    ) &&
     (activeSeed === seedId || customLayout)
   // The first rows use the saved headers. Load optional Browse values when a control or a remembered layout needs them.
   const metadata = useQuery({
@@ -638,6 +646,7 @@ export function SimilarTrackBrowser({
       host={host}
       recommendations={{
         playlist,
+        playlistExplore: explore?.playlist,
         seedId,
         rows,
         count,
@@ -998,12 +1007,14 @@ function TrackBrowse({
     const next = withTrackFilter(filters, filter)
     setParams({ filters: JSON.stringify(next) }, !keepOpen)
   }
-  const browseHref = recommendations
-    ? detailPageHref(
-        { kind: 'track', id: recommendations.seedId },
-        new URLSearchParams([...searchParams, ['tab', 'similar']]),
-      )
-    : (host.browseHref ?? `/${collection}?${searchParams}`)
+  const browseHref =
+    recommendations?.playlistExplore?.href ??
+    (recommendations
+      ? detailPageHref(
+          { kind: 'track', id: recommendations.seedId },
+          new URLSearchParams([...searchParams, ['tab', 'similar']]),
+        )
+      : (host.browseHref ?? `/${collection}?${searchParams}`))
   function filterHref(filter: BrowseFilter) {
     return browseFilterHref(browseHref, withTrackFilter(filters, filter))
   }
@@ -1368,6 +1379,7 @@ function TrackBrowse({
               recommendations.seedId,
               tracks,
               index,
+              recommendations.playlistExplore,
             )
           },
         })}

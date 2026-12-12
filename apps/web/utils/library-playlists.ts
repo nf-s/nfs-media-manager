@@ -418,6 +418,10 @@ export function invalidateLibraryPlaylists(
       const [head] = queryKey
       if (
         head === libraryPlaylistsKey[0] ||
+        (head === 'playlist' &&
+          queryKey[2] === 'explore' &&
+          queryKey[3] === 'library-playlist' &&
+          (!playlistId || queryKey[1] === playlistId)) ||
         head === 'playlists' ||
         head === 'item-appearances'
       )

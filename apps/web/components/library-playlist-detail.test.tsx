@@ -316,6 +316,11 @@ test('the header has the kind, the name, its facts and the Filter action', () =>
   }
 })
 
+test('Explore is a playlist tab even for libraries where reading lists is refused', () => {
+  for (const [library] of libraries)
+    assert.match(render(library), /role="tab"[^>]*>Explore</)
+})
+
 test('the entries section has the filter button with Show in Browse for this playlist', () => {
   for (const [library, title] of libraries) {
     const name = library === 'subscriptions' ? 'Subscriptions' : title

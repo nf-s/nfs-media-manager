@@ -438,14 +438,17 @@ export function createSimilarTracksPlaybackSource(
   itemId: string,
   tracks: readonly (PlayableItem | null)[],
   startIndex: number,
+  origin?: { name: string; href: string },
 ): PlaybackSource {
   const captured = [...tracks]
   return {
-    label: 'Similar tracks',
-    href: detailPageHref(
-      { kind: 'track', id: itemId },
-      new URLSearchParams({ tab: 'similar' }),
-    ),
+    label: origin?.name ?? 'Similar tracks',
+    href:
+      origin?.href ??
+      detailPageHref(
+        { kind: 'track', id: itemId },
+        new URLSearchParams({ tab: 'similar' }),
+      ),
     length: captured.length,
     startIndex,
     kind: 'list',
@@ -476,6 +479,7 @@ export function restorePlaybackSource(
       descriptor.itemId,
       descriptor.tracks,
       saved.startIndex,
+      { name: label, href },
     )
   if (descriptor.type === 'library-playlist')
     return createLibraryPlaylistPlaybackSource({

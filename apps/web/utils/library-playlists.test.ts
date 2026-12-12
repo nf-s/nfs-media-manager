@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { QueryClient } from '@tanstack/react-query'
 import {
   additionResultText,
   createdPlaylistText,
@@ -10,6 +11,7 @@ import {
   libraryPlaylistChipValue,
   libraryPlaylistFacts,
   libraryPlaylistFilterHref,
+  invalidateLibraryPlaylists,
   matchingBlocked,
   matchingCount,
   listsImportedPlaylists,
@@ -41,6 +43,20 @@ import {
 } from './library-playlists'
 
 const ids = Array.from({ length: 40 }, (_, index) => `track-${index + 1}`)
+
+test('changing a library playlist refreshes its ranked Explore pages', async () => {
+  const client = new QueryClient()
+  const page = ['playlist', 'first', 'explore', 'library-playlist', 2]
+  const other = ['playlist', 'other', 'explore', 'library-playlist', 2]
+  const imported = ['playlist', 'first', 'explore', 'playlist', 2]
+  for (const key of [page, other, imported]) client.setQueryData(key, [])
+  await invalidateLibraryPlaylists(client, 'first')
+  assert.equal(client.getQueryState(page)?.isInvalidated, true)
+  assert.equal(client.getQueryState(other)?.isInvalidated, false)
+  assert.equal(client.getQueryState(imported)?.isInvalidated, false)
+  client.clear()
+})
+
 const forty: PlaylistSubject = {
   library: 'tracks',
   selection: { ids },

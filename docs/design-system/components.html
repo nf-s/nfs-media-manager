@@ -1773,6 +1773,12 @@
                 '<b>Depth</b> is a Direct / Two hops segmented switch in its own filter line under the count line, with the request cost of a Two hops read in help text, counting only lists not stored (<code>TIDAL 20 requests · Last.fm 14 requests</code>, or <code>TIDAL 20 lists stored</code>). Under Two hops a small <b>Read lists</b> button reads them, showing Reading lists… while it runs; choosing Two hops reads nothing. Second-hop evidence adds <code>TIDAL 14 lists</code> and <code>Last.fm 11 lists</code> pills (two pills, then +N), and the popover a TIDAL lists section naming each first result and its position. List’s header over the pills says Evidence.',
                 '<b>A list not read</b> is a neutral <code>Notice</code> above the rows with that source’s own button: Read from TIDAL, Read from Last.fm, Read again after a failed first read, or Show TIDAL for a track not matched on TIDAL. With neither list read, one state says Not read from TIDAL or Last.fm and offers both reads.',
               ]) +
+              g.sub('Playlist · Explore') +
+              g.rules([
+                'Use Tracks Browse for each ranked page. The first evidence pill counts playlist tracks. The source button opens the supporting tracks and positions for both providers. More also offers Playlist evidence so it stays accessible in compact views.',
+                'Put the requests, skipped tracks and Last.fm budget in a filter line beside Read lists. Keep the button label and disable it while a read runs. Each provider’s job indicator shows progress and opens the job.',
+                'In Add to playlist, show the current playlist before recent destinations when it accepts the selection. Search still covers eligible destinations.',
+              ]) +
               g.sub('Album · Lists') +
               `<div class="g-cols"><div>${g.spec(simLists())}</div><div>${g.spec(simListEvidence)}<p class="ds-muted">The shared lists’ evidence, opened from the pill’s source action</p></div></div>` +
               g.rules([

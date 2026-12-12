@@ -460,7 +460,13 @@ test('the playlist drawer lists Coverage as a tab between Listening and Sources'
   const tabs = [...html.matchAll(/role="tab"[^>]*>([^<]+)</g)].map(
     (match) => match[1],
   )
-  assert.deepEqual(tabs, ['Overview', 'Listening', 'Coverage', 'Sources'])
+  assert.deepEqual(tabs, [
+    'Overview',
+    'Explore',
+    'Listening',
+    'Coverage',
+    'Sources',
+  ])
   assert.match(html, /aria-selected="true"[^>]*>Overview</)
   assert.doesNotMatch(html, /<h3>Coverage<\/h3>/)
   assert.doesNotMatch(html, /Coverage by provider/)

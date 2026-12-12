@@ -555,19 +555,24 @@ export function publicPlaylistAdditionKey(playlistId: string) {
 }
 
 /**
- * A snapshot track with a catalog ID: while it is outside the library its
+ * A snapshot or Explore track with a catalog ID: outside the library its
  * More menu offers Add to Library and Add to playlist….
  */
-function CatalogSnapshotTrack({
+export function CatalogPlaylistTrack({
   title,
+  listKey,
   ...row
-}: ComponentProps<typeof SimilarTrack> & { detailId: string; title: string }) {
+}: ComponentProps<typeof SimilarTrack> & {
+  detailId: string
+  title: string
+  listKey?: readonly unknown[]
+}) {
   const library = useCatalogLibraryAddition({
     id: row.detailId,
     kind: 'track',
     title,
     inLibrary: row.inLibrary,
-    listKey: publicPlaylistAdditionKey(row.seedId),
+    listKey: listKey ?? publicPlaylistAdditionKey(row.seedId),
   })
   return (
     <SimilarTrack
@@ -676,7 +681,7 @@ export function PublicPlaylistTracks({
               evidence,
             }
             return detailId ? (
-              <CatalogSnapshotTrack
+              <CatalogPlaylistTrack
                 {...row}
                 detailId={detailId}
                 title={track.title}
