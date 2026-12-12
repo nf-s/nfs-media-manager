@@ -20,7 +20,7 @@ import { spotifyTrackUri } from '@repo/schemas/playback-items'
 import { albumNameKey } from '@/lib/album-import-candidates'
 import { albumSeriesCreditKey } from '@/lib/album-series-candidate-keys'
 import { db } from '@/lib/db'
-import { artistKeys } from '@/lib/lastfm-album-matching'
+import { artistKeys, artistNameKey } from '@/lib/lastfm-album-matching'
 import {
   createScrobbleTrackMatcher,
   isLastfmOnlyTrack,
@@ -1088,22 +1088,28 @@ export async function lastfmNameCandidates(
   suggestions: readonly LastfmSuggestion[],
 ) {
   const wanted = suggestions.flatMap((suggestion) => {
-    const title = trackBaseKey(suggestion.title)
-    return suggestion.artists.flatMap((artist) =>
-      artistKeys(artist).map((key) => ({ artist: key, title })),
-    )
+    // Apply the same name_key as the indexed side to each input here,
+    // including the leading article rule on the base title.
+    const title = artistNameKey(trackBaseKey(suggestion.title))
+    return [...new Set(suggestion.artists.flatMap(artistKeys))].map((key) => ({
+      artist: artistNameKey(key),
+      title,
+    }))
   })
   if (!wanted.length) return []
   const result = await database.execute(sql`
     with wanted as materialized (
-      select distinct ${albumSeriesCreditKey(sql`r.artist`)} as artist_key,
-        ${albumSeriesCreditKey(sql`r.title`)} as title_key
+      select distinct r.artist as artist_key, r.title as title_key
       from jsonb_to_recordset(${JSON.stringify(wanted)}::jsonb) r(artist text, title text)
     ), credited as materialized (
       select distinct coalesce(a.merged_into_id, a.id) as id, w.title_key
       from wanted w
       join artist a on ${albumSeriesCreditKey(sql`a.name`)} = w.artist_key
       where w.artist_key <> '' and w.title_key <> ''
+        -- The join alone scans and normalizes every artist. Probe the name
+        -- index for the batch while the join keeps each title with its artist.
+        and ${albumSeriesCreditKey(sql`a.name`)} = any(array(
+          select distinct artist_key from wanted))
     ), found as materialized (
       select distinct c.media_item_id as id
       from credited x

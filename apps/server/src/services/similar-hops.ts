@@ -861,8 +861,7 @@ export async function presentTidalItems(
 
 /**
  * The Last.fm hop rows presented, and the tracks the seed's own Last.fm list
- * maps to, from one name lookup of both: a lookup costs a fixed scan of the
- * artists before its names, so the two lists share it.
+ * maps to, from one indexed name lookup for both lists.
  */
 export async function presentLastfmItems(
   database: Reader,

@@ -4,6 +4,7 @@ import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import { z } from 'zod'
 import {
   LastfmSuggestionSchema,
   SimilarHopsSchema,
@@ -20,6 +21,7 @@ import { sonovaultPlugin } from '@/plugins/builtin/sonovault'
 import { spotifyPlugin } from '@/plugins/builtin/spotify'
 import { tidalPlugin } from '@/plugins/builtin/tidal'
 import * as schema from '@/schemas/db'
+import { ExplainSchema } from './fixtures/track-performance'
 
 /*
  * The Two hops response for a fully read seed of production's shape: 20
@@ -36,17 +38,8 @@ const connection = {
 const admin = new pg.Client({ ...connection, database: env.DATABASE_NAME })
 const pool = new pg.Pool({ ...connection, database })
 const fixture = drizzle(pool, { schema })
-/** The statements the services send while `counting` is on. */
-const statements: string[] = []
-let counting = false
-const counted = drizzle(pool, {
-  schema,
-  logger: {
-    logQuery(text) {
-      if (counting) statements.push(text)
-    },
-  },
-})
+const logQuery = vi.fn<(query: string, params: unknown[]) => void>()
+const counted = drizzle(pool, { schema, logger: { logQuery } })
 vi.mock('@/lib/db', () => ({
   get db() {
     return counted
@@ -87,7 +80,10 @@ import {
   hopSuggestions,
 } from '@/services/similar-hops'
 import { lastfmTrackPath } from '@/services/lastfm-similar'
-import { mapLastfmSuggestions } from '@/services/similar-library-matches'
+import {
+  lastfmNameCandidates,
+  mapLastfmSuggestions,
+} from '@/services/similar-library-matches'
 
 const seed = 'seed-track'
 const range = (count: number) => Array.from({ length: count }, (_, i) => i)
@@ -528,15 +524,19 @@ const withoutUnread = (hops: SimilarHops): SimilarHops => ({
 const isNameLookup = (text: string) =>
   text.includes('with wanted as materialized')
 
-async function countStatements(run: () => Promise<unknown>) {
-  statements.length = 0
-  counting = true
-  try {
-    await run()
-  } finally {
-    counting = false
-  }
-  return [...statements]
+const PlanNodeSchema = z.object({
+  'Index Name': z.string().optional(),
+  'Actual Loops': z.number(),
+  Plans: z.array(z.unknown()).default([]),
+})
+
+function usesArtistIndex(plan: unknown): boolean {
+  const node = PlanNodeSchema.parse(plan)
+  return (
+    (node['Index Name'] === 'artist_name_key_idx' &&
+      node['Actual Loops'] > 0) ||
+    node.Plans.some(usesArtistIndex)
+  )
 }
 
 beforeAll(async () => {
@@ -576,9 +576,27 @@ it('sends the Two hops items compact, parsing back to what the web reads', async
   }
 }, 120_000)
 
-it("maps the hop rows and the seed's own Last.fm list in one name lookup", async () => {
-  const run = await countStatements(() => getSimilarHops({ id: seed }))
-  expect(run.filter(isNameLookup)).toHaveLength(1)
+it("maps the hop rows and the seed's own Last.fm list in one indexed name lookup", async () => {
+  logQuery.mockClear()
+  const { versionGroups } = await getSimilarHops({ id: seed })
+  expect(logQuery.mock.calls.length).toBeLessThanOrEqual(31)
+  const lookups = logQuery.mock.calls.filter(([text]) => isNameLookup(text))
+  expect(lookups).toHaveLength(1)
+  const [lookup] = lookups
+  if (!lookup) throw new Error('Expected the Last.fm name lookup')
+  const [text, params] = lookup
+  const { rows } = await pool.query(
+    `explain (analyze, buffers, timing off, format json) ${text}`,
+    params,
+  )
+  const plan = ExplainSchema.parse(rows)[0]['QUERY PLAN'][0].Plan
+  // The full artist scan also fits the block budget, but normalizes every
+  // artist name. Require the index as well as bounding the lookup's work.
+  expect(usesArtistIndex(plan)).toBe(true)
+  expect(
+    plan['Shared Hit Blocks'] + plan['Shared Read Blocks'],
+  ).toBeLessThanOrEqual(10_000)
+  expect(plan['Temp Read Blocks'] + plan['Temp Written Blocks']).toBe(0)
 
   // One lookup of both lists maps each row as a lookup of its own list does.
   const hops = [...(await hopSuggestions(counted, seed)).lastfm.values()]
@@ -589,9 +607,27 @@ it("maps the hop rows and the seed's own Last.fm list in one name lookup", async
     ...(await mapLastfmSuggestions(counted, directLastfm)),
   ])
   // The seed's own Last.fm rows in the library still have their groups.
-  const { versionGroups } = await getSimilarHops({ id: seed })
   for (const n of range(25))
     expect(versionGroups[`lib-direct-lastfm-${pad(n)}`]).toBe(
       `group-direct-lastfm-${n}`,
     )
 }, 120_000)
+
+it('keeps each title paired with its artist through a merged name and a shared credit', async () => {
+  await fixture.insert(schema.artist).values({
+    id: 'merged-name',
+    name: 'The Fjørds',
+    mergedIntoId: `artist-${slugifyParts(lastfmArtist(0))}`,
+  })
+  // Both titles belong to the first artist, but only one was suggested for it.
+  const candidates = await lastfmNameCandidates(fixture, [
+    lastfmSuggestion(
+      'The The Fjords & Guest',
+      `The ${lastfmTitle(0)} (Live)`,
+      0,
+      1,
+    ),
+    lastfmSuggestion(lastfmArtist(3), lastfmTitle(1), 1, 2),
+  ])
+  expect(candidates.map(({ id }) => id)).toEqual([`lib-lastfm-${pad(0)}`])
+})
