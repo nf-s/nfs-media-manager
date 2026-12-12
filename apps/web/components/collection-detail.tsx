@@ -719,7 +719,9 @@ function CollectionContent({
   const firstPage = rowsReady ? query.firstPage : undefined
   const most =
     album && presentation === 'list'
-      ? albumListMaximum(firstPage, (row) => albumPlays(row.browseItem))
+      ? albumListMaximum<CollectionRow>(firstPage, (row) =>
+          albumPlays(row.browseItem),
+        )
       : undefined
   const sources = useQuery({
     queryKey: sourcesKey,
