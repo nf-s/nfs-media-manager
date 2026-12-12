@@ -134,6 +134,7 @@ import {
 import { ServiceAnchor } from './service-icon-links'
 import { BrowseFilterPill, BrowseTagBadges } from './browse-controls'
 import { MediaCard, MediaListRow, MediaTableTitle } from './media-browse-views'
+import { albumListMaximum, albumPlays, scrobbleMeter } from './listening-meters'
 import { MediaListHead } from './library-playlist-detail'
 import {
   MediaBrowseValue,
@@ -716,6 +717,10 @@ function CollectionContent({
     },
   })
   const firstPage = rowsReady ? query.firstPage : undefined
+  const most =
+    album && presentation === 'list'
+      ? albumListMaximum(firstPage, (row) => albumPlays(row.browseItem))
+      : undefined
   const sources = useQuery({
     queryKey: sourcesKey,
     enabled:
@@ -955,7 +960,12 @@ function CollectionContent({
         <RowValue kind="rating">
           {item && <MediaHeadlineRating item={item} />}
         </RowValue>
-        <RowValue kind="num">{number && cellValue(row, number)}</RowValue>
+        <RowValue
+          kind="num"
+          meter={scrobbleMeter(albumPlays(item), most, 'album')}
+        >
+          {number && cellValue(row, number)}
+        </RowValue>
         <RowValue kind="date">
           {added && (
             <span title={item?.dateAddedSource ?? undefined}>

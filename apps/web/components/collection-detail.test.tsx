@@ -477,7 +477,7 @@ function albumItem(id: string, title: string) {
     artworkUrl: null,
     releaseDate: '2001-05-01',
     sourceLabel: 'Fixture source',
-    metadata: null,
+    metadata: { browse: { scrobbles: 14 } },
     tags: [{ id: 'tag-1', name: 'Invented tag', kind: 'genre' }],
     credits: [
       { id: 'artist-1', name: 'Mira Kestrel', role: 'artist', billingOrder: 0 },
@@ -574,6 +574,7 @@ test('collection albums render through the Albums Browse card, list row and tabl
   assert.match(row, /<span class="ds-play" data-place="row">/)
   assert.match(row, /#3(<!-- -->)? · (<!-- -->)?<span class="inline-values">/)
   assert.match(row, /25:00/)
+  assert.match(row, /aria-valuetext="14 scrobbles, most played album 14"/)
 
   const table = renderView(
     albumClient(),

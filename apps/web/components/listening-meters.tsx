@@ -1,3 +1,5 @@
+import { getBrowseValues } from '@repo/schemas/browse'
+import type { AlbumListItem, FilmListItem } from '@repo/schemas/media'
 import { Meter, Progress } from '@repo/ui/components/ds/meter'
 import { EmptyValue } from '@repo/ui/components/ds/pill'
 import { formatCount } from '@repo/ui/lib/format'
@@ -10,6 +12,25 @@ export const shareColumn: TableColumn & { key: 'share'; width: number } = {
 }
 
 type ListeningKind = 'track' | 'album' | 'artist'
+
+export function albumPlays(
+  item: AlbumListItem | FilmListItem | null | undefined,
+) {
+  if (item?.mediaType !== 'album') return undefined
+  const value = getBrowseValues(item).scrobbles
+  return typeof value === 'number' ? value : undefined
+}
+
+/** A collection or saved playlist's first page only sets the scale when it
+ * contains the entire membership, in its existing order. */
+export function albumListMaximum<Row>(
+  page: { items: Row[]; totalCount?: number; hasMore?: boolean } | undefined,
+  plays: (row: Row) => number | undefined,
+) {
+  if (!page || page.hasMore || page.items.length !== page.totalCount)
+    return undefined
+  return page.items.reduce((max, row) => Math.max(max, plays(row) ?? 0), 0)
+}
 
 /** As in Album Listening, the most played item in the result fills the bar.
  * A missing scale leaves the count alone, without reserving space for a meter.

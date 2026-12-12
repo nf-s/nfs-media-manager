@@ -88,6 +88,7 @@ const items: Record<LibraryPlaylistLibrary, unknown> = {
   },
   albums: {
     ...media,
+    metadata: { browse: { scrobbles: 24 } },
     id: 'album-1',
     mediaType: 'album',
     slug: 'paper-moons',
@@ -512,6 +513,10 @@ test("Grid and List draw each library's Browse card and row, and the table its t
       /<div class="ds-row" data-item-index="0">[\s\S]*?role="menu"/,
     )?.[0]
     assert.ok(row, `${library} row`)
+    if (library === 'albums') {
+      assert.match(rows, /aria-valuetext="24 scrobbles, most played album 24"/)
+      assert.doesNotMatch(render(library, 101, 0, 'list'), /role="meter"/)
+    }
     assert.match(
       row,
       new RegExp(`class="${link}-thumb-link"[^>]*href="${href}"`),

@@ -112,6 +112,8 @@ import { type ListeningTabLink, useScrobbleFigures } from './listening-stats'
 import { EmbeddedTrackBrowser } from './track-browser'
 import { ListeningTrend } from './listening-trend'
 import {
+  albumListMaximum,
+  albumPlays,
   ScrobbleShare,
   scrobbleMeter,
   shareColumn,
@@ -422,11 +424,13 @@ function ArtistMixes({ id, path }: { id: string; path: string }) {
  * nested grid's density (BROWSE-10). The meta line adds the album's
  * scrobbles to Browse's year.
  */
-function OverviewAlbums({ albums }: { albums: AlbumListItem[] }) {
-  const most = albums.reduce(
-    (max, album) => Math.max(max, album.listeningScrobbles ?? 0),
-    0,
-  )
+function OverviewAlbums({
+  albums,
+  most,
+}: {
+  albums: AlbumListItem[]
+  most: number | undefined
+}) {
   const playback = usePlayback()
   const filtering = useDetailListFiltering('/albums')
   const [density] = useNestedGridDensity('album')
@@ -448,14 +452,13 @@ function OverviewAlbums({ albums }: { albums: AlbumListItem[] }) {
       >
         {albums.map((album, index) => {
           const year = album.releaseDate?.slice(0, 4)
+          const count = albumPlays(album)
           const scrobbles =
-            album.listeningScrobbles === undefined
-              ? undefined
-              : `${formatCount(album.listeningScrobbles)} scrobbles`
+            count === undefined ? undefined : `${formatCount(count)} scrobbles`
           return (
             <MediaCard
               key={album.id}
-              meter={scrobbleMeter(album.listeningScrobbles, most, 'album')}
+              meter={scrobbleMeter(count, most, 'album')}
               index={index}
               item={{
                 kind: 'album',
@@ -683,6 +686,14 @@ function ArtistOverview({
     ArtistAlbumPageSchema,
     hasAlbums,
   )
+  const albumMaximum = albumListMaximum(albums.data, albumPlays)
+  const topAlbum = useOverviewList(
+    path,
+    'albums',
+    { size: '1', sortBy: 'scrobbles', direction: 'desc' },
+    ArtistAlbumPageSchema,
+    hasAlbums && !!albums.data && albumMaximum === undefined,
+  )
   const tracks = useOverviewList(
     path,
     'tracks',
@@ -726,7 +737,10 @@ function ArtistOverview({
           }
         >
           {albums.data ? (
-            <OverviewAlbums albums={albums.data.items} />
+            <OverviewAlbums
+              albums={albums.data.items}
+              most={albumMaximum ?? albumPlays(topAlbum.data?.items[0])}
+            />
           ) : (
             <ListState
               pending={albums.isPending}

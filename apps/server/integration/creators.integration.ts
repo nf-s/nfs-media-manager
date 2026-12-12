@@ -72,8 +72,20 @@ beforeAll(async () => {
     { id: 'hidden', name: 'Hidden Fixture' },
   ])
   const fixtures: (typeof schema.mediaItem.$inferInsert)[] = [
-    { id: 'one', slug: 'one', title: 'Zeta release', mediaType: 'album' },
-    { id: 'two', slug: 'two', title: 'Beta release', mediaType: 'album' },
+    {
+      id: 'one',
+      slug: 'one',
+      title: 'Zeta release',
+      mediaType: 'album',
+      metadata: { browse: { scrobbles: 12 } },
+    },
+    {
+      id: 'two',
+      slug: 'two',
+      title: 'Beta release',
+      mediaType: 'album',
+      metadata: { browse: { scrobbles: 5 } },
+    },
     {
       id: 'other',
       slug: 'other',
@@ -280,6 +292,19 @@ describe('creator directories and related library items', () => {
         ArtistAlbumQuerySchema.parse({ size: 1, page: 2 }),
       ),
     ).toMatchObject({ totalCount: 2, items: [{ id: 'one' }] })
+    expect(
+      await listArtistAlbums(
+        'dual',
+        ArtistAlbumQuerySchema.parse({
+          size: 1,
+          sortBy: 'scrobbles',
+          direction: 'desc',
+        }),
+      ),
+    ).toMatchObject({
+      totalCount: 2,
+      items: [{ id: 'one', metadata: { browse: { scrobbles: 12 } } }],
+    })
     expect(
       await listArtistTracks('dual', ArtistTrackQuerySchema.parse({})),
     ).toMatchObject({

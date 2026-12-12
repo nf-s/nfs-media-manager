@@ -1284,6 +1284,53 @@ function section(html: string, title: string) {
   return html.slice(start, end < 0 ? undefined : end)
 }
 
+test('artist Overview scales the latest six against an older most-played album', () => {
+  const recent = AlbumListItemSchema.parse({
+    ...album,
+    metadata: { browse: { scrobbles: 12 } },
+  })
+  const older = AlbumListItemSchema.parse({
+    ...album,
+    id: 'older-album',
+    metadata: { browse: { scrobbles: 48 } },
+  })
+  const html = render({
+    pathname: `/artists/${artist.id}`,
+    children: <ArtistDetail id={artist.id} />,
+    cache: [
+      [
+        ['artist', artist.id],
+        ArtistDetailSchema.parse({ ...artist, albumCount: 7 }),
+      ],
+      [
+        overviewKey('albums', 'size=6&sortBy=releaseDate&direction=desc'),
+        {
+          ...page(
+            ...Array.from({ length: 6 }, (_, index) => ({
+              ...recent,
+              id: `recent-${index}`,
+            })),
+          ),
+          size: 6,
+          pageCount: 2,
+          totalCount: 7,
+        },
+      ],
+      [
+        overviewKey('albums', 'size=1&sortBy=scrobbles&direction=desc'),
+        { ...page(older), size: 1, pageCount: 7, totalCount: 7 },
+      ],
+    ],
+  })
+  const albums = section(html, 'Albums')
+  assert.equal(
+    albums.match(/aria-valuetext="12 scrobbles, most played album 48"/g)
+      ?.length,
+    6,
+  )
+  assert.doesNotMatch(albums, /older-album/)
+})
+
 test('the artist Overview draws albums, top tracks and latest mixes with the Browse card and table cells', () => {
   const html = render({
     pathname: `/artists/${artist.id}`,
@@ -1304,7 +1351,7 @@ test('the artist Overview draws albums, top tracks and latest mixes with the Bro
           AlbumListItemSchema.parse({
             ...album,
             releaseDate: '2020-05-01',
-            listeningScrobbles: 12,
+            metadata: { browse: { scrobbles: 12 } },
             tags: [{ name: 'house', kind: 'genre' }],
           }),
         ),

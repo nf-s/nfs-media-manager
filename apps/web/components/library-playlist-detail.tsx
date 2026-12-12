@@ -98,6 +98,7 @@ import { DetailMore } from './detail-more'
 import { ItemMore } from './item-more'
 import { useLibraryPlaylistActions } from './library-playlist-actions'
 import { MediaCard, MediaListRow, MediaTableTitle } from './media-browse-views'
+import { albumListMaximum, albumPlays, scrobbleMeter } from './listening-meters'
 import {
   MediaBrowseValue,
   MediaCreatorLinks,
@@ -975,6 +976,12 @@ function LibraryPlaylistItemList({
       }
     },
   })
+  const most =
+    library === 'albums' && view === 'list'
+      ? albumListMaximum(entries.firstPage, (entry) =>
+          entry.library === 'albums' ? albumPlays(entry.item) : undefined,
+        )
+      : undefined
   const filtering = useDetailListFiltering(
     libraryBrowsePaths[library],
     addFilter,
@@ -1149,7 +1156,10 @@ function LibraryPlaylistItemList({
                 <RowValue kind="rating">
                   <MediaHeadlineRating item={item} />
                 </RowValue>
-                <RowValue kind="num">
+                <RowValue
+                  kind="num"
+                  meter={scrobbleMeter(albumPlays(item), most, 'album')}
+                >
                   {number && (
                     <MediaBrowseValue
                       item={item}

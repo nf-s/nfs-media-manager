@@ -206,7 +206,9 @@ export const PersonQuerySchema = CreatorQuerySchema.extend({
 export type PersonQuery = z.infer<typeof PersonQuerySchema>
 
 export const ArtistAlbumQuerySchema = CreatorQuerySchema.extend({
-  sortBy: z.enum(['title', 'releaseDate', 'dateAdded']).default('title'),
+  sortBy: z
+    .enum(['title', 'releaseDate', 'dateAdded', 'scrobbles'])
+    .default('title'),
 })
 export type ArtistAlbumQuery = z.infer<typeof ArtistAlbumQuerySchema>
 export const ArtistAlbumPageSchema = PaginatedDataSchema(AlbumListItemSchema)
