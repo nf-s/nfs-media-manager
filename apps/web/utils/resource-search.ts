@@ -21,7 +21,8 @@ import {
 } from '@repo/schemas/provider-search'
 import { libraryPlaylistNouns } from '@repo/schemas/library-playlists'
 import { subscriptionTypeLabels } from '@repo/schemas/subscriptions'
-import { formatCount, formatDate, formatItemCount } from '@repo/ui/lib/format'
+import { formatCount, formatItemCount } from '@repo/ui/lib/format'
+import { formatSubscriptionPublished } from '@/utils/subscriptions'
 import { fetchApiData } from './api'
 import { personRoleLabels } from './creator-browse'
 import type { DetailTarget } from './detail-inspector'
@@ -196,7 +197,7 @@ function resultFacts(result: ResourceSearchResult): string[] {
       ]
     case 'subscription':
     case 'mix':
-      return [names(result), formatDate(result.publishedAt)]
+      return [names(result)(result.publishedAt)]
     case 'channel':
     case 'show':
       return [subscriptionTypeLabels[result.type], result.handle ?? '']

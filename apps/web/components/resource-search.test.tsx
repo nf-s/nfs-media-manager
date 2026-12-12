@@ -546,7 +546,8 @@ test('videos and mixes are the Subscriptions and Mixes Browse list rows', () => 
     title: 'Paper Craft',
     creators: [{ id: 'channel-1', name: 'Fold Studio' }],
     type: 'youtube',
-    publishedAt: '2024-03-01T12:00:00.000Z',
+    publishedAt: '2024-03-01T00:00:00.000Z',
+    publishedPrecision: 'month',
   })
   const mix = ResourceSearchResultSchema.parse({
     ...base,
@@ -577,7 +578,7 @@ test('videos and mixes are the Subscriptions and Mixes Browse list rows', () => 
   )
   assert.ok(
     row('subscription:video-1').includes(
-      `<div class="ds-row-meta">${published}${empty}${empty}</div>`,
+      `<div class="ds-row-meta"><span class="ds-w-date">Mar 2024</span>${empty}${empty}</div>`,
     ),
   )
   assert.match(

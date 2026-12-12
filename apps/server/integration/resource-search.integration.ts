@@ -182,9 +182,9 @@ const librarySql = `
   insert into subscription_source (id, type, title, handle, thumbnail_url, subscribed, added_to_library) values
     ('UCfixturechannel000000001', 'youtube', 'Channel One', '@channelone', 'https://img.example.test/channel.jpg', true, false),
     ('nts.night-show', 'nts', 'Night Show', 'night-show', null, true, false);
-  insert into subscription_item (id, source_id, type, title, artists, published_at, search, artwork_url) values
-    ('fixtureVid1', 'UCfixturechannel000000001', 'youtube', 'First Video', '[]', '2024-01-01 10:00:00', to_tsvector('simple', 'First Video'), null),
-    ('nts.late-mix', 'nts.night-show', 'nts', 'Late Mix', '["DJ Example"]', '2024-02-01 00:00:00', to_tsvector('simple', 'Late Mix'), 'https://img.example.test/mix.jpg');
+  insert into subscription_item (id, source_id, type, title, artists, published_at, published_precision, search, artwork_url) values
+    ('fixtureVid1', 'UCfixturechannel000000001', 'youtube', 'First Video', '[]', '2024-01-01 10:00:00', 'time', to_tsvector('simple', 'First Video'), null),
+    ('nts.late-mix', 'nts.night-show', 'nts', 'Late Mix', '["DJ Example"]', '2024-02-01 00:00:00', 'month', to_tsvector('simple', 'Late Mix'), 'https://img.example.test/mix.jpg');
 `
 
 let created = false
@@ -415,6 +415,7 @@ describe('resource search', () => {
         matchedName: null,
         type: 'youtube',
         publishedAt: '2024-01-01T10:00:00.000Z',
+        publishedPrecision: 'time',
       },
     ])
     expect(
@@ -443,6 +444,7 @@ describe('resource search', () => {
         matchedName: null,
         type: 'nts',
         publishedAt: '2024-02-01T00:00:00.000Z',
+        publishedPrecision: 'month',
       },
     ])
     expect(group(await search({ q: 'night show' }), 'show')?.results).toEqual([

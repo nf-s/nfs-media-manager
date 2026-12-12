@@ -13,7 +13,7 @@ import {
   TableScroll,
   columnWidth,
 } from '@repo/ui/components/ui/table'
-import { EMPTY_VALUE, formatCount } from '@repo/ui/lib/format'
+import { formatCount, formatPartialDate } from '@repo/ui/lib/format'
 import { useBrowseViewport } from '@/hooks/useBrowseViewport'
 import { useColumnWidths } from '@/hooks/useColumnWidths'
 import { useNestedGridDensity } from '@/hooks/useGridDensity'
@@ -246,7 +246,11 @@ export function SimilarAlbumBrowser({
           <EmptyValue />
         )
       case 'releaseDate':
-        return entry.releaseDate ?? <EmptyValue />
+        return entry.releaseDate ? (
+          formatPartialDate(entry.releaseDate)
+        ) : (
+          <EmptyValue />
+        )
       case 'status':
         return status(entry)
       case 'genre':
@@ -377,7 +381,7 @@ export function SimilarAlbumBrowser({
                   tags={entry.shared ?? entry.tags(3)}
                   meta={
                     <RowValue kind="date">
-                      {entry.releaseDate ?? EMPTY_VALUE}
+                      {formatPartialDate(entry.releaseDate)}
                     </RowValue>
                   }
                 />

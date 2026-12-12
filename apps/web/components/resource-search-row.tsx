@@ -9,7 +9,8 @@ import type {
   LibraryTrackSource,
 } from '@repo/schemas/playback-items'
 import { ListRow, RowTitle } from '@repo/ui/components/ds/list-row'
-import { EMPTY_VALUE, formatDate } from '@repo/ui/lib/format'
+import { EMPTY_VALUE } from '@repo/ui/lib/format'
+import { formatSubscriptionPublished } from '@/utils/subscriptions'
 import type { LibraryAddition } from '@/hooks/use-library-addition'
 import { usePhoneWidth } from '@/hooks/useGridDensity'
 import { playableLibrary } from '@/utils/library-playlists'
@@ -439,7 +440,10 @@ export function SearchResultRow({
           }}
           by={withNotes(notes, sourceLine(result))}
           play={controls}
-          published={formatDate(result.publishedAt)}
+          published={formatSubscriptionPublished(
+            result.publishedAt,
+            result.publishedPrecision ?? 'time',
+          )}
           duration={EMPTY_VALUE}
           views={result.kind === 'subscription' ? EMPTY_VALUE : undefined}
         />

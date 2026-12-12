@@ -262,7 +262,8 @@ function subscriptionBranches() {
         'creators', jsonb_build_array(jsonb_build_object('id', s.id, 'name', s.title)),
         'artworkUrl', coalesce(i.artwork_url, s.thumbnail_url),
         'type', i.type,
-        'publishedAt', ${isoTimestamp(sql`i.published_at`)}) as data
+        'publishedAt', ${isoTimestamp(sql`i.published_at`)},
+        'publishedPrecision', i.published_precision) as data
       from subscription_item i join subscription_source s on s.id = i.source_id
       where page.kind = ${kind} and i.id = page.id and i.type = any(${types})`
   const source = (kind: 'channel' | 'show', types: SQL) =>

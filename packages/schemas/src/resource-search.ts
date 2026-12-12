@@ -5,7 +5,11 @@ import {
 } from './browse'
 import { LibraryScopeSchema } from './catalog'
 import { PersonRoleSchema } from './common'
-import { MixStationSchema, SubscriptionProviderSchema } from './subscriptions'
+import {
+  MixStationSchema,
+  SubscriptionProviderSchema,
+  SubscriptionPublishedPrecisionSchema,
+} from './subscriptions'
 import { PlaylistSourceSchema } from './tracks'
 
 /** The result groups of the resource search, in their fixed order. */
@@ -142,6 +146,7 @@ export const ResourceSearchResultSchema = z.discriminatedUnion('kind', [
     ...resultShape,
     type: SubscriptionProviderSchema,
     publishedAt: z.string().datetime(),
+    publishedPrecision: SubscriptionPublishedPrecisionSchema.optional(),
   }),
   z.object({
     kind: z.literal('channel'),
@@ -154,6 +159,7 @@ export const ResourceSearchResultSchema = z.discriminatedUnion('kind', [
     ...resultShape,
     type: MixStationSchema,
     publishedAt: z.string().datetime(),
+    publishedPrecision: SubscriptionPublishedPrecisionSchema.optional(),
   }),
   z.object({
     kind: z.literal('show'),

@@ -1619,8 +1619,10 @@ test('a Lists row with more shared lists than kept counts them all', () => {
   assert.ok(first)
   const item = { ...first, listCount: 1203 }
   const row = render(albumViews([components.listAlbumEntry(item)]))
+  assert.match(row, />1 May 2021</)
   assert.match(row, />1,203 shared lists</)
   const table = render(albumViews([components.listAlbumEntry(item)], 'table'))
+  assert.match(table, />1 May 2021</)
   assert.match(table, />1,203 shared lists</)
   const evidence = render(<components.SharedListsEvidence item={item} />)
   assert.equal(evidence.match(/<li>/g)?.length, 4)
