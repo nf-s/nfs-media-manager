@@ -20,7 +20,6 @@ export function useSpotifyAlbumReference(
 ) {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
-  const queryKey = ['spotify-album-reference', trackId, spotifyAlbumId]
   async function resolve(read = false) {
     const result = await fetchApiData(
       apiBaseUrl,
@@ -58,19 +57,20 @@ export function useSpotifyAlbumReference(
     })
     return result
   }
-  const album = useQuery({
-    queryKey,
+  const options = {
+    queryKey: ['spotify-album-reference', trackId, spotifyAlbumId],
     queryFn: () => resolve(),
     enabled: Boolean(trackId),
     retry: false,
     gcTime: 0,
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,
-  })
+  }
+  const album = useQuery(options)
   const read = useMutation({
     mutationFn: async () => {
       const result = await resolve(true)
-      client.setQueryData(queryKey, result)
+      client.setQueryData(options.queryKey, result)
     },
     retry: false,
   })

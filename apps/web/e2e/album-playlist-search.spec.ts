@@ -8,6 +8,7 @@ import { PendingAdditionResultSchema } from '@repo/schemas/playlist-sync'
 import {
   PlaylistBrowsePageSchema,
   PlaylistDetailSchema,
+  TrackDetailSchema,
 } from '@repo/schemas/tracks'
 import { webOrigin } from './preview'
 
@@ -15,6 +16,15 @@ const albumId = 'pv-album-01'
 const albumTitle = 'Harbour Lights'
 const albumPath = `/albums/${albumId}`
 const spotifyPlaylist = 'Morning Commute'
+
+async function previewRecording(page: Page, trackId: string) {
+  const response = await page.request.get(
+    webOrigin + '/api/v1/tracks/' + trackId,
+  )
+  const track = TrackDetailSchema.parse((await response.json()).data)
+  if (!track.spotifyTrackId) throw new Error('Preview track needs a Spotify ID')
+  return track.spotifyTrackId
+}
 
 async function openAlbumPlaylistPicker(page: Page) {
   await page
@@ -189,8 +199,23 @@ test('groups pending additions, protects attempted rows and controls sync from t
     await page
       .getByRole('button', { name: view + ' view', exact: true })
       .click()
-    await expect(page.getByText('Pending', { exact: true })).toBeVisible()
-    await expect(page.getByText('Not sent', { exact: true })).toBeVisible()
+    if (view === 'Table') {
+      await expect(
+        page.getByRole('row', {
+          name: /Pending · 1 · sent with the next sync/,
+        }),
+      ).toBeVisible()
+      await expect(
+        page.getByRole('row', { name: /Not sent · 1 · attempted additions/ }),
+      ).toBeVisible()
+    } else {
+      await expect(
+        page.getByRole('heading', { name: 'Pending', exact: true }),
+      ).toBeVisible()
+      await expect(
+        page.getByRole('heading', { name: 'Not sent', exact: true }),
+      ).toBeVisible()
+    }
     await expect(
       page.getByText(/5–10 min after the last addition/),
     ).toBeVisible()
@@ -229,6 +254,7 @@ test('the track header searches imported playlists and stores only that track wi
 }) => {
   const playlist = await prepareSpotifyPlaylist(page)
   const trackId = 'track_3c533604ddc8e1666b42'
+  const spotifyTrackId = await previewRecording(page, trackId)
   const requests: unknown[] = []
   await page.route('**/api/v1/library-playlists/recent?*', async (route) => {
     const url = new URL(route.request().url())
@@ -298,7 +324,7 @@ test('the track header searches imported playlists and stores only that track wi
   )
   await page.getByRole('button', { name: 'Undo', exact: true }).click()
   await expect(page.getByText(/^Undone:/)).toBeVisible()
-  expect(requests).toEqual([{ playlistId: playlist.id }])
+  expect(requests).toEqual([{ playlistId: playlist.id, spotifyTrackId }])
 })
 
 test('the track header asks before adding a track a Spotify playlist already holds', async ({
@@ -306,6 +332,7 @@ test('the track header asks before adding a track a Spotify playlist already hol
 }) => {
   const playlist = await prepareSpotifyPlaylist(page)
   const trackId = 'track_3c533604ddc8e1666b42'
+  const spotifyTrackId = await previewRecording(page, trackId)
   const requests: unknown[] = []
   const checks: unknown[] = []
   await page.route(
@@ -352,7 +379,7 @@ test('the track header asks before adding a track a Spotify playlist already hol
   await expect(
     duplicates.getByRole('button', { name: 'Skip duplicates' }),
   ).toHaveCount(0)
-  expect(checks).toEqual([{ playlistId: playlist.id }])
+  expect(checks).toEqual([{ playlistId: playlist.id, spotifyTrackId }])
   expect(requests).toEqual([])
   await duplicates.getByRole('button', { name: 'Cancel' }).click()
   await expect(duplicates).toHaveCount(0)
@@ -368,7 +395,7 @@ test('the track header asks before adding a track a Spotify playlist already hol
   await duplicates.getByRole('button', { name: 'Add again' }).click()
   await expect
     .poll(() => requests)
-    .toEqual([{ playlistId: playlist.id, duplicates: 'again' }])
+    .toEqual([{ playlistId: playlist.id, spotifyTrackId, duplicates: 'again' }])
   await expect(page.getByRole('link', { name: 'Open playlist' })).toBeVisible()
 })
 

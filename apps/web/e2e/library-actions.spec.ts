@@ -635,6 +635,8 @@ test('Similar keeps a saved album title and its match evidence without an Add co
   await page.keyboard.press('Escape')
   await page.reload()
   await similar.click()
+  // Compact phone cards show only the year. List includes match evidence.
+  if (isMobile) await list.getByRole('button', { name: 'List view' }).click()
   await expect(list.getByRole('link', { name: 'In library' })).toHaveAttribute(
     'data-workspace-href',
     `/albums/${savedId}?tab=sources`,

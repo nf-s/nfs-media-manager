@@ -160,6 +160,7 @@ async function mockDirectResponseEvidence(page: Page, albumId: string) {
     snapshotId: `fixture-${mediaType}-snapshot`,
     directResponse: { mediaItemId, mediaType },
     importId: null,
+    libraryChangeId: null,
     observedAt,
   }))
   await page.route(
