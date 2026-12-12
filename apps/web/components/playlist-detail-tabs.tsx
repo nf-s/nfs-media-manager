@@ -3,6 +3,7 @@
 import { lazy, Suspense, type ReactNode } from 'react'
 import { Skeleton } from '@repo/ui/components/ds/feedback'
 import { TabsContent } from '@repo/ui/components/ui/tabs'
+import { playlistTabReset } from '@/utils/playlist-links'
 import type { PlaylistExploreProps } from './playlist-explore'
 import { DetailTabs } from './detail-frame'
 
@@ -41,6 +42,7 @@ export function PlaylistDetailTabs({
       label={label}
       value={value}
       onChange={onChange}
+      reset={explore ? playlistTabReset : undefined}
       tabs={[
         { value: 'overview', label: 'Overview' },
         ...(explore ? [{ value: 'explore', label: 'Explore' }] : []),

@@ -414,6 +414,21 @@ test('the drawer lists entries in playlist order in the shared table', async () 
   assert.match(html, /aria-label="Play Synthetic mix"[^>]*>.*Play<\/button>/)
 })
 
+test('the Explore workspace link drops the contents search and starts on the first ranked page', async () => {
+  const params = detailEntryParams('/playlists', new URLSearchParams(), [
+    {
+      kind: 'playlist',
+      id: 'playlist-1',
+      view: 'q=First&sortBy=title&direction=asc&explorePage=2',
+    },
+  ])
+  const html = drawerOf(await render(params.toString()))
+  const href = html.match(
+    /data-workspace-href="([^"]+)" data-workspace-label="Explore"/,
+  )?.[1]
+  assert.equal(href, '/playlists/playlist-1?tab=explore')
+})
+
 test('track rows have play and queue buttons while playback is on', async () => {
   const html = drawerOf(
     await render('playlist=playlist-1', detail(), {

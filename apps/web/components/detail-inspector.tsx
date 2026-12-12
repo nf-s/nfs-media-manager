@@ -54,7 +54,11 @@ import {
   type DetailEntry,
 } from '@/utils/detail-inspector'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
-import { parsePlaylistTab, type PlaylistTab } from '@/utils/playlist-links'
+import {
+  parsePlaylistTab,
+  playlistTabReset,
+  type PlaylistTab,
+} from '@/utils/playlist-links'
 
 /** Plain clicks step within the drawer; modified clicks follow the link. */
 function followsLink(event: MouseEvent<HTMLAnchorElement>) {
@@ -460,6 +464,7 @@ export function PlaylistInspectorContent({
   const detail = useDetailView()
   function onTabChange(tab: PlaylistTab) {
     const params = new URLSearchParams(detail.params)
+    for (const key of playlistTabReset) params.delete(key)
     if (tab === 'overview') params.delete('tab')
     else params.set('tab', tab)
     detail.replace(params)

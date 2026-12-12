@@ -92,6 +92,7 @@ import BrowseToolbar, { BrowseColumnsSection } from './browse-toolbar'
 import { CreatorDetailState } from './creator-detail-state'
 import { DetailArt, useDetailTab } from './detail-frame'
 import { PlaylistDetailTabs, PlaylistExploreTab } from './playlist-detail-tabs'
+import { playlistTabReset } from '@/utils/playlist-links'
 import { ListeningTrend } from './listening-trend'
 import { useDetailInspector } from './detail-inspector-context'
 import { DetailMore } from './detail-more'
@@ -329,6 +330,7 @@ export function LibraryPlaylistView({
     music
       ? ['overview', 'explore', 'listening', 'coverage', 'sources']
       : ['overview', 'explore', 'coverage', 'sources'],
+    { reset: playlistTabReset },
   )
   return (
     <article className="dtl-detail">

@@ -10,6 +10,7 @@ import {
 } from '@repo/schemas/tracks'
 import type { BrowseView } from './media-grid'
 import type { MediaScope } from './media-scope'
+import { browseStateKeys } from './embedded-browse'
 
 const PlaylistEntrySettingsSchema = PlaylistDetailQuerySchema.omit({
   groupBy: true,
@@ -187,6 +188,9 @@ export function collectionBrowseHref(
 export function trackHref(id: string) {
   return `/tracks/${encodeURIComponent(id)}`
 }
+
+/** The playlist contents and ranked suggestions have independent Browse views. */
+export const playlistTabReset = [...browseStateKeys, 'explorePage']
 
 /** Tabs of the playlist drawer; `overview` is the default and is left out of URLs. */
 export const PlaylistTabSchema = z.enum([
