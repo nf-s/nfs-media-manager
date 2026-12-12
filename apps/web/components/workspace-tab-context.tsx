@@ -8,6 +8,11 @@ import {
   type RefObject,
 } from 'react'
 import { browsePreferences, restoreSavedBrowse } from '@/utils/media-grid'
+import {
+  composeSharedBrowse,
+  sharedBrowseKey,
+  sharedBrowseLibrary,
+} from '@/utils/shared-browse'
 import { locationHref, type WorkspaceTab } from '@/utils/workspace-tabs'
 
 /**
@@ -55,13 +60,22 @@ export function useRestoreBrowsePreferences() {
         window.location.search ||
         navigation.restored.current?.href === locationHref()
       )
-        return
+        return false
+      const page = navigation.remembered(collection)
+      const library = sharedBrowseLibrary(collection)
       const saved = restoreSavedBrowse(
         browserStorage(),
         collection,
-        navigation.remembered(collection),
+        library
+          ? composeSharedBrowse(
+              page,
+              navigation.remembered(sharedBrowseKey(library)),
+            )
+          : page,
       )
-      if (saved) navigation.replace(`${pageHref}?${saved}`)
+      if (!saved) return false
+      navigation.replace(`${pageHref}?${saved}`)
+      return true
     },
     [navigation],
   )

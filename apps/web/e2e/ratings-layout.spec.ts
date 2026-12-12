@@ -2,6 +2,7 @@ import { expect, test, type Locator } from '@playwright/test'
 import { BrowseFieldSchema } from '@repo/schemas/browse'
 import { RatingsSourcesPageSchema } from '@repo/schemas/ratings-explorer'
 import { z } from 'zod'
+import { chooseRatingsView, openScoring } from './browse-pages'
 
 const fieldsResponse = z.object({ data: z.array(BrowseFieldSchema) }).loose()
 const sourcesResponse = z.object({ data: RatingsSourcesPageSchema }).loose()
@@ -109,8 +110,7 @@ for (const library of ['films', 'albums']) {
         await expect(last).toBeInViewport()
       }
 
-      await page.getByRole('button', { name: 'Scoring settings' }).click()
-      const scoring = page.getByRole('dialog', { name: 'Scoring', exact: true })
+      const scoring = await openScoring(page)
       const weight = scoring.getByRole('slider', { name: longLabel })
       await expect(weight).toBeVisible()
       expect(
@@ -169,9 +169,8 @@ for (const library of ['films', 'albums']) {
         .getByRole('button', { name: 'Close calculation' })
         .click()
 
-      const modes = page.getByRole('group', { name: 'Ratings view' })
-      for (const mode of ['Sources', 'Agreement', 'Compare']) {
-        await modes.getByRole('button', { name: mode, exact: true }).click()
+      for (const mode of ['Sources', 'Agreement', 'Compare'] as const) {
+        await chooseRatingsView(page, mode)
         const report = page.getByRole('region', {
           name: library + ' ' + mode.toLowerCase(),
         })

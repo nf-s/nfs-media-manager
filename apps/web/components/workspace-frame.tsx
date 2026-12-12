@@ -30,6 +30,7 @@ import {
   type HistoryEntryDecision,
 } from '@/utils/history-entries'
 import { isSystemPath, libraryViewForPath } from '@/utils/media-scope'
+import { rememberBrowseQuery } from '@/utils/shared-browse'
 import {
   captureScroll,
   locationHref,
@@ -114,17 +115,17 @@ export function WorkspaceFrame({
         if (switching.current || model.current.activeId !== state.activeId)
           return
         const active = currentTab(model.current)
-        if (!active || active.browse[collection] === query) return
+        if (!active) return
         // An entry another tab made is being left; it is not this tab's page.
         const entry = currentHistoryEntry()
         const owner = entry && model.current.entries[entry.key]
         if (owner && owner !== active.id) return
+        const browse = rememberBrowseQuery(active.browse, collection, query)
+        if (browse === active.browse) return
         publish({
           ...model.current,
           tabs: model.current.tabs.map((tab) =>
-            tab.id === active.id
-              ? { ...tab, browse: { ...tab.browse, [collection]: query } }
-              : tab,
+            tab.id === active.id ? { ...tab, browse } : tab,
           ),
         })
       },

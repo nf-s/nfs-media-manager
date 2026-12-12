@@ -77,9 +77,16 @@ test('Back into an entry another open tab made selects that tab and leaves this 
       tabs: [
         {
           href: '/tracks?q=rain',
-          browse: { tracks: 'q=rain', albums: 'sort=title' },
+          browse: {
+            tracks: 'q=rain',
+            albums: 'sort=title',
+            'browse-query:albums': 'sort=title',
+          },
         },
-        { href: '/search', browse: { albums: 'q=blue' } },
+        {
+          href: '/search',
+          browse: { albums: 'q=blue', 'browse-query:albums': 'q=blue' },
+        },
       ],
     })
   await page.goForward()
@@ -93,9 +100,16 @@ test('Back into an entry another open tab made selects that tab and leaves this 
       tabs: [
         {
           href: '/albums?sort=title',
-          browse: { tracks: 'q=rain', albums: 'sort=title' },
+          browse: {
+            tracks: 'q=rain',
+            albums: 'sort=title',
+            'browse-query:albums': 'sort=title',
+          },
         },
-        { href: '/search', browse: { albums: 'q=blue' } },
+        {
+          href: '/search',
+          browse: { albums: 'q=blue', 'browse-query:albums': 'q=blue' },
+        },
       ],
     })
   await stillSameDocument(page)

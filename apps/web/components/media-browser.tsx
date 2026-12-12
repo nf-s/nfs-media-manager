@@ -62,7 +62,7 @@ import { normalizeTagName } from '@repo/schemas/tags'
 import { Button } from '@repo/ui/components/ui/button'
 import { Input } from '@repo/ui/components/ui/input'
 import { BrowseActions } from '@repo/ui/components/ds/play'
-import { PageHead } from '@repo/ui/components/ds/toolbar'
+import { FilterLine } from '@repo/ui/components/ds/toolbar'
 import {
   TableBody,
   TableCell,
@@ -135,6 +135,11 @@ import {
   type LibraryScopeState,
 } from '@/utils/library-scope'
 import { ratingsSourceHeaders } from '@/utils/ratings-explorer-labels'
+import {
+  browseRatingsConfig,
+  clearRatingRange,
+  ratingRangePills,
+} from '@/utils/ratings-browse'
 import {
   listRowHeight,
   tableHeaderHeight,
@@ -588,7 +593,11 @@ function MediaBrowse({
     ...(eligibleOnly ? { eligibleOnly: 'true' } : {}),
   }
   const restoreBrowsePreferences = useRestoreBrowsePreferences()
-  const [ready, setReady] = useState(embedded)
+  const [startup, setStartup] = useState<'loading' | 'restoring' | 'ready'>(
+    embedded ? 'ready' : 'loading',
+  )
+  if (startup === 'restoring' && searchParams.size) setStartup('ready')
+  const ready = startup === 'ready'
   const [draft, setDraft] = useState('')
   const [adding, setAdding] = useState(false)
   const [scroll, setScroll] = useState({ identity: '', top: 0 })
@@ -637,7 +646,13 @@ function MediaBrowse({
   const sortBy = canonicalBrowseKey(
     searchParams.get('sortBy') ?? (ratings ? 'score' : defaultSort),
   )
-  const ratingsQueryConfig = ratings?.queryConfig(sortBy)
+  // On Browse the rating ranges chosen on Ratings narrow the results.
+  const ratingsQueryConfig = ratings
+    ? ratings.queryConfig(sortBy)
+    : embedded
+      ? undefined
+      : browseRatingsConfig(searchParams.get('ratings'))
+  const ratingRanges = embedded ? [] : ratingRangePills(searchParams)
   const direction = searchParams.get('direction') === 'asc' ? 'asc' : 'desc'
   const view = parseBrowseView(
     searchParams.get('view'),
@@ -693,6 +708,8 @@ function MediaBrowse({
   const sortField = fields.find((field) => field.key === sortBy)
   const smartParams = new URLSearchParams(searchParams)
   if (ratings) smartParams.set('ratings', ratings.config)
+  else if (ratingsQueryConfig) smartParams.set('ratings', ratingsQueryConfig)
+  else smartParams.delete('ratings')
   const smart = useSmartPlaylistBrowse({
     library: playlistLibraryForView(mediaType),
     host: { ...host, params: smartParams },
@@ -842,8 +859,9 @@ function MediaBrowse({
   }
 
   useEffect(() => {
+    const restoring =
+      !embedded && restoreBrowsePreferences(host.storage, pageHref)
     try {
-      if (!embedded) restoreBrowsePreferences(host.storage, pageHref)
       const parsed = z
         .record(z.string(), z.number().min(minimumWidth).max(650))
         .safeParse(
@@ -855,7 +873,7 @@ function MediaBrowse({
     } catch {
       /* Ignore unavailable storage or malformed saved preferences. */
     }
-    setReady(true)
+    setStartup(restoring ? 'restoring' : 'ready')
   }, [embedded, host.storage, minimumWidth, pageHref, restoreBrowsePreferences])
   useEffect(() => {
     const element = scroller.current
@@ -973,18 +991,26 @@ function MediaBrowse({
     )
       pendingRowFocus.current = undefined
   }, [scrollIdentity, slots])
-  // Table rows can be ticked to add to a playlist, and albums for a merge.
-  const rangeSelection = useTableBrowseSelection(
-    collection,
-    params,
-    query,
-    ranked ? view : 'report',
-  )
   // The tags of the results shown, beside them (TAGP-02). The Ratings charts
   // count the matching items without the Hide without a score cut.
   const tagParams = new URLSearchParams(params)
   if (ratingsQueryConfig && !ranked)
     tagParams.set('ratings', unscoredRatingsConfig(ratingsQueryConfig))
+  // Reports show the same matching items as the tags beside them.
+  const reportTotal = reportState?.total
+  const rangeSelection = useTableBrowseSelection(
+    collection,
+    tagParams,
+    ranked
+      ? query
+      : {
+          ...query,
+          total: reportTotal ?? 0,
+          hasTotal: reportTotal !== undefined,
+        },
+    ranked ? view : 'report',
+    embedded ? undefined : { page: host.storage, search: searchParams, ready },
+  )
   const tagPanel = useBrowseTagPanel({
     library: collection,
     searchParams,
@@ -1550,7 +1576,16 @@ function MediaBrowse({
       ref={browser}
     >
       <div className={embedded ? undefined : 'browse-column'}>
-        {ratings && <PageHead title="Ratings" />}
+        {!embedded && (
+          <h1 className="sr-only">
+            {(mediaType === 'album' ? 'Albums' : 'Films') +
+              (ratings ? ' · Ratings' : ' · Browse')}
+          </h1>
+        )}
+        {ratings?.toolbar(params, {
+          libraryTotal: query.unfilteredTotal,
+          unscored: query.unscored,
+        })}
         <BrowseToolbar
           libraryScope={{ value: libraryScope, onChange: changeLibraryScope }}
           addActions={
@@ -1834,10 +1869,21 @@ function MediaBrowse({
                 }
           }
         />
-        {ratings?.toolbar(params, {
-          libraryTotal: query.unfilteredTotal,
-          unscored: query.unscored,
-        })}
+        {ratingRanges.length > 0 && (
+          <FilterLine>
+            {ratingRanges.map(({ dimension, label }) => (
+              <BrowseFilterPill
+                key={dimension}
+                removeLabel={'Clear ' + label}
+                onRemove={() =>
+                  host.update((params) => clearRatingRange(params, dimension))
+                }
+              >
+                {label}
+              </BrowseFilterPill>
+            ))}
+          </FilterLine>
+        )}
         {(filterPills || smart?.open) && !embedded && (
           <PlacedFilters
             railSlot={railSlot}

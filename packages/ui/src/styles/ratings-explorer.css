@@ -1,3 +1,5 @@
+/* The row above the Browse toolbar: the views, then Options. 12px above
+   its controls at desktop, 4px on phones. */
 .ratings-controls,
 .ratings-legend {
   display: flex;
@@ -6,28 +8,53 @@
   gap: var(--ds-3) var(--ds-5);
 }
 .ratings-controls {
-  padding: var(--ds-3) var(--ds-gutter);
-  border-block: thin solid var(--ds-line-soft);
+  flex: none;
+  gap: var(--ds-3);
+  padding: var(--ds-5) var(--ds-gutter) var(--ds-2);
 }
 .ratings-legend {
   font-size: var(--ds-text-xs);
   color: var(--ds-ink-3);
 }
-.ratings-controls .ds-checkrow {
-  margin-inline-start: auto;
+/* Options opens under its button, from its start; its controls keep their
+   own width */
+.ratings-controls .browse-popover-panel {
+  right: auto;
+  left: 0;
+  justify-items: start;
 }
-.ratings-phone-key {
-  display: none;
+/* Scoring settings spans the popover */
+.ratings-controls .browse-popover-panel > .ds-btn {
+  justify-self: stretch;
 }
-@media (max-width: 700px) {
-  .ratings-desktop-key {
+@media (min-width: 701px) {
+  .ratings-views-select {
     display: none;
   }
-  .ratings-phone-key {
-    display: block;
+}
+@media (max-width: 700px) {
+  .ratings-controls {
+    position: relative;
+    padding: var(--ds-2) var(--ds-gutter) 0;
   }
-  .ratings-controls .ds-checkrow {
-    margin-inline-start: 0;
+  .ratings-views {
+    display: none;
+  }
+  /* Options is its icon; its panel spans the row */
+  .ratings-options-button > span {
+    display: none;
+  }
+  .ratings-options-button {
+    width: var(--ds-h-sm);
+    padding: 0;
+  }
+  .ratings-controls .browse-popover {
+    position: static;
+  }
+  .ratings-controls .browse-popover-panel {
+    right: var(--ds-gutter);
+    left: var(--ds-gutter);
+    width: auto;
   }
 }
 .ratings-options {

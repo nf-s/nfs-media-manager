@@ -1,29 +1,16 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { browseRow, scrollToBrowseRow } from './browse-range-table'
 import { urlFilters } from './preview'
+import {
+  closeRatingsOptions,
+  openRatingsOptions,
+  watchFailures,
+} from './browse-pages'
 
 // The tags panel of Browse and Ratings (docs/requirements/browse-tags-panel.md,
 // TAGP-01 to TAGP-19) on the synthetic preview library.
 
 const panelName = 'Tags of these results'
-
-/** Console errors and failed requests during a test, except cancelled reads. */
-function watchFailures(page: Page) {
-  const failures: string[] = []
-  page.on('console', (message) => {
-    if (message.type() === 'error') failures.push(message.text())
-  })
-  page.on('requestfailed', (request) => {
-    const reason = request.failure()?.errorText ?? ''
-    if (!/ERR_ABORTED|NS_BINDING_ABORTED|cancel/i.test(reason))
-      failures.push(`${request.url()} ${reason}`)
-  })
-  page.on('response', (response) => {
-    if (response.url().includes('/api/') && response.status() >= 400)
-      failures.push(`${response.status()} ${response.url()}`)
-  })
-  return failures
-}
 
 test.beforeEach(async ({ page }) => {
   // Each test starts from its URL, not from a remembered Browse.
@@ -693,8 +680,11 @@ test('Albums Ratings counts the ranking and Hide without a score recounts', asyn
   const shown = (await numberButton(root, withTags)).value
   if (isMobile)
     await root.getByRole('button', { name: 'Close', exact: true }).click()
-  const hide = page.getByRole('checkbox', { name: /without a score/ })
+  const hide = (await openRatingsOptions(page)).getByRole('checkbox', {
+    name: /without a score/,
+  })
   await hide.setChecked(!(await hide.isChecked()))
+  await closeRatingsOptions(page)
   const root2 = isMobile ? await openPanel(page, true) : root
   await expect
     .poll(async () => (await numberButton(root2, withTags)).value)

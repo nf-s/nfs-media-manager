@@ -1,6 +1,7 @@
 'use client'
 import Link from 'next/link'
-import { usePathname, useSearchParams } from 'next/navigation'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
+import { useContext } from 'react'
 import {
   Activity,
   Download,
@@ -11,6 +12,7 @@ import {
   Users,
   type LucideIcon,
 } from 'lucide-react'
+import { Select } from '@repo/ui/components/ds/toolbar'
 import {
   isStartPath,
   libraryImportsHome,
@@ -19,9 +21,12 @@ import {
   systemTabForPath,
   type Library as LibraryName,
 } from '@/utils/media-scope'
+import { withoutDetailEntries } from '@/utils/detail-inspector'
+import { sharedBrowseLibrary } from '@/utils/shared-browse'
 import { systemHref } from '@/utils/system-section'
 import { useRailLibraryView } from './media-scope'
 import JobActivity from './job-activity'
+import { WorkspaceBrowseNavigation } from './workspace-tab-context'
 
 type NavItem = {
   /** Destination without the current page's query. */
@@ -32,6 +37,8 @@ type NavItem = {
   section: string
   /** Only the exact path marks the item current. */
   exact?: boolean
+  /** A second-level item sits under the item before it; phones leave it out. */
+  level?: 2
 }
 
 /**
@@ -139,6 +146,7 @@ export function libraryNavigation(view: LibraryName): NavItem[] {
       Icon: Star,
       section: libraryRatingsHref(view),
       exact: true,
+      level: 2,
     },
     ...(film
       ? [
@@ -182,6 +190,28 @@ function isCurrent(path: string, item: Pick<NavItem, 'section' | 'exact'>) {
           !libraryPages.some((page) => path === `${item.section}/${page}`))
 }
 
+/**
+ * Browse and Ratings of one library share their query: moving from one to the
+ * other first remembers the query on screen, so the other page opens with it.
+ */
+function useHandOverSharedBrowse(path: string) {
+  const { remember } = useContext(WorkspaceBrowseNavigation)
+  const library = sharedBrowseLibrary(path)
+  return (destination: string) => {
+    if (
+      !library ||
+      path === destination ||
+      sharedBrowseLibrary(destination) !== library
+    )
+      return
+    const params = withoutDetailEntries(
+      path,
+      new URLSearchParams(window.location.search),
+    )
+    remember(path.slice(1), params.toString())
+  }
+}
+
 function NavLink({
   item,
   path,
@@ -194,6 +224,7 @@ function NavLink({
   current?: boolean
 }) {
   const destination = item.href.split('?')[0] ?? item.href
+  const handOver = useHandOverSharedBrowse(path)
   // Choosing the open page again keeps its filters.
   const href =
     path === destination && params.size ? `${path}?${params}` : item.href
@@ -201,11 +232,56 @@ function NavLink({
     <Link
       href={href}
       className="ds-nav-item"
+      data-level={item.level}
       aria-current={current ? 'page' : undefined}
+      onClick={(event) => {
+        if (
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.shiftKey &&
+          !event.altKey
+        )
+          handOver(destination)
+      }}
     >
       <item.Icon className="ds-i" aria-hidden="true" />
       <span>{item.label}</span>
     </Link>
+  )
+}
+
+/** On phones, Browse and Ratings of Albums and Films are chosen beside the library. */
+export function LibraryPageSelector() {
+  const router = useRouter()
+  const path = usePathname()
+  const library = sharedBrowseLibrary(path)
+  const handOver = useHandOverSharedBrowse(path)
+  // Tracks has Browse only; it is shown alone so the row reads the same.
+  if (path === '/tracks')
+    return (
+      <Select
+        aria-label="Page"
+        className="shell-page-select"
+        defaultValue={path}
+      >
+        <option value={path}>Browse</option>
+      </Select>
+    )
+  if (!library) return null
+  return (
+    <Select
+      aria-label="Page"
+      className="shell-page-select"
+      value={path}
+      onChange={(event) => {
+        const destination = event.target.value
+        handOver(destination)
+        router.push(destination)
+      }}
+    >
+      <option value={`/${library}`}>Browse</option>
+      <option value={`/${library}/ratings`}>Ratings</option>
+    </Select>
   )
 }
 

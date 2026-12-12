@@ -1814,6 +1814,17 @@
             id: 'ratings-explorer',
             title: 'Ratings explorer',
             body:
+              g.sub('The row above the toolbar') +
+              g.spec(
+                `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">${D.seg(['Ranking', 'Sources', 'Agreement', 'Compare'], 0, { label: 'Ratings view' })}${btn('Options', { icon: 'filter', aria: 'Scoring and display', title: 'Scoring and display' })}</div>` +
+                  `<div class="ds-pop" role="dialog" aria-label="Scoring and display" style="width:294px;margin-top:8px;display:grid;gap:12px;justify-items:start">${D.seg(['Source values', 'Adjusted 0–100'], 0, { label: 'Rating columns show' })}${D.checkRow('Hide 3 without a score', true)}<span style="display:flex;flex-wrap:wrap;gap:8px 16px;font-size:var(--ds-text-xs);color:var(--ds-ink-3)"><span class="ds-rating-key" data-direction="high">20+ above score</span><span class="ds-rating-key" data-direction="low">20+ below</span><span><s>Struck</s> = left out</span></span>${btn('Scoring settings')}</div><div class="g-cap">Options open in Ranking</div>` +
+                  `<div style="margin-top:12px">${D.toolbar({ placeholder: 'Search albums', sort: ['Score'], view: 2, count: '6 of 59 albums' })}<div class="ds-filterline">${D.pill('Score 70–80', { remove: true })}</div></div><div class="g-cap">A rating range under the toolbar, on Ratings and Browse</div>`,
+              ) +
+              g.rules([
+                '<b>One row above the toolbar</b> and no visible title: the views (<b>Ranking</b>, <b>Sources</b>, <b>Agreement</b>, <b>Compare</b>) as a segmented control, then <b>Options</b>. At 700px and below the views are a select and Options shows its icon only. The page keeps one heading for assistive technology that is not shown (<code>Albums · Ratings</code>).',
+                '<b>Options</b> (accessible name <b>Scoring and display</b>) opens a popover under it, the width of the row on a phone. In Ranking it holds <b>Source values</b> or <b>Adjusted 0–100</b>, <b>Hide N without a score</b>, the key and <b>Scoring settings</b>; in the other views, Scoring settings alone. Scoring settings closes the popover and opens the Scoring drawer.',
+                '<b>Rating ranges</b> chosen in Sources show as removable pills in a filter line under the toolbar, on Ratings and on Browse, which they narrow too.',
+              ]) +
               g.spec(D.ratingWeight('Source weight', 1)) +
               g.spec(
                 g.flow([
@@ -2406,10 +2417,21 @@
             title: 'Rail and player dock',
             body:
               g.spec(
-                `<div style="width:196px;background:var(--ds-page);padding:8px;border-radius:8px;display:grid;gap:2px">${D.libraryNav('Browse').map(D.navItem).join('')}${D.systemNav()}</div><div class="g-cap">A library page</div>`,
+                `<div class="g-cols">${[
+                  ['Browse', 'On Browse'],
+                  ['Ratings', 'On Ratings, a second-level page'],
+                ]
+                  .map(
+                    ([current, cap]) =>
+                      `<div><div style="width:196px;background:var(--ds-page);padding:8px;border-radius:8px;display:grid;gap:2px">${D.libraryNav(current).map(D.navItem).join('')}${D.systemNav()}</div><div class="g-cap">${cap}</div></div>`,
+                  )
+                  .join('')}</div>`,
               ) +
               g.spec(
                 `<div style="width:196px;background:var(--ds-page);padding:8px;border-radius:8px;display:grid;gap:2px">${D.libraryNav('').map(D.navItem).join('')}${D.systemNav('Jobs')}</div><div class="g-cap">A System page: its tabs follow System</div>`,
+              ) +
+              g.spec(
+                `<div style="width:343px;background:var(--ds-page);padding:4px 0 4px 8px;display:flex;align-items:center;gap:4px">${D.select(['Albums', 'Tracks', 'Films'], { label: 'Library' }).replace('ds-select', 'ds-select ds-library')}${D.select(['Browse', 'Ratings'], { label: 'Page' })}<span style="flex:1"></span>${btn('', { icon: 'refresh', variant: 'ghost', aria: 'Refresh' })}${btn('', { icon: 'user', variant: 'ghost', aria: 'Account' })}</div><div class="g-cap">Phone: the top row on Albums and Films Browse and Ratings</div>`,
               ) +
               g.sub('The view in the rail') +
               `<div class="g-cols">${[
@@ -2460,6 +2482,8 @@
               g.rules([
                 "<b>Rail.</b> Each library's items end with one <b>System</b> item, the same in every library. It carries the job activity count when something is running, waiting or failed, so that state is visible from every page. On a phone the count sits on the corner of the tab's icon, also when a bar of one or two tabs makes the tab wide, and opens Activity above the tab bar.",
                 '<b>Section navigation</b> (<code>SectionSidebar</code>) sits in the rail under the main navigation as second-level items, and above the page as tabs on a phone. On a System page the System tabs follow System: Jobs, Providers, Metadata, Matches, History, Tags. Providers counts the providers that need a look. A section inside another, such as Tags, puts its own items under a rail label with its name, and a second tab row on a phone.',
+                '<b>Second-level pages.</b> A page that belongs under another, such as Ratings under Browse in Films and Albums, follows it as a level-2 item (<code>data-level="2"</code>): 28px high, regular weight and no icon. The icon keeps its room, so the label lines up with its parent’s. It is current on its own page, and its parent is then not current.',
+                '<b>On a phone</b> the bottom tab bar lists no second-level items. On Browse and Ratings a <b>Page</b> select sits beside the library select. For Tracks Browse it contains Browse alone.',
                 '<b>The view in the rail.</b> Browse puts its active filters under <b>Filters</b>, then the actions on the view (<code>RailActions</code>, <code>ds-rail-actions</code>, extra-small buttons): <b>Save as smart playlist</b> while the view has a search or a filter, range or listening condition.',
                 '<b>An open smart playlist</b> is headed <b>Smart playlist</b> with its name above the filters (<code>RailView</code> and <code>ViewName</code>: <code>ds-rail-view</code>, <code>ds-view-name</code>), cut with an ellipsis. While the view differs from the saved one the name is followed by “Changed” in the muted colour and the actions are <b>Update</b> (primary) and <b>Save as new</b>; <b>Close</b>, a ghost button, always ends them and clears the view.',
                 '<b>On a phone</b> the name, the filters and the same buttons share the filter row above the results. The name and buttons come first; the filters follow in one line that scrolls sideways to the screen edge (<code>bi-filter-row</code> inside <code>bi-filter-bar</code>), so a chip that does not fit is cut by the edge, not by a button. Filters → Active filters lists them all.',

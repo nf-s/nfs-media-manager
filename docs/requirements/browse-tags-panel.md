@@ -1,13 +1,13 @@
 # Tags panel in Browse, and Ratings under Browse
 
-Status: accepted by the owner on 2026-12-06 from an interactive prototype, which is the approved design for the layout, controls, labels, defaults and interactions below. Stage 1 (the tags panel) is built. Stage 2 (Ratings under Browse, the shared query and Browse without its title row) is not built. Each stage is released through `main` on its own.
+Status: accepted by the owner on 2026-12-06 from an interactive prototype, which is the approved design for the layout, controls, labels, defaults and interactions below. Stage 1 (the tags panel) and stage 2 (Ratings under Browse, the shared query and the one-row Ratings header) are built. Each stage is released through `main` on its own.
 
 ## What changes for the owner
 
 - A tag button on the Browse toolbar docks a panel left of the results. It lists the tags of the results shown beside it as a tree, with the number of results each tag would match, so a query can be built and checked one tag at a time.
 - Every number opens the items behind it, with the tag that matched and where it came from, or what is missing. From there the results can be narrowed to those items, or the items selected for the selection bar's actions.
 - The header gains no line at any width.
-- Stage 2: Ratings becomes a second-level item under Browse in the sidebar, carries the query and selection to and from Browse, and Browse loses its title row.
+- Stage 2: Ratings is a second-level item under Browse in the sidebar and a Page select on phones. Browse and Ratings share one remembered query and carry the selection between them. Ratings has one row above the toolbar for its views and Options, and its rating ranges also narrow Browse.
 
 ## Stage 1: Tags panel
 
@@ -16,7 +16,7 @@ Status: accepted by the owner on 2026-12-06 from an interactive prototype, which
 - TAGP-01: The Browse toolbar of Films, Albums and Tracks, and of Ratings for Films and Albums, has an icon button **Tags panel** (tag icon, title "Tags of these results"). Above 700px it follows the library scope toggle and precedes Filters, and shows a pressed state while the panel is open. At 700px and below it ends the search row. It adds no row and no height to the header at either width. Lists inside a detail do not have it.
 - TAGP-02: Above 700px the button docks the panel left of the results in Grid, List and Table and beside every Ratings view. The panel and the results scroll independently, and the selection bar spans both. The panel has no heading or close button of its own: the toolbar button closes it. The panel is `calc(var(--ds-rail) * 1.9)` wide.
 - TAGP-03: A header button (**Counts per tag location and in the library**) widens the panel to its content, to at most 60% of the work area, and adds the location and Library columns (TAGP-11). The same button returns it to the narrow form.
-- TAGP-04: `tagPanel=true` and `tagPanelWide=true` in the URL hold the open and wide states, are left out when false, and are remembered per page with the other view settings. `tagSort` and `tagDir` hold the panel's sort when it differs from the default. None of them changes the rows or count request, the scroll position of the results or the selection.
+- TAGP-04: `tagPanel=true` and `tagPanelWide=true` in the URL hold the open and wide states, are left out when false, and are remembered with the page's other settings; in Films and Albums they are part of the library's shared query (TAGP-31), so Browse and Ratings open with the same panel. `tagSort` and `tagDir` hold the panel's sort when it differs from the default, and are remembered the same way. None of them changes the rows or count request, the scroll position of the results or the selection.
 - TAGP-05: At 700px and below the button opens the panel as a sheet over the results titled **Tags of these albums** (or films, tracks), with every column of the wide form, no widen button and a Close button. The sheet is not in the URL. A number opens its items over the sheet, and closing them returns to it. Tapping a tag, its plus or minus, a toggle or a column heading keeps the sheet open and keeps its vertical and horizontal scroll position.
 
 ### Rows
@@ -65,9 +65,21 @@ Done when: on a disposable database with synthetic data, at 1280 and 375 wide, t
 
 ## Stage 2: Ratings under Browse
 
-- TAGP-30: **Ratings** is a second-level sidebar item under Browse for Films and Albums, without an icon, its label in line with Browse's. At 700px and below it is in the page select beside the library select. There is no Albums, Ratings and Tags switcher.
-- TAGP-31: Browse and Ratings are one screen. Search, filters, ranges, scope, the selection and the open tags panel (open and wide) carry between them. Layout, columns and sort belong to each page.
-- TAGP-32: Browse loses its title row at every width and keeps its heading for assistive technology. Ratings keeps one row for its views and Options.
-- TAGP-33: The top of the results is at most 88px at 1280 wide and 162px at 375 wide on Browse, and at most 132px and 211px on Ratings.
+### Navigation
 
-Done when: the old screens' controls and links are listed and each is checked in a browser afterwards at both widths; the heights in TAGP-33 are measured; moving between Browse and Ratings keeps the query, the selection and the panel.
+- TAGP-30: **Ratings** is a second-level sidebar item directly under Browse for Films and Albums, in the level-2 style, without an icon, its label in line with Browse's. It is the current page on Ratings, and Browse is then not current. Tracks has no Ratings item. At 700px and below a **Page** select (Browse, Ratings) sits beside the library select in the top row on those two pages, and the bottom navigation lists no second-level items. The Page select on Tracks has Browse alone. There is no Albums, Ratings and Tags switcher.
+
+### One query
+
+- TAGP-31: Browse and Ratings of a library are one screen with one remembered query. Search, field filters, ranges, library scope, archived and editions settings, tag location, listening options, results limit, the open saved view, rating ranges and the tags panel (open, wide and its sort) carry between them in both directions, through the sidebar, the Page select, a reload and a shared URL. Layout, columns and their widths, sort and direction belong to each page, and the Ratings view and its options to Ratings.
+- TAGP-34: Each workspace tab remembers its own query for the library. A URL without a query string restores the page's own settings with that tab's library query. A URL with a query string is shown as it is. The sidebar item and the Page select store what is on screen before they move, so a query that came from a link or a reload carries too. Detail entries are never stored. View, grid size, card details, columns and column widths keep their existing per-page preferences across workspace tabs.
+- TAGP-35: A selection carries only the selected items present in the arriving results. Select all matching selects the arriving results (Ratings ranking leaves out items without a score while Hide without a score is on). The query must match on both pages and a selection made on arrival takes precedence. The transfer stays in memory in its own workspace tab and resets on reload. Changing the query or the sort clears the selection as before. When a selection cannot be matched to the arriving results, for example when either set exceeds the Browse selection limit or the results change during the read, the page opens with nothing selected.
+- TAGP-36: Rating ranges chosen in Ratings narrow Browse too, with the same count, tags panel, Select all matching and selection actions. Hide without a score and Adjusted 0–100 do not apply on Browse. On both pages each range is a removable pill in a filter line under the toolbar; removing it clears that range.
+
+### Header
+
+- TAGP-32: Browse has no title row at any width. Ratings has one row above the toolbar: the views **Ranking**, **Sources**, **Agreement** and **Compare** as a segmented control (a select at 700px and below), then **Options**. Every Browse and Ratings page has one heading for assistive technology that is not shown, naming the library and the page (`Albums · Ratings`, `Tracks · Browse`).
+- TAGP-37: **Options** (sliders icon, accessible name **Scoring and display**; its icon only at 700px and below) opens a popover under it. In Ranking it holds, top to bottom: **Source values** or **Adjusted 0–100**, **Hide N without a score**, the key (**20+ above score**, **20+ below**, **Struck = left out**) and **Scoring settings**. In Sources, Agreement and Compare it holds Scoring settings alone. Scoring settings closes the popover and opens the Scoring drawer. Escape and a click outside close it.
+- TAGP-33: With the tags panel closed, the target at 1280px wide is 88px for the top of the Browse results and 132px for Ratings. At 375px wide the targets are 162px and 211px. Measure from the workspace panel's top edge and record the viewport-relative top too. The persistent workspace tab strip sits above the panel.
+
+Done when: the old screens' controls and links are listed and each is checked in a browser afterwards at both widths; the heights in TAGP-33 are measured; moving between Browse and Ratings by the sidebar and the Page select keeps the query, the selection and the panel, and keeps each page's layout, columns and sort; a rating range gives the same count on both pages; the console is clean.

@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { applyFieldFilter, urlFilters } from './preview'
+import { chooseRatingsView } from './browse-pages'
 
 test('Album and artist tags with the same name remain separate in Ratings search', async ({
   page,
@@ -49,10 +50,7 @@ test('Album and artist tags with the same name remain separate in Ratings search
   const response = page.waitForRequest((r) =>
     r.url().endsWith('/ratings/sources'),
   )
-  await page
-    .getByRole('group', { name: 'Ratings view' })
-    .getByRole('button', { name: 'Sources' })
-    .click()
+  await chooseRatingsView(page, 'Sources')
   expect(JSON.parse((await response).postDataJSON().browse.filters)).toEqual(
     filters,
   )

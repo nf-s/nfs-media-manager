@@ -17,6 +17,13 @@ import {
   setBrowseInterval,
   type BrowseInterval,
 } from '@/utils/browse-selection'
+import {
+  carriedSelection,
+  carrySelection,
+  resolveCarriedSelection,
+  sharedBrowseIdentity,
+} from '@/utils/shared-browse'
+import { useWorkspaceTabId } from '@/components/workspace-tab-context'
 
 type Evidence = { ids: string[]; titles?: Record<string, string> }
 
@@ -74,6 +81,7 @@ export function useBrowseSelection({
   rows = [],
   readPositions,
   offerMatching = true,
+  carry,
 }: {
   identity: string
   /** The first and last visible data positions, omitting overscan. */
@@ -87,8 +95,15 @@ export function useBrowseSelection({
   ) => Promise<readonly (string | null)[]>
   /** Playlist details do not offer Select all matching in their bar. */
   offerMatching?: boolean
+  /**
+   * Browse and Ratings of one library carry their selection to each other
+   * while their shared query is the same. `page` is the page shown, `search`
+   * its URL query, and `ready` is set once its remembered settings are read.
+   */
+  carry?: { page: string; search: URLSearchParams; ready: boolean }
 }) {
   const { apiBaseUrl } = useConfig()
+  const tabId = useWorkspaceTabId()
   const [stored, setStored] = useState<StoredSelection>(() => ({
     identity,
     selection: emptySelection(),
@@ -130,6 +145,13 @@ export function useBrowseSelection({
       ? Math.min(positionCount, total)
       : positionCount
   const whole = state.matching && countBrowsePositions(state.ranges) === total
+  // The other page's selection, as it was when this page opened.
+  const [arrival] = useState(() =>
+    carry ? carriedSelection(tabId, carry.page) : null,
+  )
+  const arrived = useRef(false)
+  // The identity the other page's selection waits to arrive in.
+  const arriving = useRef<string>(undefined)
   // IDs chosen without a position, such as by `replace`, tick the rows that show them.
   const loose = new Set(state.children)
   const shown = visible
@@ -326,10 +348,106 @@ export function useBrowseSelection({
     return result
   }
 
+  function selectMatching() {
+    if (!total) return
+    const previous = current.current.selection
+    const witnesses = new Map(previous.witnesses)
+    for (const row of rows)
+      if (!witnesses.has(row.index)) witnesses.set(row.index, row)
+    update({
+      ...emptySelection(),
+      ranges: [[0, total - 1]],
+      matching: true,
+      witnesses,
+      knownIds: knownIds(previous),
+    })
+  }
+
+  function replace(ids: readonly string[]) {
+    if (current.current.identity !== identity) return
+    const restored = ids.flatMap((id) => resolvedRows.current.get(id) ?? [])
+    const ranges = restored.reduce<BrowseInterval[]>(
+      (next, row) => setBrowseInterval(next, row.index, row.index, true),
+      [],
+    )
+    const childIds = new Set(restored.map((row) => row.id))
+    update({
+      ...emptySelection(),
+      ranges,
+      children: ids.filter((id) => !childIds.has(id)),
+      witnesses: new Map(restored.map((row) => [row.index, row])),
+    })
+  }
+
   const local = Boolean(readPositions)
   const resolveCurrent = useRef(resolve)
+  const replaceCurrent = useRef(replace)
   useLayoutEffect(() => {
     resolveCurrent.current = resolve
+    replaceCurrent.current = replace
+  })
+  useEffect(() => {
+    // The other page of the library takes over this selection.
+    if (!carry?.ready) return
+    carrySelection(tabId, carry.page, {
+      shared: sharedBrowseIdentity(carry.page, carry.search),
+      request,
+      ranges: state.ranges,
+      children: state.children,
+      witnesses: state.witnesses,
+      knownIds: knownIds(state) ?? new Map(),
+      matching: whole,
+    })
+  })
+  useEffect(() => {
+    // The selection made on the other page arrives once this page shows the
+    // settings it remembers, under the same shared query and before any
+    // choice made here.
+    if (!arrival || !carry?.ready || arrived.current) return
+    arrived.current = true
+    const started = current.current
+    if (
+      !started.selection.ranges.length &&
+      !started.selection.children.length &&
+      sharedBrowseIdentity(carry.page, carry.search) === arrival.shared
+    )
+      arriving.current = started.identity
+  })
+  useEffect(() => {
+    // It needs this page's count: Select all matching selects this page's
+    // results, and carried items are kept only when they are among them.
+    const waiting = arriving.current
+    if (!arrival || waiting === undefined || total === undefined) return
+    arriving.current = undefined
+    const opened = current.current
+    if (
+      waiting !== opened.identity ||
+      opened.selection.ranges.length ||
+      opened.selection.children.length
+    )
+      return
+    if (arrival.matching) {
+      selectMatching()
+      return
+    }
+    void resolveCarriedSelection(
+      arrival,
+      { request, total },
+      async (body) =>
+        (
+          await fetchApiData(
+            apiBaseUrl,
+            '/api/v1/browse-selection/resolve',
+            BrowseSelectionResultSchema,
+            { method: 'POST', body: JSON.stringify(body) },
+          )
+        ).ids,
+    )
+      .then((ids) => {
+        if (ids?.length && current.current === opened)
+          replaceCurrent.current(ids)
+      })
+      .catch(() => {})
   })
   useEffect(() => {
     if (
@@ -411,36 +529,9 @@ export function useBrowseSelection({
     setAll(checked: boolean) {
       if (visible) changeRange(visible[0], visible[1], checked, visible[0])
     },
-    selectMatching() {
-      if (!total) return
-      const previous = current.current.selection
-      const witnesses = new Map(previous.witnesses)
-      for (const row of rows)
-        if (!witnesses.has(row.index)) witnesses.set(row.index, row)
-      update({
-        ...emptySelection(),
-        ranges: [[0, total - 1]],
-        matching: true,
-        witnesses,
-        knownIds: knownIds(previous),
-      })
-    },
+    selectMatching,
     resolve,
-    replace(ids: readonly string[]) {
-      if (current.current.identity !== identity) return
-      const restored = ids.flatMap((id) => resolvedRows.current.get(id) ?? [])
-      const ranges = restored.reduce<BrowseInterval[]>(
-        (next, row) => setBrowseInterval(next, row.index, row.index, true),
-        [],
-      )
-      const childIds = new Set(restored.map((row) => row.id))
-      update({
-        ...emptySelection(),
-        ranges,
-        children: ids.filter((id) => !childIds.has(id)),
-        witnesses: new Map(restored.map((row) => [row.index, row])),
-      })
-    },
+    replace,
     clear() {
       update(emptySelection())
     },

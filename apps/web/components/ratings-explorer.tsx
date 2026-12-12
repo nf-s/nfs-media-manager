@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Info, SlidersHorizontal } from 'lucide-react'
+import { SlidersHorizontal } from 'lucide-react'
 import { z } from 'zod'
 import {
   albumBrowseFields,
@@ -23,6 +23,7 @@ import {
 import { AlbumBrowseFiltersParamSchema } from '@repo/schemas/media'
 import { readJsonQuery } from '@repo/schemas/common'
 import { Segmented } from '@repo/ui/components/ds/segmented'
+import { Select } from '@repo/ui/components/ds/toolbar'
 import { formatCount } from '@repo/ui/lib/format'
 import { usePageBrowse } from '@/hooks/useBrowseHost'
 import { fetchApiData } from '@/utils/api'
@@ -33,9 +34,14 @@ import {
 import { useConfig } from './providers'
 import { useQueriesFetching } from '@/hooks/useQueryFetching'
 import { ratingChartsKey } from '@/utils/ratings-explorer-charts-api'
+import {
+  ratingsRequestConfig,
+  readRatingsConfig,
+  setRatingRange,
+  type RatingsBrowseConfig,
+} from '@/utils/ratings-browse'
 import { ResultButton, ResultSegmented } from './result-feedback'
 import { FilterDialog } from './browse-filter-panel'
-import { BrowseFilterPill } from './browse-controls'
 import { RatingsMediaBrowser } from './media-browser'
 import { RatingsScoring } from './ratings-explorer-scoring'
 import {
@@ -57,7 +63,7 @@ const views = reportSchema.options.map((value) => ({
   value,
   label: value.charAt(0).toUpperCase() + value.slice(1),
 }))
-type Config = z.infer<typeof RatingsBrowseConfigSchema>
+type Config = RatingsBrowseConfig
 type Counts = { unscored?: number; libraryTotal?: number }
 export type RatingsBrowseControls = {
   report: Report
@@ -72,6 +78,7 @@ export type RatingsBrowseControls = {
     isFetching: boolean
     isError: boolean
     count?: string
+    total?: number
   }
 }
 
@@ -173,18 +180,16 @@ function Explorer({ library }: { library: Library }) {
       /* URL settings still work when storage is unavailable. */
     }
   }, [storageKey])
-  const parsed = RatingsBrowseConfigSchema.safeParse(
-    readJsonQuery(host.params.get('ratings')),
-  )
-  const config: Config = parsed.success
-    ? parsed.data
-    : RatingsBrowseConfigSchema.parse({ settings })
+  const config: Config =
+    readRatingsConfig(host.params.get('ratings')) ??
+    RatingsBrowseConfigSchema.parse({ settings })
   const report = reportSchema.catch('ranking').parse(host.params.get('report'))
   const axes = {
     x: host.params.get('ratingX') ?? undefined,
     y: host.params.get('ratingY') ?? undefined,
   }
   const [scoringOpen, setScoringOpen] = useState(false)
+  const [optionsOpen, setOptionsOpen] = useState(false)
   const id = useId()
   const [selected, setSelected] = useState<{
     row: RatingsRankingRow
@@ -227,20 +232,17 @@ function Explorer({ library }: { library: Library }) {
     }
   }
   function selectRange(dimension: string, selection?: RatingSelection) {
-    const ranges = config.ranges.filter(
-      (range) => range.dimension !== dimension,
+    host.update((params) =>
+      setRatingRange(
+        params,
+        config,
+        dimension,
+        selection && {
+          range: selection.range,
+          label: selection.label + ' ' + selection.interval,
+        },
+      ),
     )
-    if (selection) ranges.push(selection.range)
-    const next = {
-      ...config,
-      ranges: ranges.sort((a, b) => a.dimension.localeCompare(b.dimension)),
-    }
-    host.update((params) => {
-      params.set('ratings', JSON.stringify(next))
-      const key = 'ratingRange.' + dimension
-      if (selection) params.set(key, selection.label + ' ' + selection.interval)
-      else params.delete(key)
-    })
   }
   function sharedRequest(params: URLSearchParams): RatingsSourcesRequest {
     const browse = Object.fromEntries(
@@ -271,12 +273,10 @@ function Explorer({ library }: { library: Library }) {
     report,
     config: JSON.stringify(config),
     queryConfig: (sortBy) =>
-      JSON.stringify({
-        ...config,
-        adjustedSort:
-          config.adjustedSort &&
-          sources.some((source) => source.key === sortBy),
-      }),
+      ratingsRequestConfig(
+        config,
+        sources.some((source) => source.key === sortBy),
+      ),
     fields: derivedFields,
     defaultColumns: [
       'title',
@@ -305,6 +305,7 @@ function Explorer({ library }: { library: Library }) {
       return {
         isFetching: !state || state.fetchStatus === 'fetching',
         isError: state?.status === 'error',
+        total: state?.data?.total,
         count:
           state?.data &&
           formatCount(state.data.total) +
@@ -328,76 +329,94 @@ function Explorer({ library }: { library: Library }) {
       <div className="ratings-controls">
         <ResultSegmented
           label="Ratings view"
+          className="ratings-views"
           wrap
           options={views}
           value={report}
           onChange={changeReport}
         />
-        <ResultButton
-          control="scoring"
-          track={false}
-          aria-label="Scoring settings"
-          aria-haspopup="dialog"
-          aria-controls={scoringOpen ? id : undefined}
-          aria-expanded={scoringOpen}
-          onClick={() => setScoringOpen(true)}
+        <Select
+          className="ratings-views-select"
+          aria-label="Ratings view"
+          value={report}
+          onChange={(event) => {
+            const next = reportSchema.safeParse(event.target.value)
+            if (next.success) changeReport(next.data)
+          }}
         >
-          <SlidersHorizontal className="ds-i" data-size="sm" aria-hidden />
-          Scoring
-        </ResultButton>
-        {report === 'ranking' && (
-          <>
-            <Segmented
-              label="Rating columns show"
-              wrap
-              options={[
-                { value: 'native', label: 'Source values' },
-                { value: 'adjusted', label: 'Adjusted 0–100' },
-              ]}
-              value={config.adjustedSort ? 'adjusted' : 'native'}
-              onChange={(value) =>
-                change({ adjustedSort: value === 'adjusted' })
-              }
-            />
-            <span className="ratings-desktop-key">
-              <RatingKey />
-            </span>
-            <details className="ratings-phone-key">
-              <summary className="ds-btn" aria-label="Rating key">
-                <Info className="ds-i" data-size="sm" aria-hidden />
-                Key
-              </summary>
-              <RatingKey />
-            </details>
-            <label className="ds-checkrow">
-              <input
-                type="checkbox"
-                className="ds-check"
-                checked={config.scoredOnly}
-                onChange={(e) => change({ scoredOnly: e.target.checked })}
-              />
-              Hide{' '}
-              {counts?.unscored === undefined
-                ? ''
-                : formatCount(counts.unscored) + ' '}
-              without a score
-            </label>
-          </>
-        )}
-        {config.ranges.map((range) => {
-          const label =
-            host.params.get('ratingRange.' + range.dimension) ??
-            range.dimension + ' ' + range.first + '–' + range.last
-          return (
-            <BrowseFilterPill
-              key={range.dimension}
-              removeLabel={'Clear ' + label}
-              onRemove={() => selectRange(range.dimension)}
+          {views.map((view) => (
+            <option key={view.value} value={view.value}>
+              {view.label}
+            </option>
+          ))}
+        </Select>
+        <details
+          className="browse-popover"
+          open={optionsOpen}
+          onToggle={(event) => setOptionsOpen(event.currentTarget.open)}
+        >
+          <summary
+            className="ds-btn ratings-options-button"
+            aria-label="Scoring and display"
+            title="Scoring and display"
+            aria-haspopup="dialog"
+            aria-controls={optionsOpen ? id + '-options' : undefined}
+          >
+            <SlidersHorizontal className="ds-i" data-size="sm" aria-hidden />
+            <span>Options</span>
+          </summary>
+          <div
+            id={id + '-options'}
+            className="browse-form ds-pop browse-popover-panel"
+            role="dialog"
+            aria-label="Scoring and display"
+          >
+            {report === 'ranking' && (
+              <>
+                <Segmented
+                  label="Rating columns show"
+                  wrap
+                  options={[
+                    { value: 'native', label: 'Source values' },
+                    { value: 'adjusted', label: 'Adjusted 0–100' },
+                  ]}
+                  value={config.adjustedSort ? 'adjusted' : 'native'}
+                  onChange={(value) =>
+                    change({ adjustedSort: value === 'adjusted' })
+                  }
+                />
+                <label className="ds-checkrow">
+                  <input
+                    type="checkbox"
+                    className="ds-check"
+                    checked={config.scoredOnly}
+                    onChange={(e) => change({ scoredOnly: e.target.checked })}
+                  />
+                  Hide{' '}
+                  {counts?.unscored === undefined
+                    ? ''
+                    : formatCount(counts.unscored) + ' '}
+                  without a score
+                </label>
+                <RatingKey />
+              </>
+            )}
+            <ResultButton
+              control="scoring"
+              track={false}
+              aria-haspopup="dialog"
+              aria-controls={scoringOpen ? id : undefined}
+              aria-expanded={scoringOpen}
+              onClick={() => {
+                setOptionsOpen(false)
+                setScoringOpen(true)
+              }}
             >
-              {label}
-            </BrowseFilterPill>
-          )
-        })}
+              <SlidersHorizontal className="ds-i" data-size="sm" aria-hidden />
+              Scoring settings
+            </ResultButton>
+          </div>
+        </details>
         {scoringOpen && (
           <ScoringDrawer
             id={id}

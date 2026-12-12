@@ -2824,6 +2824,10 @@ a:focus-visible > .ds-logo[data-none] {
   height: 28px;
   font-weight: 400;
 }
+/* Its icon's room stays empty, so its label lines up with the item above */
+.ds-nav-item[data-level='2'] > .ds-i {
+  visibility: hidden;
+}
 .ds-rail-label {
   padding: var(--ds-6) var(--ds-4) var(--ds-2);
   color: var(--ds-ink-3);

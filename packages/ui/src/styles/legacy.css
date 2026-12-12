@@ -753,13 +753,13 @@
     }
     .rail-head {
       grid-area: 1 / 1;
-      padding: 6px 0 6px 8px;
+      padding: var(--ds-2) 0 var(--ds-2) var(--ds-4);
     }
     .rail-foot {
       grid-area: 1 / 2;
       flex-wrap: nowrap;
       min-width: 0;
-      padding: 6px 8px;
+      padding: var(--ds-2) var(--ds-4);
       border-top: 0;
     }
     .rail-foot .job-activity {

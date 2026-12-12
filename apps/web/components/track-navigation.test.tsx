@@ -8,7 +8,7 @@ import {
   SearchParamsContext,
 } from 'next/dist/shared/lib/hooks-client-context.shared-runtime'
 import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime'
-import AppNavigation from './app-navigation'
+import AppNavigation, { LibraryPageSelector } from './app-navigation'
 import ImportsWorkspace, { ImportStatusNotice } from './imports-workspace'
 import JobsWorkspace from './jobs-workspace'
 import { LibrarySelector, MediaScopeContent } from './media-scope'
@@ -131,7 +131,9 @@ test('Ratings is a separate destination in the film and album libraries', () => 
   for (const path of ['/films', '/albums']) {
     const html = render(`${path}/ratings`, '', <AppNavigation />)
     assert.ok(
-      html.includes(`aria-current="page" href="${path}/ratings">Ratings`),
+      html.includes(
+        `data-level="2" aria-current="page" href="${path}/ratings">Ratings`,
+      ),
     )
     assert.ok(html.includes(`href="${path}">Browse`))
     assert.ok(!html.includes(`aria-current="page" href="${path}">Browse`))
@@ -149,6 +151,52 @@ test('Tracks History marks System and its History tab current, not Browse or Mat
   assert.equal(tabs.hrefs.get('History'), '/tracks/changes')
   assert.equal(tabs.hrefs.get('Matches'), '/tracks/matches')
   assert.ok(html.indexOf('>Matches<') < html.indexOf('>History<'))
+})
+
+test('Ratings is the second-level item directly under Browse in Films and Albums', () => {
+  for (const path of ['/films', '/albums']) {
+    const html = render(path, '', <AppNavigation />)
+    const items = [
+      ...html.matchAll(/<a class="ds-nav-item"([^>]*)>([^<]*)</g),
+    ].map(([, attributes = '', label]) => ({ attributes, label }))
+    const browse = items.findIndex((item) => item.label === 'Browse')
+    assert.equal(items[browse + 1]?.label, 'Ratings')
+    assert.match(items[browse + 1]?.attributes ?? '', /^ data-level="2" /)
+    assert.doesNotMatch(items[browse]?.attributes ?? '', /data-level/)
+    assert.equal(
+      items.filter((item) => item.attributes.includes('data-level')).length,
+      1,
+    )
+  }
+  const tracks = render('/tracks', '', <AppNavigation />)
+  assert.doesNotMatch(tracks, />Ratings<|data-level/)
+})
+
+test('the Page select also offers Ratings for Films and Albums', () => {
+  const albums = render('/albums', 'q=fixture', <LibraryPageSelector />)
+  assert.match(albums, /<select[^>]+aria-label="Page"/)
+  assert.match(albums, /<option value="\/albums" selected="">Browse<\/option>/)
+  assert.match(albums, /<option value="\/albums\/ratings">Ratings<\/option>/)
+  const films = render('/films/ratings', '', <LibraryPageSelector />)
+  assert.match(films, /<option value="\/films">Browse<\/option>/)
+  assert.match(
+    films,
+    /<option value="\/films\/ratings" selected="">Ratings<\/option>/,
+  )
+  const tracks = render('/tracks', 'q=fixture', <LibraryPageSelector />)
+  assert.match(tracks, /<select[^>]+aria-label="Page"/)
+  assert.deepEqual(tracks.match(/<option[^>]*>[^<]*<\/option>/g), [
+    '<option value="/tracks" selected="">Browse</option>',
+  ])
+  for (const path of [
+    '/tracks/matches',
+    '/tracks/changes',
+    '/albums/matches',
+    '/albums/one',
+    '/artists',
+    '/search',
+  ])
+    assert.equal(render(path, '', <LibraryPageSelector />), '')
 })
 
 test('Albums and Artists History mark System and their History tab current, and the rail has no History', () => {

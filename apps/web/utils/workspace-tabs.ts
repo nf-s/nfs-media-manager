@@ -144,6 +144,8 @@ const importLabels = new Map(
 const sections = new Map([
   ['/subscriptions/channels', 'Channels'],
   ['/mixes/shows', 'Shows'],
+  ['/albums/ratings', 'Albums · Ratings'],
+  ['/films/ratings', 'Films · Ratings'],
   ['/jobs/metadata', 'Metadata'],
   ['/jobs/new', 'Metadata'],
   ['/jobs/refresh', 'Metadata'],

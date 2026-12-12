@@ -1689,6 +1689,9 @@ function TrackBrowse({
       }
     >
       <div className={embedded ? undefined : 'browse-main'}>
+        {!embedded && !recommendations && (
+          <h1 className="sr-only">Tracks · Browse</h1>
+        )}
         <BrowseToolbar
           libraryScope={{
             kind: 'track',

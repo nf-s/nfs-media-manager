@@ -7,6 +7,7 @@ import {
 import { BrowsePageSliceSchema } from '@repo/schemas/browse'
 import { AlbumListItemSchema, FilmListItemSchema } from '@repo/schemas/media'
 import { z } from 'zod'
+import { chooseRatingsView, ratingsViewButton } from './browse-pages'
 
 for (const library of ['film', 'album']) {
   test(
@@ -53,7 +54,6 @@ for (const library of ['film', 'album']) {
           ),
         })
         .parse(await ranking.json())
-      const views = page.getByRole('group', { name: 'Ratings view' })
       async function followDrill(
         view: 'ranking' | 'compare',
         click: () => Promise<void>,
@@ -72,9 +72,12 @@ for (const library of ['film', 'album']) {
           },
           { times: 1 },
         )
-        const destination = views.getByRole('button', {
-          name: new RegExp(view, 'i'),
-        })
+        // At phone width the views are a select; the hidden segmented
+        // button still carries the pending and done feedback.
+        const destination = ratingsViewButton(
+          page,
+          view === 'ranking' ? 'Ranking' : 'Compare',
+        )
         try {
           await click()
           await expect(destination).toHaveAttribute('data-feedback', 'pending')
@@ -88,7 +91,7 @@ for (const library of ['film', 'album']) {
       }
       const [agreement] = await Promise.all([
         next('agreement'),
-        views.getByRole('button', { name: 'Agreement' }).click(),
+        chooseRatingsView(page, 'Agreement'),
       ])
       const { data: a } = z
         .object({ data: RatingsAgreementPageSchema })
@@ -131,7 +134,7 @@ for (const library of ['film', 'album']) {
             ? matrix
                 .getByRole('button', { name: xLabel + ' and ' + yLabel + ':' })
                 .click()
-            : views.getByRole('button', { name: 'Compare' }).click(),
+            : chooseRatingsView(page, 'Compare'),
         ),
       ])
       const { data: c } = z
@@ -204,7 +207,7 @@ for (const library of ['film', 'album']) {
           () => document.documentElement.scrollWidth <= innerWidth,
         ),
       ).toBe(true)
-      await views.getByRole('button', { name: 'Agreement' }).click()
+      await chooseRatingsView(page, 'Agreement')
       await expect(matrix).toBeVisible()
       const [sorted] = await Promise.all([
         rankedPage(),
@@ -250,8 +253,7 @@ test('a slow comparison cannot replace a newer axis selection', async ({
   })
   try {
     await page.goto('/films/ratings')
-    const views = page.getByRole('group', { name: 'Ratings view' })
-    await views.getByRole('button', { name: 'Compare' }).click()
+    await chooseRatingsView(page, 'Compare')
     const across = page.getByLabel('Across', { exact: true })
     await expect(across).toBeVisible()
     await Promise.all([

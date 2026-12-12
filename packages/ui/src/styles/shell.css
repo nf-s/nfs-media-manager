@@ -49,6 +49,9 @@
     padding-top: var(--ds-4);
     border-top: 0;
   }
+  .shell-page-select {
+    display: none;
+  }
 }
 /* Pages built from the design system pad themselves with the gutter. */
 .app-main:has(.ds-pagehead, .ds-page) {
@@ -209,8 +212,19 @@
   .shell-activity-trigger:hover {
     background: none;
   }
+  /* Second-level pages are chosen in the top row */
+  .shell-nav .ds-nav-item[data-level='2'],
   .shell-activity[data-idle] {
     display: none;
+  }
+  .rail-head {
+    display: flex;
+    align-items: center;
+    gap: var(--ds-2);
+    min-width: 0;
+  }
+  .shell-page-select {
+    flex: none;
   }
 }
 .mix-player-row {

@@ -70,6 +70,7 @@
       '<path d="M4 6h12M4 11h8M4 16h6M17 17V8l3-1"/><circle cx="15" cy="17" r="2"/>',
     star: '<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.8l-5.2 2.8 1-5.8-4.3-4.1 5.9-.9z"/>',
     tag: '<path d="M4 4h7.5L20 12.5 12.5 20 4 11.5z"/><path d="M8 8h.01"/>',
+    star: '<path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9z"/>',
     clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
     alert: '<path d="M12 4 21 19.5H3z"/><path d="M12 10v4.5M12 17h.01"/>',
     info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8h.01"/>',
@@ -1135,16 +1136,22 @@
     return `<div class="ds-shell"><aside class="ds-rail">${select(ordered, { label: 'Library' }).replace('ds-select', 'ds-select ds-library')}${o.nav.map(navItem).join('')}${systemNav(o.current)}${chips}<div class="ds-rail-foot">${navItem({ label: 'Account', icon: 'user' })}</div></aside><section class="ds-main">${o.main}</section>${dock(o.dock)}</div>`
   }
 
-  /* Albums: Browse, Ratings, Playlists, Collections, Imports. System
-     follows them in the rail (see shell). */
+  /* Albums' pages. Ratings is a second-level page under Browse: its icon
+     keeps its room but is not shown, so its label lines up with Browse's.
+     System follows the library pages in the rail (see shell). */
   const libraryNav = (current) =>
     [
       ['Browse', 'grid'],
-      ['Ratings', 'star'],
+      ['Ratings', 'star', 2],
       ['Playlists', 'listMusic'],
       ['Collections', 'library'],
       ['Imports', 'download'],
-    ].map(([label, ic]) => ({ label, icon: ic, current: label === current }))
+    ].map(([label, ic, level]) => ({
+      label,
+      icon: ic,
+      level,
+      current: label === current,
+    }))
 
   /* Mock data */
 

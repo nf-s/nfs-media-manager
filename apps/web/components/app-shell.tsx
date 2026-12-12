@@ -1,5 +1,5 @@
 import { WorkspaceFrame } from './workspace-frame'
-import AppNavigation from './app-navigation'
+import AppNavigation, { LibraryPageSelector } from './app-navigation'
 import SignOutButton from './sign-out-button'
 import UserLink from './user-link'
 import RefreshDataButton from './refresh-data-button'
@@ -32,6 +32,7 @@ export default function AppShell({
                   <aside className="app-rail">
                     <div className="rail-head">
                       <LibrarySelector />
+                      <LibraryPageSelector />
                     </div>
                     <AppNavigation />
                     <div className="rail-section" id={railSlotId} />

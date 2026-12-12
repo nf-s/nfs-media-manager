@@ -11,6 +11,13 @@ import { RatingsSourcesPageSchema } from '@repo/schemas/ratings-explorer'
 import { normalizeTagName } from '@repo/schemas/tags'
 import { BrowserBrowseTimingSchema } from '@repo/schemas/performance'
 import { applyFieldFilter, urlFilters } from './preview'
+import {
+  chooseRatingsView,
+  closeRatingsOptions,
+  expectRatingsView,
+  openRatingsOptions,
+  openScoring,
+} from './browse-pages'
 
 const slice = z.object({
   data: BrowsePageSliceSchema(
@@ -22,8 +29,6 @@ const summary = z.object({ data: RatingsSourcesPageSchema })
 const resolved = z.object({ data: BrowseSelectionResultSchema })
 
 type Library = 'albums' | 'films'
-const reportModes = (page: Page) =>
-  page.getByRole('group', { name: 'Ratings view' })
 const browseView = (page: Page, view: string) =>
   page
     .getByRole('group', { name: 'Browse views' })
@@ -89,10 +94,9 @@ test('a filter in Sources does not start the next Ranking timer or wait for its 
   })
   await openRanking(page, 'films')
   await expect.poll(() => samples.length).toBeGreaterThan(0)
-  const modes = reportModes(page)
   const [before] = await Promise.all([
     reportRead(page, 'sources'),
-    modes.getByRole('button', { name: 'Sources', exact: true }).click(),
+    chooseRatingsView(page, 'Sources'),
   ])
   const histogram = summary
     .parse(await before.json())
@@ -125,7 +129,7 @@ test('a filter in Sources does not start the next Ranking timer or wait for its 
   try {
     const [response] = await Promise.all([
       rankedRead(page, 'films'),
-      modes.getByRole('button', { name: 'Ranking', exact: true }).click(),
+      chooseRatingsView(page, 'Ranking'),
     ])
     expect(response.ok()).toBe(true)
     await expect(rankRows(page, 'films').first()).toBeVisible()
@@ -276,10 +280,9 @@ for (const library of ['albums', 'films'] satisfies Library[]) {
       if (path.startsWith(`/api/v1/${library}/browse-`))
         rankingRequests.push(path)
     })
-    const reports = reportModes(page)
     const [before] = await Promise.all([
       reportRead(page, 'sources'),
-      reports.getByRole('button', { name: 'Sources', exact: true }).click(),
+      chooseRatingsView(page, 'Sources'),
     ])
     expect(before.ok()).toBe(true)
     const sources = summary.parse(await before.json()).data
@@ -306,7 +309,7 @@ for (const library of ['albums', 'films'] satisfies Library[]) {
     expect(rankingRequests).toEqual([])
     const [after] = await Promise.all([
       rankedRead(page, library, 'count'),
-      reports.getByRole('button', { name: 'Ranking', exact: true }).click(),
+      chooseRatingsView(page, 'Ranking'),
     ])
     expect(after.ok()).toBe(true)
     expect(count.parse(await after.json()).data.totalCount).toBe(
@@ -338,19 +341,17 @@ test('Rating sort, column selection and unscored rows use the Browse controls', 
     )
       reads.push(url.href)
   })
-  const adjustedDisplay = page.getByRole('button', {
-    name: 'Adjusted 0–100',
-    exact: true,
-  })
-  const sourceDisplay = page.getByRole('button', {
-    name: 'Source values',
-    exact: true,
-  })
+  // Source values, Adjusted 0–100 and Hide without a score are in Options.
+  const display = async (name: 'Adjusted 0–100' | 'Source values') =>
+    (await openRatingsOptions(page)).getByRole('button', { name, exact: true })
+  const adjustedDisplay = await display('Adjusted 0–100')
   await adjustedDisplay.click()
   await expect(adjustedDisplay).toHaveAttribute('aria-pressed', 'true')
+  const sourceDisplay = await display('Source values')
   await sourceDisplay.click()
   await expect(sourceDisplay).toHaveAttribute('aria-pressed', 'true')
   expect(reads).toHaveLength(0)
+  await closeRatingsOptions(page)
   const filtersButton = page.getByRole('button', {
     name: /filters, columns and grid size/i,
   })
@@ -369,9 +370,10 @@ test('Rating sort, column selection and unscored rows use the Browse controls', 
   expect(new URL(native.url()).searchParams.get('sortBy')).toBe(
     'ratingImdbValue',
   )
+  const adjustedAgain = await display('Adjusted 0–100')
   const [adjusted] = await Promise.all([
     rankedRead(page, 'films'),
-    adjustedDisplay.click(),
+    adjustedAgain.click(),
   ])
   expect(adjusted.ok()).toBe(true)
   expect(new URL(adjusted.url()).searchParams.get('ratings')).toContain(
@@ -386,7 +388,11 @@ test('Rating sort, column selection and unscored rows use the Browse controls', 
       (params) =>
         params.get('ratings')?.includes('"scoredOnly":false') === true,
     ),
-    page.getByRole('checkbox', { name: /Hide .*without a score/ }).uncheck(),
+    openRatingsOptions(page).then((options) =>
+      options
+        .getByRole('checkbox', { name: /Hide .*without a score/ })
+        .uncheck(),
+    ),
   ])
   expect(unhidden.ok()).toBe(true)
   const counts = count.parse(await unhidden.json()).data
@@ -398,14 +404,13 @@ test('Agreement and Compare separate record links from scores and return to Rank
   page,
 }) => {
   await openRanking(page, 'films')
-  const reports = reportModes(page)
   for (const [report, reportName, regionName] of [
     ['agreement', 'Agreement', 'Rating agreement'],
     ['compare', 'Compare', 'Rating comparison'],
-  ] satisfies ['agreement' | 'compare', string, string][]) {
+  ] satisfies ['agreement' | 'compare', 'Agreement' | 'Compare', string][]) {
     const [response] = await Promise.all([
       reportRead(page, report),
-      reports.getByRole('button', { name: reportName, exact: true }).click(),
+      chooseRatingsView(page, reportName),
     ])
     expect(response.ok()).toBe(true)
     const table = page.getByRole('region', { name: regionName, exact: true })
@@ -432,21 +437,18 @@ test('Agreement and Compare separate record links from scores and return to Rank
       page.getByRole('heading', { name: title, exact: true }),
     ).toBeVisible()
     await closeDetails(page)
-    await expect(
-      reports.getByRole('button', { name: reportName, exact: true }),
-    ).toHaveAttribute('aria-pressed', 'true')
+    await expectRatingsView(page, reportName)
   }
   await browseView(page, 'List').click()
-  const ranking = reports.getByRole('button', { name: 'Ranking', exact: true })
-  await expect(ranking).toHaveAttribute('aria-pressed', 'true')
+  await expectRatingsView(page, 'Ranking')
   await expect(
     page.getByRole('region', { name: 'films list', exact: true }),
   ).toBeVisible()
-  await reports.getByRole('button', { name: 'Compare', exact: true }).click()
+  await chooseRatingsView(page, 'Compare')
   await page
     .getByRole('button', { name: 'Sort ascending', exact: true })
     .click()
-  await expect(ranking).toHaveAttribute('aria-pressed', 'true')
+  await expectRatingsView(page, 'Ranking')
   expect(new URL(page.url()).searchParams.get('direction')).toBe('asc')
 })
 
@@ -454,10 +456,6 @@ test('Ratings scoring and layouts are remembered separately from each library an
   page,
 }) => {
   await openRanking(page, 'films')
-  const scoring = page.getByRole('button', {
-    name: 'Scoring settings',
-    exact: true,
-  })
   const closeScoring = page.getByRole('button', {
     name: 'Close scoring',
     exact: true,
@@ -467,7 +465,7 @@ test('Ratings scoring and layouts are remembered separately from each library an
     name: 'Percentile',
     exact: true,
   })
-  await scoring.click()
+  await openScoring(page)
   await expect(percentile).toHaveAttribute('aria-pressed', 'true')
   const [changed] = await Promise.all([
     rankedRead(page, 'films'),
@@ -486,11 +484,11 @@ test('Ratings scoring and layouts are remembered separately from each library an
     'aria-pressed',
     'true',
   )
-  await scoring.click()
+  await openScoring(page)
   await expect(percentile).toHaveAttribute('aria-pressed', 'true')
   await page.goto('/films/ratings')
   await expect(browseView(page, 'List')).toHaveAttribute('aria-pressed', 'true')
-  await scoring.click()
+  await openScoring(page)
   await expect(scale).toHaveAttribute('aria-pressed', 'true')
 })
 

@@ -623,7 +623,10 @@ test('main navigation has one Browse destination and preserves current browse fi
     /aria-current="page" href="\/albums\?q=artist&amp;view=table&amp;filters=%5B%5D">Browse/,
   )
   assert.equal(navLinks(html).length, 6)
-  assert.match(html, /href="\/albums\/ratings">Ratings/)
+  assert.match(
+    html,
+    />Browse<\/a><a class="ds-nav-item" data-level="2" href="\/albums\/ratings">Ratings/,
+  )
   assert.doesNotMatch(html, />Matches<|>History</)
   assert.doesNotMatch(html, /href="\/artists/)
   assert.match(html, /href="\/playlists\?mediaType=album">Playlists/)
@@ -632,7 +635,10 @@ test('main navigation has one Browse destination and preserves current browse fi
   const detail = renderNavigation('/films/one', '')
   assert.match(detail, /aria-current="page" href="\/films">Browse/)
   assert.equal(navLinks(detail).length, 7)
-  assert.match(detail, /href="\/films\/ratings">Ratings/)
+  assert.match(
+    detail,
+    />Browse<\/a><a class="ds-nav-item" data-level="2" href="\/films\/ratings">Ratings/,
+  )
   assert.doesNotMatch(detail, />Matches<|>History</)
   assert.match(
     detail,
