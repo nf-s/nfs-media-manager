@@ -1,5 +1,41 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Request } from '@playwright/test'
 import { urlFilters } from './preview'
+
+test('playlist rows appear while the exact count is still loading', async ({
+  page,
+}) => {
+  const countPath = '/api/v1/playlists/browse-count'
+  const isCount = (request: Request) =>
+    request.method() === 'GET' && new URL(request.url()).pathname === countPath
+  let release = () => {}
+  const hold = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route(`**${countPath}?*`, async (route) => {
+    if (isCount(route.request())) await hold
+    await route.continue()
+  })
+  try {
+    await Promise.all([
+      page.waitForRequest(isCount),
+      page.goto('/playlists?mediaType=track'),
+    ])
+    await expect(
+      page.getByRole('table', { name: 'Playlists' }).getByRole('link', {
+        name: 'Morning Commute',
+        exact: true,
+      }),
+    ).toBeVisible()
+    const countFinished = page.waitForResponse((response) =>
+      isCount(response.request()),
+    )
+    release()
+    expect((await countFinished).ok()).toBe(true)
+  } finally {
+    release()
+    await page.unrouteAll({ behavior: 'wait' })
+  }
+})
 
 test('Albums playlist headers and Filters share a query that survives reload', async ({
   page,

@@ -1,11 +1,15 @@
+import '@hono/zod-openapi'
 import { beforeAll, expect, it, vi } from 'vitest'
+import { BrowseCountSchema } from '@repo/schemas/browse'
 import { AlbumQuerySchema, FilmQuerySchema } from '@repo/schemas/media'
 import { SubscriptionItemQuerySchema } from '@repo/schemas/subscriptions'
 import {
   PlaylistBrowseQuerySchema,
+  PlaylistBrowsePageSchema,
   PlaylistDetailQuerySchema,
   TrackQuerySchema,
 } from '@repo/schemas/tracks'
+import { z } from 'zod'
 import { createTrackPerformanceFixture } from './fixtures/track-performance'
 
 // PL-17 and PL-18 on the shared fixture of 20,000 synthetic tracks and 1,000
@@ -21,8 +25,27 @@ vi.mock('@/lib/db', () => ({
     return database
   },
 }))
-vi.mock('@/plugins/registry', () => ({
+vi.mock('@/plugins/registry', async (original) => ({
+  ...(await original<typeof import('@/plugins/registry')>()),
   listLoadedScrapePlugins: async () => [],
+}))
+
+vi.mock('@/lib/auth', () => ({
+  auth: {
+    api: {
+      getSession: async ({ headers }: { headers: Headers }) =>
+        headers.get('cookie') === 'session=fixture'
+          ? {
+              user: {
+                id: 'fixture-owner',
+                email: 'owner@example.test',
+                role: 'admin',
+              },
+              session: { userId: 'fixture-owner' },
+            }
+          : null,
+    },
+  },
 }))
 
 const libraries = [
@@ -390,4 +413,74 @@ it('bounds reads of a directory filtered by smart counts', async () => {
       secondPageStatements,
       'Statements with an unchanged snapshot',
     ).toBeLessThanOrEqual(3)
+})
+
+it('bounds authenticated playlist directory hydration with a large release catalogue', async () => {
+  // The directory reads these release entries directly. Skip rebuilding
+  // unrelated Browse and device marks while seeding the disposable database.
+  await pool.query(`
+    set constraints all immediate;
+    alter table track disable trigger user;
+    insert into track (id, album_media_item_id, track_media_item_id, title, position)
+    select 'release-entry-' || n, 'album-' || (1 + (n - 1) % 1000),
+      'track-' || (1 + (n - 1) % 20000), 'Fixture release entry ' || n,
+      1 + (n - 1) / 1000
+    from generate_series(1, 120000) n;
+    alter table track enable trigger user;
+    update library_playlist set created_at = timestamp '2026-01-01'
+    where library = 'tracks';
+  `)
+  await pool.query('vacuum analyze track, library_playlist')
+
+  const { default: app } = await import('@/app')
+  const headers = { cookie: 'session=fixture' }
+  const path =
+    '/api/v1/playlists/browse-page?library=tracks&sortBy=name&direction=asc'
+  expect((await app.request(path)).status).toBe(401)
+  await checkBudget(
+    'Authenticated Tracks playlist directory page',
+    155_000,
+    3,
+    async () => {
+      const response = await app.request(path, { headers })
+      expect(response.status).toBe(200)
+      const { data: page } = z
+        .object({ data: PlaylistBrowsePageSchema })
+        .parse(await response.json())
+      expect(page).toMatchObject({ page: 1, size: 100, hasMore: true })
+      expect(page.items).toHaveLength(100)
+      expect(page.items.slice(0, 5)).toMatchObject([
+        {
+          id: 'imported-1',
+          origin: 'imported',
+          source: null,
+          itemCount: 25,
+          trackCount: 25,
+          linkedTrackCount: 25,
+          presentation: 'tracks',
+        },
+        {
+          id: 'imported-2',
+          origin: 'imported',
+          source: 'spotify',
+          itemCount: 25,
+          trackCount: 25,
+          linkedTrackCount: 25,
+          presentation: 'tracks',
+        },
+        { id: 'imported-3' },
+        { id: 'tracks-playlist-1', origin: 'library', itemCount: 295 },
+        { id: 'imported-4' },
+      ])
+    },
+  )
+
+  const count = await app.request(
+    '/api/v1/playlists/browse-count?library=tracks',
+    { headers },
+  )
+  expect(count.status).toBe(200)
+  expect(
+    z.object({ data: BrowseCountSchema }).parse(await count.json()).data,
+  ).toEqual({ totalCount: 431 })
 })

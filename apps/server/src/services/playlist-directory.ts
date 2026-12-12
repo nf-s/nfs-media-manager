@@ -145,15 +145,17 @@ const automaticPlaylistPresentation = sql`case when p.source = 'spotify-liked' t
     select t.album_media_item_id as album_id, t.track_media_item_id as track_id
     from playlist_tracks pt join track t on t.track_media_item_id = pt.track_id
   ), album_lengths as (
+    -- Count only the entries of each candidate album using the album index.
     select a.media_item_id as album_id,
-      greatest(a.track_count, count(t.id)) as expected
-    from album a left join track t on t.album_media_item_id = a.media_item_id
-    where a.media_item_id in (
+      greatest(a.track_count, (
+        select count(*) from track t where t.album_media_item_id = a.media_item_id
+      )) as expected
+    from (
       select album_id from stored_members
       union
       select album_id from playlist_tracks where release_id is not null and exact_release_link
-    )
-    group by a.media_item_id
+    ) candidates
+    join album a on a.media_item_id = candidates.album_id
   ), qualifying_lists as (
     select m.album_id
     from stored_members m join album_lengths l using (album_id)
