@@ -857,7 +857,7 @@ test('a series roster keeps its numbers, unsaved member links and album matches'
   const saved = rows.find((row) => row.includes('>Member 1<'))
   assert.ok(saved)
   assert.match(saved, />Linked album</)
-  assert.match(saved, /<time dateTime="1981-03">1981-03<\/time>/)
+  assert.match(saved, /<time dateTime="1981-03">Mar 1981<\/time>/)
   assert.doesNotMatch(saved, /2001/)
   assert.match(saved, /<span class="ds-play" data-place="row">/)
 

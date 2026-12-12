@@ -18,7 +18,7 @@ import {
   Pills,
   Rating,
 } from '@repo/ui/components/ds/pill'
-import { formatRuntime } from '@repo/ui/lib/format'
+import { formatPartialDate, formatRuntime } from '@repo/ui/lib/format'
 import type { BrowseFilterHref } from '@/utils/browse-items'
 import {
   getProviderRating,
@@ -233,6 +233,8 @@ export function MediaBrowseValue({
         filterHref={filterHref}
       />
     )
+  if (field.key === 'releaseDate' && item.releaseDate)
+    return formatPartialDate(item.releaseDate)
   const values = getBrowseValues(item)
   const value = values[field.key]
   if (['artist', 'director', 'actor', 'writer'].includes(field.key))

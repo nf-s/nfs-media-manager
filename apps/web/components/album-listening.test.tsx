@@ -116,8 +116,8 @@ test('album Listening shows the totals, the shared chart with a track picker and
     <AlbumListening albumId="one" />,
   )
   assert.match(html, /class="ds-stat-value">12</)
-  assert.match(html, /2019-11-02/)
-  assert.match(html, /2022-01-05/)
+  assert.match(html, /2 Nov 2019/)
+  assert.match(html, /5 Jan 2022/)
   assert.match(html, /busiest month/)
   assert.match(html, /Jan 2022/)
   assert.match(

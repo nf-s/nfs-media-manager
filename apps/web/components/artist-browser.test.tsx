@@ -155,7 +155,7 @@ test('Artists grid uses clean round artwork cards with a meta line and tags', as
   assert.match(grid, /title="Tag: Jazz"/)
   assert.doesNotMatch(grid, /ds-play/)
   const sorted = await render('view=grid&sortBy=createdAt&direction=desc')
-  assert.match(sorted, /<span>Added 2026-03-0[12]<\/span>/)
+  assert.match(sorted, /<span>Added [12] Mar 2026<\/span>/)
 })
 
 test('the artist card meter uses the loaded result only when it covers the whole set', async () => {
@@ -255,7 +255,7 @@ test('Artists Table pins the name, right-aligns counts and sorts through the sha
     'Scrobbles',
     'Tags',
   ])
-  assert.match(defaults, /<td title="2026-03-01">2026-03-01<\/td>/)
+  assert.match(defaults, /<td title="1 Mar 2026">1 Mar 2026<\/td>/)
   assert.match(defaults, /<td data-align="end" title="1,234">1,234<\/td>/)
   assert.match(
     defaults,

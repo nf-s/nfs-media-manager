@@ -290,7 +290,7 @@ test('the header has the kind, the name, its facts and the Filter action', () =>
   assert.match(html, /<span class="ds-detail-kind">Playlist<\/span>|>Playlist</)
   assert.match(html, /<h2 class="ds-detail-title">Late Shift<\/h2>/)
   assert.match(html, /52 tracks/)
-  assert.match(html, /Updated 2026-11-28/)
+  assert.match(html, /Updated 28 Nov 2026/)
   assert.match(html, />Library</)
   const filter = html.match(/<a[^>]*href="([^"]+)"[^>]*>Filter tracks<\/a>/)
   assert.ok(filter?.[1], 'Filter tracks')
@@ -469,7 +469,7 @@ test("every library's table has Position, its Browse columns and Added to playli
     assert.match(table, new RegExp(`>${by}<`))
     assert.match(
       table,
-      /<time dateTime="2026-11-20T10:00:00.000Z"[^>]*>2026-11-20<\/time>/,
+      /<time dateTime="2026-11-20T10:00:00.000Z"[^>]*>20 Nov 2026<\/time>/,
     )
     assert.match(table, /aria-label="More actions for [^"]+"/)
     assert.match(table, />Add to another playlist…</)
@@ -671,7 +671,7 @@ test('a cached list row shows at once while the playlist loads, without controls
   assert.match(html, /<h2 class="ds-detail-title">Listed shift<\/h2>/)
   assert.match(
     html,
-    /<span>9 tracks<\/span><span>Updated 2026-11-20<\/span><span>Library<\/span>/,
+    /<span>9 tracks<\/span><span>Updated 20 Nov 2026<\/span><span>Library<\/span>/,
   )
   assert.match(
     html,
@@ -689,7 +689,7 @@ test("the API's record replaces the placeholder and brings the controls", () => 
   client.setQueryData(libraryPlaylistKey(record.id), record)
   const html = renderView(client, record.id)
   assert.match(html, /<h2 class="ds-detail-title">Late Shift<\/h2>/)
-  assert.match(html, /<span>52 tracks<\/span><span>Updated 2026-11-28<\/span>/)
+  assert.match(html, /<span>52 tracks<\/span><span>Updated 28 Nov 2026<\/span>/)
   assert.doesNotMatch(html, /Listed shift|Loading the rest/)
   assert.match(html, /aria-label="More actions"/)
   assert.match(html, />Filter tracks<\/a>/)

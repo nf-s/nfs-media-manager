@@ -13,7 +13,7 @@ import {
 } from './value-format'
 import { formatVideoDuration } from './youtube'
 
-/** A browse value in the app's formats: ISO dates, counts, track lengths, en dash when empty. */
+/** A Browse value in the app's formats, with an en dash when empty. */
 export function formatFieldValue(
   field: BrowseField,
   value: BrowseValues[string] | undefined,
@@ -21,10 +21,10 @@ export function formatFieldValue(
 ) {
   if (value === null || value === undefined || value === '') return EMPTY_VALUE
   if (Array.isArray(value)) return value.length ? value.join(', ') : EMPTY_VALUE
+  if (field.type === 'date') return formatDate(value, timeZone)
   if (typeof value !== 'number')
     return formatBrowseFilterValue(field.key, value)
   if (!Number.isFinite(value)) return EMPTY_VALUE
-  if (field.type === 'date') return formatDate(value, timeZone)
   if (field.format === 'seconds') return formatTrackLength(value * 1000)
   if (field.format === undefined || field.format === 'number')
     return formatCount(value)
@@ -53,7 +53,7 @@ export function trackRangeLabel(
   )
 }
 
-/** An Albums or Films range as its chip reads: dates in ISO form, other values as entered. */
+/** An Albums or Films range as its chip reads, with date bounds in UTC. */
 export function mediaRangeLabel(
   range: BrowseRange,
   fields: readonly BrowseField[],

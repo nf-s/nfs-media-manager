@@ -55,6 +55,7 @@ import { TabsContent } from '@repo/ui/components/ui/tabs'
 import {
   formatCount,
   formatDate,
+  formatPartialDate,
   formatItemCount,
   formatRuntime,
   formatTrackLength,
@@ -275,14 +276,15 @@ const collectionTabAliases: Readonly<Record<string, CollectionTab>> = {
 
 function DateValue({
   value,
-  partial,
+  release,
 }: {
   value: string | null
-  partial?: string
+  release?: boolean
 }) {
-  if (partial) return <time dateTime={partial}>{partial}</time>
   return value ? (
-    <time dateTime={value}>{formatDate(value)}</time>
+    <time dateTime={value}>
+      {release ? formatPartialDate(value) : formatDate(value)}
+    </time>
   ) : (
     <EmptyValue />
   )
@@ -309,9 +311,11 @@ function ownValue(row: CollectionRow, key: string): ReactNode {
     case 'releaseDate':
       return (
         <DateValue
-          value={row.releaseDate}
-          partial={
-            'partialReleaseDate' in row ? row.partialReleaseDate : undefined
+          release
+          value={
+            ('partialReleaseDate' in row
+              ? row.partialReleaseDate
+              : undefined) ?? row.releaseDate
           }
         />
       )

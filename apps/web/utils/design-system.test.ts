@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   formatAge,
+  formatDate,
+  formatDateTime,
   formatElapsed,
   formatItemCount,
   formatPartialDate,
@@ -37,16 +39,30 @@ test('counts name the item and show a filtered total', () => {
   assert.equal(formatItemCount(1, noun, 1), '1 album')
 })
 
+test('calendar dates preserve precision and timestamps use the requested day', () => {
+  assert.equal(formatDate('2026-08-15', 'America/Los_Angeles'), '15 Aug 2026')
+  assert.equal(
+    formatDate('2026-08-15T01:20:00Z', 'America/Los_Angeles'),
+    '14 Aug 2026',
+  )
+  assert.equal(formatDate('2026-08'), 'Aug 2026')
+  assert.equal(
+    formatDateTime(new Date(2026, 7, 15, 14, 20)),
+    '15 Aug 2026 14:20',
+  )
+  assert.equal(formatDate(null), '–')
+})
+
 test('partial release dates keep only the parts they name', () => {
   assert.equal(formatPartialDate('1997'), '1997')
-  assert.equal(formatPartialDate('1997-05'), '1997-05')
-  assert.equal(formatPartialDate('1997-05-21'), '1997-05-21')
-  assert.equal(formatPartialDate('2024-02-29'), '2024-02-29')
-  assert.equal(formatPartialDate('2020-03-01T00:00:00.000Z'), '2020-03-01')
-  assert.equal(formatPartialDate({ year: 987, month: 5 }), '0987-05')
+  assert.equal(formatPartialDate('1997-05'), 'May 1997')
+  assert.equal(formatPartialDate('1997-05-21'), '21 May 1997')
+  assert.equal(formatPartialDate('2024-02-29'), '29 Feb 2024')
+  assert.equal(formatPartialDate('2020-03-01T00:00:00.000Z'), '1 Mar 2020')
+  assert.equal(formatPartialDate({ year: 987, month: 5 }), 'May 0987')
   assert.equal(
     formatPartialDate({ year: 1997, month: 5, day: 7 }),
-    '1997-05-07',
+    '7 May 1997',
   )
   assert.equal(formatPartialDate({ year: 1997, month: null, day: 7 }), '1997')
   for (const invalid of [
@@ -90,7 +106,7 @@ test('durations, ages and waits use one format each', () => {
   assert.equal(formatUntil(new Date(2026, 10, 16, 14, 20), now), '14:20')
   assert.equal(
     formatUntil(new Date(2026, 10, 17, 9, 0), now),
-    '2026-11-17 09:00',
+    '17 Nov 2026 09:00',
   )
 })
 
@@ -213,7 +229,11 @@ test('ticks, labels and sparklines stay small and round', () => {
     periodLabel(utcDay('2026-10-01'), 'quarter', true),
     'Oct–Dec 2026, so far',
   )
-  assert.equal(periodLabel(utcDay('2026-11-16'), 'day', true), '2026-11-16')
+  assert.equal(periodLabel(utcDay('2026-11-16'), 'day', true), '16 Nov 2026')
+  assert.equal(
+    periodLabel(utcDay('2026-11-16'), 'week', false),
+    'Week of 16 Nov 2026',
+  )
   const months = Array.from({ length: 36 }, (_, index) => ({
     t: Date.UTC(2024 + Math.floor(index / 12), index % 12, 1),
     v: 1,

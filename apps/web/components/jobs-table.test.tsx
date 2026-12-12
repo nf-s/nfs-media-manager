@@ -170,7 +170,7 @@ test('job monitor is the one table: pinned job column, sortable headers, selecti
   assert.match(html, /aria-label="Select example-provider job/)
   assert.match(
     html,
-    /class="ds-cell-title"[^>]*aria-label="View example-provider job from 2026-01-0[12] /,
+    /class="ds-cell-title"[^>]*aria-label="View example-provider job from [12] Jan 2026 /,
   )
   assert.match(
     html,
@@ -268,9 +268,9 @@ test('batches are one row with progress and the provider wait, and expand to the
   assert.match(html, /role="progressbar"[^>]*aria-valuenow="98"/)
   assert.match(
     html,
-    /class="ds-job" title="Cooling down: Provider rate limit reached \(HTTP 429\)\nOpen batch: Batch · 240 albums" aria-label="Until 2099-01-0[23] [0-9:]+\. Open batch: Batch · 240 albums" href="\/jobs\?batchId=batch-1"><span class="ds-status" data-status="waiting" aria-hidden="true">Until 2099-01-0[23] [0-9:]+</,
+    /class="ds-job" title="Cooling down: Provider rate limit reached \(HTTP 429\)\nOpen batch: Batch · 240 albums" aria-label="Until [23] Jan 2099 [0-9:]+\. Open batch: Batch · 240 albums" href="\/jobs\?batchId=batch-1"><span class="ds-status" data-status="waiting" aria-hidden="true">Until [23] Jan 2099 [0-9:]+</,
   )
-  assert.match(html, /Resumes 2099-01-0[23] [0-9:]+ · 2 failed/)
+  assert.match(html, /Resumes [23] Jan 2099 [0-9:]+ · 2 failed/)
   assert.match(html, />2 jobs and batches</)
 })
 

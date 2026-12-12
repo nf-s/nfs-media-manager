@@ -379,7 +379,7 @@ test('overview leads with the summary headline, code, retry time and its actions
   assert.match(html, /<h2 class="ds-detail-title">Synthetic film<\/h2>/)
   assert.match(html, /class="ops-headline">No matching item at the provider</)
   assert.match(html, /Code request-failed/)
-  assert.match(html, /Can retry after 2099-01-0[23] /)
+  assert.match(html, /Can retry after [23] Jan 2099 /)
   const find = html.indexOf('>Find match<')
   const retry = html.indexOf('>Retry</button>')
   const provider = html.indexOf('>Open provider<')
@@ -411,7 +411,7 @@ test('a waiting job says why and when it resumes', () => {
       },
     },
   })
-  assert.match(html, /data-status="waiting"[^>]*>Waiting until 2099-01-0[23] /)
+  assert.match(html, /data-status="waiting"[^>]*>Waiting until [23] Jan 2099 /)
   assert.match(
     html,
     /data-tone="attention"[\s\S]*Cooling down: provider rate limit/,

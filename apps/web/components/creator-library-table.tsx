@@ -512,7 +512,7 @@ export function CreatorLibraryDate({
   return (
     <time dateTime={value}>
       {value.length === 10 && /^\d{4}-\d{2}-\d{2}$/.test(value)
-        ? value
+        ? formatDate(value)
         : withTime
           ? formatDateTime(value)
           : formatDate(value)}

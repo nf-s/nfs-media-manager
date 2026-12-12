@@ -229,7 +229,7 @@ test('Tracks list rows: thumbnail, title, artists and album, play pair, tags and
   )
   assert.match(
     html,
-    /<span class="ds-w-num">4:10<\/span><span class="ds-w-num">1,204<\/span><span class="ds-w-date">2026-03-0[45]<\/span>/,
+    /<span class="ds-w-num">4:10<\/span><span class="ds-w-num">1,204<\/span><span class="ds-w-date">[45] Mar 2026<\/span>/,
   )
   assert.doesNotMatch(
     html,
@@ -246,7 +246,7 @@ test('Tracks grid cards keep the artwork clean apart from the play pair', async 
   assert.doesNotMatch(html, /bi-tile-play/)
   assert.match(
     html,
-    /<span class="ds-card-meta"><span>2019<\/span><span>Added 2026-03-0[45]<\/span><\/span>/,
+    /<span class="ds-card-meta"><span>2019<\/span><span>Added [45] Mar 2026<\/span><\/span>/,
   )
   assert.match(html, /aria-label="Tags"/)
   assert.doesNotMatch(html, /service-links|tile-sort|ratings-poster/)

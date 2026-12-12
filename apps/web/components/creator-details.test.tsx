@@ -1544,7 +1544,7 @@ test('the artist Overview draws albums, top tracks and latest mixes with the Bro
   )
   assert.match(
     mixes,
-    /<td title="Example Morning Show"><a href="\/mixes\/shows\/lotradio\.example-morning-show">Example Morning Show<\/a><\/td><td title="2026-04-02">2026-04-02<\/td>/,
+    /<td title="Example Morning Show"><a href="\/mixes\/shows\/lotradio\.example-morning-show">Example Morning Show<\/a><\/td><td title="2 Apr 2026">2 Apr 2026<\/td>/,
   )
   assert.ok(mixes.includes('>All mixes</button>'))
 })
@@ -1636,7 +1636,7 @@ test('the artist Mixes table has the Mixes Browse columns, widths and cells, sor
   )
   assert.match(
     table,
-    /<td title="2026-04-02">2026-04-02<\/td><td data-align="end" title="1:00:00">1:00:00<\/td><td title="–">–<\/td><\/tr>/,
+    /<td title="2 Apr 2026">2 Apr 2026<\/td><td data-align="end" title="1:00:00">1:00:00<\/td><td title="–">–<\/td><\/tr>/,
   )
   assert.match(
     html,
@@ -1653,7 +1653,7 @@ test('the artist Mixes grid and list draw the Mixes Browse card and list row', (
   )
   assert.match(
     grid,
-    /<span class="ds-card-by"><a href="\/mixes\/shows\/lotradio\.example-morning-show">Example Morning Show<\/a><\/span><span class="ds-card-meta"><span>2026-04-02<\/span><span>The Lot Radio<\/span><\/span><span class="ds-pills" role="group" aria-label="Tags"><button data-workspace-href="\/mixes\?filters=[^"]*house/,
+    /<span class="ds-card-by"><a href="\/mixes\/shows\/lotradio\.example-morning-show">Example Morning Show<\/a><\/span><span class="ds-card-meta"><span>2 Apr 2026<\/span><span>The Lot Radio<\/span><\/span><span class="ds-pills" role="group" aria-label="Tags"><button data-workspace-href="\/mixes\?filters=[^"]*house/,
   )
   const list = mixesTab('list')
   assert.match(
@@ -1662,6 +1662,6 @@ test('the artist Mixes grid and list draw the Mixes Browse card and list row', (
   )
   assert.match(
     list,
-    /<div class="ds-row-meta"><span class="ds-w-date">2026-04-02<\/span><span class="ds-w-num">1:00:00<\/span><\/div>/,
+    /<div class="ds-row-meta"><span class="ds-w-date">2 Apr 2026<\/span><span class="ds-w-num">1:00:00<\/span><\/div>/,
   )
 })

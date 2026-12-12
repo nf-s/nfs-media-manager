@@ -1161,8 +1161,8 @@
     [
       'Harbour Lights',
       'Mira Kestrel',
-      '2019-03-08',
-      '2026-10-02',
+      '8 Mar 2019',
+      '2 Oct 2026',
       11,
       '42:18',
       412,
@@ -1172,8 +1172,8 @@
     [
       'Glasshouse Weather',
       'The Lowlands',
-      '2022-09-16',
-      '2026-09-27',
+      '16 Sep 2022',
+      '27 Sep 2026',
       10,
       '38:54',
       268,
@@ -1183,8 +1183,8 @@
     [
       'Paper Moons',
       'Odile Varga',
-      '2016-05-20',
-      '2026-09-14',
+      '20 May 2016',
+      '14 Sep 2026',
       9,
       '36:02',
       190,
@@ -1194,8 +1194,8 @@
     [
       'Night Bus Atlas',
       'Tenth Floor',
-      '2021-11-05',
-      '2026-08-30',
+      '5 Nov 2021',
+      '30 Aug 2026',
       12,
       '51:40',
       344,
@@ -1205,8 +1205,8 @@
     [
       'Salt Maps',
       'Ferro & Vane',
-      '2018-02-02',
-      '2026-08-11',
+      '2 Feb 2018',
+      '11 Aug 2026',
       8,
       '44:27',
       97,
@@ -1216,8 +1216,8 @@
     [
       'Low Tide Radio',
       'Kite Assembly',
-      '2023-06-23',
-      '2026-07-19',
+      '23 Jun 2023',
+      '19 Jul 2026',
       13,
       '47:15',
       156,
@@ -1227,8 +1227,8 @@
     [
       'Understory',
       'Imogen Hale',
-      '2020-04-17',
-      '2026-07-02',
+      '17 Apr 2020',
+      '2 Jul 2026',
       10,
       '40:09',
       231,
@@ -1238,8 +1238,8 @@
     [
       'Static Bloom',
       'Marlow Quay',
-      '2024-01-26',
-      '2026-06-21',
+      '26 Jan 2024',
+      '21 Jun 2026',
       11,
       '43:33',
       78,
@@ -1249,8 +1249,8 @@
     [
       'Slow Electric',
       'June Okafor',
-      '2017-10-13',
-      '2026-06-03',
+      '13 Oct 2017',
+      '3 Jun 2026',
       9,
       '39:48',
       305,
@@ -1260,8 +1260,8 @@
     [
       'Field Notes Vol. 2',
       'Hollow Coast',
-      '2015-08-07',
-      '2026-05-18',
+      '7 Aug 2015',
+      '18 May 2026',
       14,
       '58:21',
       64,
@@ -1271,8 +1271,8 @@
     [
       'Ceramic',
       'Yuki Arden',
-      '2025-03-14',
-      '2026-04-29',
+      '14 Mar 2025',
+      '29 Apr 2026',
       10,
       '35:56',
       122,
@@ -1282,8 +1282,8 @@
     [
       'Open Signal',
       'Nine Rivers',
-      '2012-11-30',
-      '2026-04-06',
+      '30 Nov 2012',
+      '6 Apr 2026',
       12,
       '49:02',
       88,
@@ -1300,7 +1300,7 @@
       title,
       by,
       released,
-      year: released.slice(0, 4),
+      year: released.slice(-4),
       added,
       tracks,
       duration,
@@ -1335,17 +1335,17 @@
   }))
 
   const TRACKS = [
-    ['Harbour Lights', 0, '3:48', 74, '2026-10-02', ['Late shift', 'Kitchen']],
-    ['Sodium Glow', 0, '4:10', 61, '2026-10-02', ['Late shift']],
-    ['Conservatory', 1, '3:27', 52, '2026-09-27', ['Sunday slow']],
-    ['Paper Moons', 2, '4:41', 47, '2026-09-14', []],
-    ['Route 9, Night Service', 3, '5:16', 66, '2026-08-30', ['Late shift']],
-    ['Isobar', 4, '7:02', 19, '2026-08-11', ['Sunday slow']],
-    ['Longwave', 5, '3:12', 38, '2026-07-19', ['Kitchen']],
-    ['Moss and Wire', 6, '3:55', 58, '2026-07-02', ['Sunday slow', 'Kitchen']],
-    ['Slow Electric', 8, '4:24', 71, '2026-06-03', ['Late shift', 'Kitchen']],
-    ['Kiln', 10, '3:03', 26, '2026-04-29', []],
-    ['Carrier Wave', 11, '6:38', 21, '2026-04-06', ['Late shift']],
+    ['Harbour Lights', 0, '3:48', 74, '2 Oct 2026', ['Late shift', 'Kitchen']],
+    ['Sodium Glow', 0, '4:10', 61, '2 Oct 2026', ['Late shift']],
+    ['Conservatory', 1, '3:27', 52, '27 Sep 2026', ['Sunday slow']],
+    ['Paper Moons', 2, '4:41', 47, '14 Sep 2026', []],
+    ['Route 9, Night Service', 3, '5:16', 66, '30 Aug 2026', ['Late shift']],
+    ['Isobar', 4, '7:02', 19, '11 Aug 2026', ['Sunday slow']],
+    ['Longwave', 5, '3:12', 38, '19 Jul 2026', ['Kitchen']],
+    ['Moss and Wire', 6, '3:55', 58, '2 Jul 2026', ['Sunday slow', 'Kitchen']],
+    ['Slow Electric', 8, '4:24', 71, '3 Jun 2026', ['Late shift', 'Kitchen']],
+    ['Kiln', 10, '3:03', 26, '29 Apr 2026', []],
+    ['Carrier Wave', 11, '6:38', 21, '6 Apr 2026', ['Late shift']],
   ].map(([title, a, duration, plays, added, playlists]) => ({
     kind: 'track',
     seed: a,
@@ -1366,7 +1366,7 @@
       3,
       31,
       902,
-      '2026-10-02',
+      '2 Oct 2026',
       ['dream pop', 'shoegaze'],
     ],
     [
@@ -1375,7 +1375,7 @@
       2,
       21,
       411,
-      '2026-09-27',
+      '27 Sep 2026',
       ['indie folk', 'chamber pop'],
     ],
     [
@@ -1384,7 +1384,7 @@
       4,
       38,
       655,
-      '2026-09-14',
+      '14 Sep 2026',
       ['art pop', 'baroque pop'],
     ],
     [
@@ -1393,21 +1393,29 @@
       2,
       24,
       512,
-      '2026-08-30',
+      '30 Aug 2026',
       ['downtempo', 'trip hop'],
     ],
-    ['June Okafor', 'Nigeria', 3, 29, 731, '2026-06-03', ['neo-soul', 'r&b']],
+    ['June Okafor', 'Nigeria', 3, 29, 731, '3 Jun 2026', ['neo-soul', 'r&b']],
     [
       'Imogen Hale',
       'Australia',
       2,
       20,
       388,
-      '2026-07-02',
+      '2 Jul 2026',
       ['singer-songwriter', 'folk'],
     ],
-    ['Hollow Coast', 'Iceland', 5, 61, 140, '2026-05-18', ['ambient', 'drone']],
-    ['Yuki Arden', 'Japan', 1, 10, 122, '2026-04-29', ['electronic', 'idm']],
+    [
+      'Hollow Coast',
+      'Iceland',
+      5,
+      61,
+      140,
+      '18 May 2026',
+      ['ambient', 'drone'],
+    ],
+    ['Yuki Arden', 'Japan', 1, 10, 122, '29 Apr 2026', ['electronic', 'idm']],
   ].map(([title, country, albums, tracks, plays, added, tags], i) => ({
     kind: 'artist',
     seed: i + 4,
@@ -1429,8 +1437,8 @@
       '1h 52m',
       ['7.4', '78', '91%', '3.8'],
       ['drama', 'slow cinema', 'coastal'],
-      '2026-09-21',
-      '2026-08-02',
+      '21 Sep 2026',
+      '2 Aug 2026',
     ],
     [
       'Paper Lanterns',
@@ -1439,8 +1447,8 @@
       '1h 38m',
       ['7.9', '84', '95%', '4.1'],
       ['family', 'drama'],
-      '2026-10-30',
-      '2026-07-15',
+      '30 Oct 2026',
+      '15 Jul 2026',
     ],
     [
       'North of Ordinary',
@@ -1450,7 +1458,7 @@
       ['6.8', '66', '74%', '3.4'],
       ['road movie', 'comedy'],
       null,
-      '2026-10-11',
+      '11 Oct 2026',
     ],
     [
       'A Small Weather',
@@ -1459,8 +1467,8 @@
       '1h 29m',
       ['7.1', '71', '88%', '3.7'],
       ['romance', 'chamber piece'],
-      '2025-12-28',
-      '2025-11-30',
+      '28 Dec 2025',
+      '30 Nov 2025',
     ],
     [
       'Glass Orchard',
@@ -1470,7 +1478,7 @@
       ['7.6', '81', '93%', '3.9'],
       ['mystery', 'thriller', 'rural'],
       null,
-      '2026-11-01',
+      '1 Nov 2026',
     ],
     [
       'Last Ferry Home',
@@ -1479,8 +1487,8 @@
       '1h 41m',
       ['8.0', '88', '97%', '4.2'],
       ['drama', 'coming-of-age'],
-      '2026-03-02',
-      '2025-09-19',
+      '2 Mar 2026',
+      '19 Sep 2025',
     ],
   ].map(([title, by, year, runtime, r, tags, watched, added], i) => ({
     kind: 'film',
@@ -1499,15 +1507,15 @@
   }))
 
   const VIDEOS = [
-    ['Restoring a 1974 mixing desk', 'Slow Workshop', '2026-11-12', '28:14'],
+    ['Restoring a 1974 mixing desk', 'Slow Workshop', '12 Nov 2026', '28:14'],
     [
       'Dawn chorus from an estuary hide',
       'Field Recordist',
-      '2026-11-10',
+      '10 Nov 2026',
       '41:07',
     ],
-    ['Tape loops for beginners', 'Analogue Hours', '2026-11-08', '17:52'],
-    ['Rewiring a patch bay', 'Slow Workshop', '2026-11-03', '22:36'],
+    ['Tape loops for beginners', 'Analogue Hours', '8 Nov 2026', '17:52'],
+    ['Rewiring a patch bay', 'Slow Workshop', '3 Nov 2026', '22:36'],
   ].map(([title, by, published, duration], i) => ({
     kind: 'video',
     seed: i + 5,
@@ -1583,7 +1591,7 @@
       by: 'Spotify',
       tracks: 42,
       duration: '2h 51m',
-      updated: '2026-11-09',
+      updated: '9 Nov 2026',
     },
     {
       kind: 'playlist',
@@ -1592,7 +1600,7 @@
       by: 'Spotify',
       tracks: 118,
       duration: '7h 12m',
-      updated: '2026-11-14',
+      updated: '14 Nov 2026',
     },
     {
       kind: 'playlist',
@@ -1601,7 +1609,7 @@
       by: 'Spotify',
       tracks: 67,
       duration: '4h 38m',
-      updated: '2026-10-26',
+      updated: '26 Oct 2026',
     },
   ]
 
@@ -1623,7 +1631,10 @@
     'Nov',
     'Dec',
   ]
-  const iso = (t) => new Date(t).toISOString().slice(0, 10)
+  const dateLabel = (t) => {
+    const d = new Date(t)
+    return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`
+  }
 
   function rng(seed) {
     let a = seed >>> 0
@@ -1803,9 +1814,9 @@
     const d = new Date(t)
     const label =
       g === 'day'
-        ? iso(t)
+        ? dateLabel(t)
         : g === 'week'
-          ? `Week of ${iso(t)}`
+          ? `Week of ${dateLabel(t)}`
           : g === 'month'
             ? `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`
             : g === 'quarter'

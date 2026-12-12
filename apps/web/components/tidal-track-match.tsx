@@ -43,7 +43,7 @@ import {
 import {
   formatAge,
   formatCount,
-  formatDate,
+  formatPartialDate,
   formatDateTime,
   formatItemCount,
 } from '@repo/ui/lib/format'
@@ -556,7 +556,9 @@ export function TidalTrackCandidates({
                 [
                   album.title,
                   album.albumType ? albumTypeLabels[album.albumType] : null,
-                  album.releaseDate ? formatDate(album.releaseDate) : null,
+                  album.releaseDate
+                    ? formatPartialDate(album.releaseDate)
+                    : null,
                 ]
                   .filter(Boolean)
                   .join(' · '),

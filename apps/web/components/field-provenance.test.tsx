@@ -143,12 +143,12 @@ test('All fields lists each value with the providers that supply it and marks ed
   assert.match(html, /\+1 differs/)
   assert.match(
     html,
-    /Discogs · \d{4}-\d{2}-\d{2} \d{2}:\d{2} · supplies Harbour Lights \(Deluxe\)/,
+    /Discogs · \d{1,2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2} · supplies Harbour Lights \(Deluxe\)/,
   )
-  assert.match(html, />2019-03-08</)
+  assert.match(html, />8 Mar 2019</)
   assert.match(
     html,
-    /<span class="ds-pill" data-tone="outline" title="Edited 2026-10-04/,
+    /<span class="ds-pill" data-tone="outline" title="Edited 4 Oct 2026/,
   )
   assert.match(html, />Edited</)
   assert.match(html, /class="ds-mono" title="4.4">4.4</)
@@ -177,7 +177,15 @@ test('values of every JSON type format for one cell', () => {
   assert.deepEqual(formatFieldValue([]), { kind: 'empty' })
   assert.deepEqual(formatFieldValue('2019-03-08T00:00:00.000Z'), {
     kind: 'text',
-    text: '2019-03-08',
+    text: '8 Mar 2019',
+  })
+  assert.deepEqual(formatFieldValue('2019-03'), {
+    kind: 'text',
+    text: 'Mar 2019',
+  })
+  assert.deepEqual(formatFieldValue('2019-99'), {
+    kind: 'text',
+    text: '2019-99',
   })
   assert.deepEqual(formatFieldValue(2538), { kind: 'number', text: '2,538' })
   assert.deepEqual(formatFieldValue(false), { kind: 'text', text: 'No' })

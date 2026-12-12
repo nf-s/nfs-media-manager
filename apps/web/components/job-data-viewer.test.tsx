@@ -151,7 +151,7 @@ test('retained snapshots and diagnostics reuse the bounded JSON tree for any out
     assert.match(html, /Snapshots \(1\)/)
     assert.match(html, /Diagnostics \(1\)/)
     // Each saved payload is collapsed, with Copy, until it is opened.
-    assert.match(html, /serply · 2026-10-28[^<]*<\/span><button[^>]*>Copy</)
+    assert.match(html, /serply · 28 Oct 2026[^<]*<\/span><button[^>]*>Copy</)
     assert.equal(
       (html.match(/class="ops-disclosure ops-payload"/g) ?? []).length,
       2,

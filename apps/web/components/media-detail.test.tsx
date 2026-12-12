@@ -236,7 +236,7 @@ test('a cached album row shows at once while the album loads, without controls t
     /by <span[^>]*><a[^>]*href="\/artists\/artist-1">Example artist</,
   )
   assert.match(html, />Listed original</)
-  assert.match(html, />2024-03-01</)
+  assert.match(html, />1 Mar 2024</)
   assert.match(html, />9 tracks</)
   assert.match(html, />40:00</)
   // Headline figures follow the facts in the header; the Overview has no Stats.
@@ -271,7 +271,7 @@ test('a cached film row shows at once while the film loads, without controls tha
     html,
     /directed by <span[^>]*><a[^>]*href="\/people\/person-1">Example director</,
   )
-  assert.match(html, />2023-05-06</)
+  assert.match(html, />6 May 2023</)
   assert.match(html, />1h 41m</)
   assert.match(html, />Fixture land</)
   assert.match(html, /<h3>Synopsis<\/h3>.*Listed synopsis\./)

@@ -120,6 +120,7 @@ import {
   type BrowseHost,
 } from '@/hooks/useBrowseHost'
 import { embeddedScrollClass } from '@/utils/embedded-browse'
+import { formatPartialDate } from '@repo/ui/lib/format'
 import {
   orderedTrackBrowseFields,
   maximumTrackScrobbles,
@@ -1607,7 +1608,12 @@ function TrackBrowse({
             title={
               field.key === shareField.key
                 ? undefined
-                : formatFieldValue(field, getTrackBrowseValues(item)[field.key])
+                : field.key === 'releaseDate'
+                  ? formatPartialDate(item.releaseDate)
+                  : formatFieldValue(
+                      field,
+                      getTrackBrowseValues(item)[field.key],
+                    )
             }
           >
             {field.key === shareField.key ? (

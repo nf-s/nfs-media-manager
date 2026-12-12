@@ -171,7 +171,7 @@ const sub = (html: string) =>
 test('a change row shows when, what, who, scrobbles moved and Undo', () => {
   const html = render(merge)
   assert.match(html, /aria-rowindex="2"/)
-  assert.match(html, /<span class="ds-num">2026-03-04 \d{2}:\d{2}<\/span>/)
+  assert.match(html, /<span class="ds-num">4 Mar 2026 \d{2}:\d{2}<\/span>/)
   assert.match(
     html,
     /<span class="ds-cell-two"><span class="ds-cell-title" title="Merged “Nite Drive” into “Night Drive”">Merged “Nite Drive” into “Night Drive”<\/span><span class="ds-cell-sub" title="Example Artist · Nite Drive">Example Artist · Nite Drive<\/span><\/span>/,

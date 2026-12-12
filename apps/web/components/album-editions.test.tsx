@@ -131,7 +131,7 @@ test('a first album lists its editions, each a link with Separate', () => {
     html,
     /<a class="ds-cell-title" title="Harbour Lights \(Deluxe\)" href="\/albums\/harbour-deluxe">Harbour Lights \(Deluxe\)<\/a>/,
   )
-  assert.match(html, /<span class="ds-num">2021-03-04<\/span>/)
+  assert.match(html, /<span class="ds-num">4 Mar 2021<\/span>/)
   assert.match(html, /<td data-align="end">1,204<\/td>/)
   assert.match(
     html,

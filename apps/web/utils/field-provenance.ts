@@ -3,27 +3,35 @@ import type {
   FieldSource,
   MediaFieldProvenance,
 } from '@repo/schemas/provenance'
-import { formatCount, formatDateTime } from '@repo/ui/lib/format'
+import {
+  EMPTY_VALUE,
+  formatCount,
+  formatDateTime,
+  formatPartialDate,
+} from '@repo/ui/lib/format'
 
 export type FormattedFieldValue =
   | { kind: 'empty' }
   | { kind: 'text' | 'number' | 'json'; text: string }
   | { kind: 'list'; items: string[] }
 
-const MIDNIGHT_UTC = /^(\d{4}-\d{2}-\d{2})T00:00:00(\.000)?Z$/
+const CALENDAR_DATE = /^(\d{4}-\d{2}(?:-\d{2})?)(?:T00:00:00(?:\.000)?Z)?$/
 const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/
 
 function scalarText(value: string | number | boolean) {
   if (typeof value === 'boolean') return value ? 'Yes' : 'No'
   if (typeof value === 'number') return formatCount(value)
-  const date = MIDNIGHT_UTC.exec(value)
-  if (date?.[1]) return date[1]
+  const date = CALENDAR_DATE.exec(value)
+  if (date?.[1]) {
+    const formatted = formatPartialDate(date[1])
+    if (formatted !== EMPTY_VALUE) return formatted
+  }
   return DATE_TIME.test(value) ? formatDateTime(value) : value
 }
 
 /**
  * A stored or supplied value of any JSON type, for one table cell: dates as
- * ISO dates, numbers grouped, names as a list, anything else as compact JSON.
+ * calendar dates, numbers grouped, names as a list, anything else as compact JSON.
  */
 export function formatFieldValue(value: JsonValue): FormattedFieldValue {
   if (value === null || value === '') return { kind: 'empty' }

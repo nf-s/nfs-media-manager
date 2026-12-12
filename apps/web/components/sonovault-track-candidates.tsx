@@ -28,7 +28,7 @@ import { List, ListRow, RowTitle } from '@repo/ui/components/ds/list-row'
 import { EmptyValue } from '@repo/ui/components/ds/pill'
 import { Status } from '@repo/ui/components/ds/status'
 import { Button, mutationFeedback } from '@repo/ui/components/ui/button'
-import { formatDate, formatItemCount } from '@repo/ui/lib/format'
+import { formatPartialDate, formatItemCount } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
 import { LASTFM_SYNC_POLL_MS } from '@/utils/lastfm-sync'
 import { formatTrackDuration } from '@/utils/track-browse'
@@ -205,7 +205,9 @@ function candidateDetails(candidate: SonovaultTrackCandidate) {
     candidate.release
       ? [
           candidate.release,
-          candidate.releaseDate ? formatDate(candidate.releaseDate) : null,
+          candidate.releaseDate
+            ? formatPartialDate(candidate.releaseDate)
+            : null,
         ]
           .filter(Boolean)
           .join(' · ')
@@ -344,7 +346,8 @@ function SonovaultCandidates({
           <span>{chosen.artists.join(', ') || 'Unknown artist'}</span>
           <span className="ds-muted">
             {chosen.release ?? 'Release unknown'}
-            {chosen.releaseDate && ` · ${formatDate(chosen.releaseDate)}`}
+            {chosen.releaseDate &&
+              ` · ${formatPartialDate(chosen.releaseDate)}`}
           </span>
           <span className="ds-muted">
             {chosen.durationSec !== null

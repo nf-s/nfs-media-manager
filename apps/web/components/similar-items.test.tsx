@@ -395,7 +395,7 @@ test('albums start in Grid and tracks in Table, with the three views of Browse',
 
 test('each suggestion says where it plays and links where it opens', () => {
   assert.match(body(), /4 from TIDAL · 1 in library · 1 on Spotify/)
-  assert.match(body(), /Read again from TIDAL · updated 2026-01-01/)
+  assert.match(body(), /Read again from TIDAL · updated 1 Jan 2026/)
   const html = render(albumViews(tidalEntries(items)))
   assert.match(html, /Example artist · 2023 · In library</)
   assert.match(html, /Example artist · 2023 · On Spotify</)
@@ -543,7 +543,7 @@ test('the counts say which TIDAL ID the list was read with', () => {
       items: [],
       source: { kind: 'sonovault', tidalId: '200001', jobId: null },
     }),
-    /Read 2026-01-01 · TIDAL ID from Sonovault/,
+    /Read 1 Jan 2026 · TIDAL ID from Sonovault/,
   )
 })
 
@@ -775,7 +775,7 @@ test('the tab says what TIDAL is doing and what is missing', () => {
   assert.match(failed, opens('Failed', 'Read from TIDAL'))
   const empty = body({ items: [] })
   assert.match(empty, /TIDAL has no similar albums/)
-  assert.match(empty, /Read 2026-01-01/)
+  assert.match(empty, /Read 1 Jan 2026/)
   const tracks = render(
     <components.SimilarBody
       similar={similar({ kind: 'track', items: [] })}
@@ -1202,7 +1202,7 @@ test('the chosen source comes from the URL', () => {
 test('an empty Last.fm read says Last.fm has no similar tracks', () => {
   const html = trackTab(unmatchedTidal, lastfmSimilar({ items: [] }))
   assert.match(html, /Last\.fm has no similar tracks/)
-  assert.match(html, /Read 2026-01-01/)
+  assert.match(html, /Read 1 Jan 2026/)
   assert.match(html, />Last\.fm response</)
   assert.match(html, /Read again/)
 })
@@ -1634,7 +1634,7 @@ test('the Lists source counts its albums and ranks again from the line above', (
   const html = listBody()
   assert.match(html, /3 from lists · 1 in library · 1 on Spotify/)
   assert.match(html, /aria-label="Rank again"/)
-  assert.match(html, /title="Rank again · ranked 2026-01-01"/)
+  assert.match(html, /title="Rank again · ranked 1 Jan 2026"/)
   for (const view of ['Grid', 'List', 'Table'])
     assert.match(html, new RegExp(`aria-label="${view} view"`))
 })

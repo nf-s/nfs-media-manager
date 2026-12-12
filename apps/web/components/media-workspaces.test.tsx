@@ -443,7 +443,7 @@ test('latest failed, running and cancelled attempts take precedence over success
         assert.ok(html.includes(`aria-label="${label}. Open job: Refresh `))
         assert.doesNotMatch(html, /data-status="never"/)
         if (lastScrapedAt) {
-          assert.match(html, /Last successful [^"]+ scrape: 2026-01-01 /)
+          assert.match(html, /Last successful [^"]+ scrape: 1 Jan 2026 /)
           assert.ok(html.includes(`<time dateTime="${lastScrapedAt}">`))
         } else assert.match(html, /No successful [^"]+ scrape/)
         if (status === 'failed')
@@ -474,7 +474,7 @@ test('successful attempts and retained legacy successes display the successful d
     assert.ok(state)
     for (const { html } of renderFreshness(state)) {
       assert.ok(html.includes(`<time dateTime="${date}">`))
-      assert.match(html, /title="Last successful [^"]+ scrape: 2026-01-01 /)
+      assert.match(html, /title="Last successful [^"]+ scrape: 1 Jan 2026 /)
       assert.doesNotMatch(
         html,
         /data-status="never"|>Failed<|>Running<|>Cancelled</,

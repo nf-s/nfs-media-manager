@@ -207,7 +207,7 @@ test('range chip labels format dates, durations and missing values', () => {
       },
       fields,
     ),
-    'Published: 2026-01-01 to *',
+    'Published: 1 Jan 2026 to *',
   )
   assert.equal(
     subscriptionRangeLabel(
@@ -225,18 +225,18 @@ test('range chip labels format dates, durations and missing values', () => {
   )
 })
 
-test('published dates are ISO and show only the precision the provider reported', () => {
+test('published dates show only the precision the provider reported', () => {
   const at = '2024-03-01T00:00:00.000Z'
   assert.equal(formatSubscriptionPublished(at, 'year'), '2024')
-  assert.equal(formatSubscriptionPublished(at, 'month'), '2024-03')
-  assert.equal(formatSubscriptionPublished(at, 'day'), '2024-03-01')
+  assert.equal(formatSubscriptionPublished(at, 'month'), 'Mar 2024')
+  assert.equal(formatSubscriptionPublished(at, 'day'), '1 Mar 2024')
   assert.match(
     formatSubscriptionPublished(video.publishedAt, 'time'),
-    /^\d{4}-\d{2}-\d{2}$/,
+    /^\d{1,2} [A-Z][a-z]{2} \d{4}$/,
   )
   assert.match(
     formatSubscriptionPublished(video.publishedAt, 'time', { detail: true }),
-    /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/,
+    /^\d{1,2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}$/,
   )
   assert.equal(formatSubscriptionPublished('not a date', 'day'), '–')
 })

@@ -134,7 +134,7 @@ test('batch cells name the count and say when work resumes and what failed', () 
 
 test('past times read as clock time today and a date before', () => {
   assert.equal(formatWhen('2026-11-16T09:05:00', now), '09:05')
-  assert.equal(formatWhen('2026-11-15T09:05:00', now), '2026-11-15')
+  assert.equal(formatWhen('2026-11-15T09:05:00', now), '15 Nov 2026')
 })
 
 test('provider health identifies blocked queues and providers needing the owner', () => {

@@ -955,7 +955,7 @@ test('Possible duplicates shows the saved review date and distinct merge count e
   const suggestions = await render('track', emptyPage, params, seed)
   assert.match(
     suggestions,
-    /Reviewed <time[^>]*>2026-11-26<\/time> · 2 merges applied/,
+    /Reviewed <time[^>]*>26 Nov 2026<\/time> · 2 merges applied/,
   )
   assert.match(suggestions, /View review/)
   assert.match(suggestions, /No possible duplicates/)

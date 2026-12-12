@@ -451,7 +451,7 @@ test('a track result is the Tracks Browse list row', () => {
   // Duration, scrobbles and the library date come with the result.
   assert.ok(
     browse.includes(
-      '<div class="ds-row-meta"><span class="ds-w-num">4:05</span><span class="ds-w-num">12</span><span class="ds-w-date">2026-11-02</span></div>',
+      '<div class="ds-row-meta"><span class="ds-w-num">4:05</span><span class="ds-w-num">12</span><span class="ds-w-date">2 Nov 2026</span></div>',
     ),
   )
 })
@@ -570,7 +570,7 @@ test('videos and mixes are the Subscriptions and Mixes Browse list rows', () => 
   // The channel or show on the second line, then Published, Duration and,
   // for a video, Views.
   const empty = `<span class="ds-w-num">${EMPTY_VALUE}</span>`
-  const published = '<span class="ds-w-date">2024-03-01</span>'
+  const published = '<span class="ds-w-date">1 Mar 2024</span>'
   assert.match(
     row('subscription:video-1'),
     /<a[^>]*href="[^"]*channel-1"[^>]*>Fold Studio<\/a>/,

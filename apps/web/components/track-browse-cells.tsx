@@ -7,6 +7,7 @@ import {
 } from '@repo/schemas/browse'
 import { getTrackBrowseValues, type TrackListItem } from '@repo/schemas/tracks'
 import { EmptyValue, Pill, PillLabel, Pills } from '@repo/ui/components/ds/pill'
+import { formatPartialDate } from '@repo/ui/lib/format'
 import {
   formatFieldValue,
   textValues,
@@ -165,6 +166,8 @@ export function TrackBrowseValue({
     return <TrackAlbumTableValue track={track} filterHref={filterHref} />
   if (field.key === 'playlist')
     return <TrackBrowsePlaylists playlists={track.playlists} />
+  if (field.key === 'releaseDate' && track.releaseDate)
+    return formatPartialDate(track.releaseDate)
   const value = getTrackBrowseValues(track)[field.key]
   if (['genre', 'trackTag', 'albumTag', 'artistTag'].includes(field.key))
     return textValues(value).length ? (

@@ -473,7 +473,7 @@ test('keeps the last complete snapshot visible across a failed refresh and retri
   expect(updates).toEqual(['true'])
   await page.getByRole('button', { name: 'Retry', exact: true }).click()
   // Sources shows when the retried read stored the contents.
-  await expect(page.getByText(/2026-11-29/).first()).toBeVisible()
+  await expect(page.getByText(/29 Nov 2026/).first()).toBeVisible()
   expect(updates).toEqual(['true', 'true'])
   expect(reads).toBe(2)
 })

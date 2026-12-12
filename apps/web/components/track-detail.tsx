@@ -32,6 +32,7 @@ import {
   EMPTY_VALUE,
   formatCount,
   formatDate,
+  formatPartialDate,
   formatTrackLength,
 } from '@repo/ui/lib/format'
 import { useConfig } from './providers'
@@ -545,7 +546,7 @@ function TrackDetailFacts({
         ...countItems,
         {
           label: 'Released',
-          value: item.releaseDate?.slice(0, 10) ?? EMPTY_VALUE,
+          value: formatPartialDate(item.releaseDate),
         },
         { label: 'Added', value: formatDate(item.dateAdded) },
         {

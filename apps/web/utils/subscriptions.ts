@@ -27,6 +27,7 @@ import {
   formatCount,
   formatDate,
   formatDateTime,
+  formatPartialDate,
 } from '@repo/ui/lib/format'
 import type { TitleSuggestion } from './browse-suggestions'
 import {
@@ -328,8 +329,8 @@ export function formatSubscriptionDuration(item: SubscriptionItem) {
 }
 
 /**
- * A publish date in ISO form, only as precise as the provider reported it:
- * `2024`, `2024-03` or `2024-03-01`. Dates without a time are UTC days; a
+ * A publish date only as precise as the provider reported it:
+ * `2024`, `Mar 2024` or `1 Mar 2024`. Dates without a time are UTC days; a
  * timed date is the local day, and `detail` adds the time.
  */
 export function formatSubscriptionPublished(
@@ -339,10 +340,12 @@ export function formatSubscriptionPublished(
 ) {
   const date = new Date(publishedAt)
   if (Number.isNaN(date.getTime())) return EMPTY_VALUE
-  const day = date.toISOString().slice(0, 10)
-  if (precision === 'year') return day.slice(0, 4)
-  if (precision === 'month') return day.slice(0, 7)
-  if (precision === 'day') return day
+  if (precision !== 'time')
+    return formatPartialDate({
+      year: date.getUTCFullYear(),
+      month: precision === 'year' ? null : date.getUTCMonth() + 1,
+      day: precision === 'day' ? date.getUTCDate() : null,
+    })
   return detail ? formatDateTime(date) : formatDate(date)
 }
 

@@ -123,7 +123,7 @@ function browseData(search: string, total: number) {
   ] satisfies Array<[unknown[], unknown]>
 }
 
-test('the table view uses the one table with a pinned title, right-aligned numbers and ISO dates', async () => {
+test('the table view uses the one table with a pinned title, right-aligned numbers and calendar dates', async () => {
   const { default: SubscriptionBrowser } =
     await import('./subscription-browser')
   const search = 'view=table&columns=title,source,type,publishedAt,durationSec'
@@ -186,7 +186,7 @@ test('the default columns are Title, Channel, Published, Duration and Watched', 
   ])
 })
 
-test('the Watched column shows the ISO date or the empty value and sorts', async () => {
+test('the Watched column shows the calendar date or the empty value and sorts', async () => {
   const { default: SubscriptionBrowser } =
     await import('./subscription-browser')
   const search = 'view=table&sortBy=watchedAt'
@@ -214,7 +214,7 @@ test('the Watched column shows the ISO date or the empty value and sorts', async
     html,
     /<th scope="col" aria-sort="descending"><button type="button" class="ds-th-sort" title="Sort by Watched">Watched<svg/,
   )
-  assert.match(html, /<td title="2026-09-21">2026-09-21<\/td>/)
+  assert.match(html, /<td title="21 Sep 2026">21 Sep 2026<\/td>/)
   assert.match(html, /<td title="–">–<\/td>/)
   // Yes/No is a filter, not a second Watched column.
   assert.equal((html.match(/aria-label="Resize Watched"/g) ?? []).length, 1)
@@ -263,7 +263,7 @@ test('the item header leads with a Watched toggle and shows the watched date', a
     watched,
     /<button[^>]*aria-pressed="true"[^>]*><svg[^>]*class="lucide lucide-check[^"]*ds-i"[^>]*>.*?<\/svg>Watched<\/button>/,
   )
-  assert.match(watched, /Watched 2026-09-21/)
+  assert.match(watched, /Watched 21 Sep 2026/)
   // The Spotify logo sits on its own line; Watched leads the actions and
   // More stays last.
   const links = watched.indexOf('class="ds-detail-links"')
@@ -339,7 +339,7 @@ test('the list view shows 48px rows with video thumbnails and all three view con
   )
   assert.match(
     html,
-    /<span class="ds-w-date">2026-03-0[45]<\/span><span class="ds-w-num">12:34<\/span><span class="ds-w-num">1,200<\/span>/,
+    /<span class="ds-w-date">[45] Mar 2026<\/span><span class="ds-w-num">12:34<\/span><span class="ds-w-num">1,200<\/span>/,
   )
   assert.match(html, /data-fit="contain" aria-label="Open details for Orbits"/)
 })
@@ -501,7 +501,7 @@ test('the channels list links names to details and counts to filtered Browse', a
   assert.match(html, /2 channels/)
   assert.match(html, /<td data-align="end">12,000 subscribers<\/td>/)
   assert.match(html, /240 episodes/)
-  assert.match(html, /2026-03-0[45]/)
+  assert.match(html, /[45] Mar 2026/)
   assert.match(html, /History for Example Science Hour/)
   assert.doesNotMatch(html, /Loading channels/)
   assert.ok(html.includes(`href="/channels/${channelId}"`))
@@ -644,7 +644,7 @@ test('Mixes uses its own cache and its table defaults to Title, Show, Station, A
   )
   assert.match(html, /<span class="ds-pill" title="Guest Selector">/)
   assert.doesNotMatch(html, /Filter Artist:|href="\/artists\/artist-[23]"/)
-  assert.match(html, /<td title="2026-06-01">2026-06-01<\/td>/)
+  assert.match(html, /<td title="1 Jun 2026">1 Jun 2026<\/td>/)
   assert.match(html, /<td data-align="end" title="1:00:00">1:00:00<\/td>/)
   assert.match(html, /aria-label="Open details for Example Breakfast/)
 })
@@ -661,7 +661,7 @@ test('Mixes grid cards are square with the broadcast date and station and no len
   assert.match(html, /data-view="grid"/)
   assert.match(html, /<span class="ds-art">/)
   assert.doesNotMatch(html, /data-ratio="video"|ds-art-badge/)
-  assert.match(html, /<span>2026-06-01<\/span><span>Rinse FM<\/span>/)
+  assert.match(html, /<span>1 Jun 2026<\/span><span>Rinse FM<\/span>/)
   assert.match(html, /title="Tag: garage"/)
   assert.match(
     html,
@@ -681,7 +681,7 @@ test('Mixes list rows show square artwork, the show, Broadcast and Duration', as
   )
   assert.match(
     html,
-    /<span class="ds-w-date">2026-06-01<\/span><span class="ds-w-num">1:00:00<\/span><\/div>/,
+    /<span class="ds-w-date">1 Jun 2026<\/span><span class="ds-w-num">1:00:00<\/span><\/div>/,
   )
   assert.match(html, />Broadcast</)
   assert.doesNotMatch(html, />Views</)
@@ -781,7 +781,7 @@ test('mix details lead with Listened and link to library artists, the show, the 
     html,
     /<button[^>]*aria-pressed="true"[^>]*><svg[^>]*>.*?<\/svg>Listened<\/button>/,
   )
-  assert.match(html, /Listened 2026-09-21/)
+  assert.match(html, /Listened 21 Sep 2026/)
   assert.doesNotMatch(html, /Watched/)
   assert.match(
     html,

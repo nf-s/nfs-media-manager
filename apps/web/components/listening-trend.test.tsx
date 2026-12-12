@@ -93,8 +93,8 @@ test('the trend shows totals, first and last played and the shared chart', () =>
     const html = render(kind, series)
     assert.match(html, /<h3>Listening<\/h3>/)
     assert.match(html, /class="ds-stat-value">14</)
-    assert.match(html, /2019-03-08/)
-    assert.match(html, /2026-11-12/)
+    assert.match(html, /8 Mar 2019/)
+    assert.match(html, /12 Nov 2026/)
     assert.match(
       html,
       /<svg[^>]*role="img"[^>]*aria-label="[\d,]+ scrobbles, by /,

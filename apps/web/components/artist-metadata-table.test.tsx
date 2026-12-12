@@ -164,7 +164,7 @@ test('artist freshness keeps a successful scrape date visible after a failed att
     html,
     /aria-label="Failed\. Open job: Refresh MusicBrainz" href="\/jobs\/unsuccessful-job"/,
   )
-  assert.match(html, /title="Last successful MusicBrainz scrape: 2026-01-01 /)
+  assert.match(html, /title="Last successful MusicBrainz scrape: 1 Jan 2026 /)
   assert.doesNotMatch(html, />Never</)
 })
 

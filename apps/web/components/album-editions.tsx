@@ -19,7 +19,7 @@ import {
   TableHeader,
   TableRow,
 } from '@repo/ui/components/ui/table'
-import { formatCount } from '@repo/ui/lib/format'
+import { formatCount, formatPartialDate } from '@repo/ui/lib/format'
 import { separateAlbumEdition } from '@/utils/album-merges'
 import { AlbumChangeNotice, invalidateAlbumChange } from './album-merge-review'
 import { DetailLink } from './detail-link'
@@ -97,7 +97,7 @@ function EditionsTable({
               <TableCell>
                 {album.releaseDate ? (
                   <span className="ds-num">
-                    {album.releaseDate.slice(0, 10)}
+                    {formatPartialDate(album.releaseDate)}
                   </span>
                 ) : (
                   <EmptyValue />

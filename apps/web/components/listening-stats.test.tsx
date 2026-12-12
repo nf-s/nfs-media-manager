@@ -79,7 +79,7 @@ test('a stats row without a trend is unchanged', () => {
     renderToStaticMarkup(<Stats items={items} />),
     '<div class="ds-stats">' +
       '<div class="ds-stat"><span class="ds-stat-value">21</span><span class="ds-stat-label">scrobbles</span></div>' +
-      '<div class="ds-stat"><span class="ds-stat-value">2026-11-12</span><span class="ds-stat-label">last played</span></div>' +
+      '<div class="ds-stat"><span class="ds-stat-value">12 Nov 2026</span><span class="ds-stat-label">last played</span></div>' +
       '</div>',
   )
 })

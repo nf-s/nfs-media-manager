@@ -3,6 +3,8 @@
  * the counts, and draw a smooth line that never dips below a value.
  */
 
+import { formatDate } from './format'
+
 export type TrendGrain = 'day' | 'week' | 'month' | 'quarter' | 'year'
 export type TrendRange = '30d' | '90d' | '1y' | '5y' | 'all'
 export type TrendSample = { t: number; v: number }
@@ -212,9 +214,9 @@ export function periodLabel(
   const year = date.getUTCFullYear()
   const label =
     grain === 'day'
-      ? isoDay(t)
+      ? formatDate(t, 'UTC')
       : grain === 'week'
-        ? `Week of ${isoDay(t)}`
+        ? `Week of ${formatDate(t, 'UTC')}`
         : grain === 'month'
           ? `${MONTHS[date.getUTCMonth()] ?? ''} ${year}`
           : grain === 'quarter'

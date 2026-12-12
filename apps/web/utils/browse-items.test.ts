@@ -223,7 +223,7 @@ test('a new sort starts ascending for text and descending otherwise; the same ke
   )
 })
 
-test('values use ISO dates, separated counts, track lengths and an en dash', () => {
+test('values use calendar dates, separated counts, track lengths and an en dash', () => {
   const field = (key: string) => {
     const found = trackBrowseFields.find((item) => item.key === key)
     assert.ok(found)
@@ -233,7 +233,7 @@ test('values use ISO dates, separated counts, track lengths and an en dash', () 
   assert.equal(formatFieldValue(field('durationSec'), 250), '4:10')
   assert.match(
     formatFieldValue(field('dateAdded'), Date.parse('2026-03-04T12:00:00Z')),
-    /^2026-03-0[45]$/,
+    /^[45] Mar 2026$/,
   )
   assert.equal(formatFieldValue(field('album'), null), '–')
   assert.equal(formatFieldValue(field('artist'), []), '–')

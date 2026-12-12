@@ -54,6 +54,7 @@ import {
   EMPTY_VALUE,
   formatCount,
   formatDate,
+  formatPartialDate,
   formatItemCount,
   formatRuntime,
   formatTrackLength,
@@ -165,7 +166,7 @@ function albumHeadlineRatings(ratings: ProviderRating[]) {
 
 /** Release dates are calendar days; they are shown as stored. */
 function releaseDay(value: string | null) {
-  return value ? value.slice(0, 10) : null
+  return value ? formatPartialDate(value) : null
 }
 
 function fieldValue(
@@ -778,13 +779,14 @@ export default function MediaDetail({
   }
   const [country] = textValues('country')
   const playlistActions = item.inLibrary !== false
-  const releaseDisplay =
+  const releaseDisplay = releaseDay(
     (record?.mediaType === 'album' &&
       partialCoreAlbumDate(
         record.releaseDate,
         record.metadata?.[coreSeriesAlbumMetadataKey],
       )) ||
-    releaseDay(item.releaseDate)
+      item.releaseDate,
+  )
 
   // An album's headline figures follow its facts in the header; a film has none.
   const ratings =

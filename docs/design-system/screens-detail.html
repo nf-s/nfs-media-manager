@@ -65,7 +65,7 @@
         item: A[0],
         kind: 'Album',
         by: 'by <a href="#">Mira Kestrel</a>',
-        facts: ['2019-03-08', '11 tracks', '42:18', 'Tidewater'],
+        facts: ['8 Mar 2019', '11 tracks', '42:18', 'Tidewater'],
         figures: [
           { text: '412 scrobbles', link: true },
           { text: 'Rate Your Music 3.71', link: true },
@@ -114,7 +114,7 @@
         item: F[0],
         kind: 'Film',
         by: 'directed by <a href="#">Anneke Solberg</a>',
-        facts: ['2021', '1h 52m', 'Norway', 'Watched 2026-09-21'],
+        facts: ['2021', '1h 52m', 'Norway', 'Watched 21 Sep 2026'],
         links: D.logoLinks(['tmdb', 'imdb', 'letterboxd', 'youtube']),
         actions: D.headActions({
           lead: `${addToPlaylist}${btn('Watched', { icon: 'check', size: 'md', pressed: true })}`,
@@ -155,7 +155,7 @@
       const channelHead = D.detailHead({
         item: { kind: 'artist', seed: 9, title: 'Slow Workshop' },
         kind: 'Channel',
-        facts: ['YouTube', '24 videos', 'Last upload 2026-11-12'],
+        facts: ['YouTube', '24 videos', 'Last upload 12 Nov 2026'],
         links: D.logoLinks(['youtube']),
         actions: D.headActions({
           lead: btn('Subscribed', { icon: 'check', size: 'md', pressed: true }),
@@ -178,8 +178,8 @@
         }) +
         section('Artist tags', pills(['Bedroom Pop', 'New Zealand'], sourced))
       const albumDetails = [
-        ['Released', '2019-03-08'],
-        ['Added', '2026-10-02'],
+        ['Released', '8 Mar 2019'],
+        ['Added', '2 Oct 2026'],
         ['Label', '<a href="#">Tidewater</a>'],
         ['Type', 'Album'],
         ['Country', 'New Zealand'],
@@ -224,8 +224,8 @@
           '',
           stats([
             ['412', 'scrobbles'],
-            ['2019-04-02', 'first played'],
-            ['2026-11-09', 'last played'],
+            ['2 Apr 2019', 'first played'],
+            ['9 Nov 2026', 'last played'],
             ['Mar 2020', 'busiest month'],
           ]),
           { flush: true },
@@ -345,8 +345,8 @@
         'Listening',
         stats([
           ['412', 'scrobbles'],
-          ['2019-04-02', 'first played'],
-          ['2026-11-09', 'last played'],
+          ['2 Apr 2019', 'first played'],
+          ['9 Nov 2026', 'last played'],
         ]) +
           D.chartBox('album', {
             range: '5y',
@@ -392,7 +392,7 @@
           facts([
             ['Length', '3:48'],
             ['Track', '3 of 11'],
-            ['Added', '2026-10-02'],
+            ['Added', '2 Oct 2026'],
             ['ISRC', '<span class="ds-mono">NZTW01900341</span>'],
           ]),
           { aside: linkBtn('All fields') },
@@ -510,12 +510,12 @@
         section(
           'Details',
           facts([
-            ['Released', '2021-10-14'],
+            ['Released', '14 Oct 2021'],
             ['Runtime', '1h 52m'],
             ['Country', 'Norway'],
             ['Language', 'Norwegian'],
-            ['Added', '2026-08-02'],
-            ['Watched', '2026-09-21'],
+            ['Added', '2 Aug 2026'],
+            ['Watched', '21 Sep 2026'],
           ]),
           { aside: linkBtn('All fields') },
         )
@@ -621,7 +621,7 @@
           source: 'spotify',
           tracks: 42,
           own: [3, 'Yes'],
-          updated: '2026-11-09',
+          updated: '9 Nov 2026',
         },
         {
           title: 'Night bus',
@@ -631,7 +631,7 @@
           source: null,
           tracks: 3,
           own: [1, ''],
-          updated: '2026-11-21',
+          updated: '21 Nov 2026',
         },
         {
           title: 'Harbour Lights Sessions',
@@ -641,7 +641,7 @@
           source: null,
           tracks: 6,
           own: [0, 'Yes'],
-          updated: '2026-10-30',
+          updated: '30 Oct 2026',
         },
         {
           title: 'Night Ferry Covers',
@@ -651,7 +651,7 @@
           source: null,
           tracks: 9,
           own: [0, 'Yes'],
-          updated: '2026-10-12',
+          updated: '12 Oct 2026',
         },
         {
           title: 'Quiet hours',
@@ -664,7 +664,7 @@
           outside: true,
           subscribers: '128,400',
           position: 14,
-          updated: '2026-09-02',
+          updated: '2 Sep 2026',
         },
         {
           title: 'Quiet Commute',
@@ -887,7 +887,7 @@
         head: D.detailHead({
           item: { kind: 'playlist', art: null, title: 'Night bus' },
           kind: 'Playlist',
-          facts: ['52 tracks', 'Updated 2026-11-28', 'Library'],
+          facts: ['52 tracks', 'Updated 28 Nov 2026', 'Library'],
           play: D.play('header'),
           actions: D.headActions({
             lead: btn('Filter tracks', { size: 'md' }),
@@ -991,7 +991,7 @@
             ['Ordering', 'Manual'],
             ['Aliases', 'HL Sessions'],
             ['Disambiguation', D.EMPTY],
-            ['Snapshot date', '2026-11-28'],
+            ['Snapshot date', '28 Nov 2026'],
             ['Source', '<a href="#">MusicBrainz</a>'],
           ]) +
           section(
@@ -1055,7 +1055,7 @@
             ['Ordering', 'Automatic'],
             ['Aliases', D.EMPTY],
             ['Disambiguation', 'radio session'],
-            ['Snapshot date', '2026-11-28'],
+            ['Snapshot date', '28 Nov 2026'],
             ['Source', '<a href="#">MusicBrainz</a>'],
           ]) +
           section(
@@ -1184,7 +1184,7 @@
               `<div class="g-pair" data-split="narrow"><div>${g.label('Before')}${g.spec(oldOverview)}${g.rules(
                 [
                   'Every numeric field is shown, including provider statistics nobody reads here',
-                  'Dates are DD/MM/YYYY here and ISO in the browse table',
+                  'The old detail and browse tables used different date formats',
                   'A source icon after each tag doubles the visual weight of the tag list',
                   'Tracks need a second click and bring a second toolbar with Artist and Album columns that repeat the header',
                 ],

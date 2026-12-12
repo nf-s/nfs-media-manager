@@ -170,7 +170,7 @@ export function spotifyTrackSearchResult(job: Pick<Job, 'options' | 'status'>) {
     : 'Search skipped'
 }
 
-/** A past time: the clock time today, the ISO date before that. */
+/** A past time: the clock time today, the calendar date before that. */
 export function formatWhen(value: string, now: Date = new Date()) {
   return formatDate(value) === formatDate(now)
     ? formatTime(value)

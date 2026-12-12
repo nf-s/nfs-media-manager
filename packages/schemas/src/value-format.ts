@@ -1,5 +1,5 @@
 /**
- * The app's value formats. Dates are ISO, times are 24-hour, ages are in
+ * The app's value formats. Dates use short month names, times are 24-hour, ages are in
  * words, and a missing value is an en dash.
  */
 
@@ -54,27 +54,113 @@ function parse(value: string | number | Date): Date | null {
   return Number.isNaN(date.getTime()) ? null : date
 }
 
-const pad = (value: number) => String(value).padStart(2, '0')
+const pad = (value: number, length = 2) => String(value).padStart(length, '0')
+const months = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+]
 
-/** `2026-11-16` in local time, or in the requested time zone. */
+function calendarDate(year: number, month: number, day: number) {
+  return `${day} ${months[month - 1]} ${pad(year, 4)}`
+}
+
+export type PartialDate = {
+  year: number
+  month?: number | null
+  day?: number | null
+}
+
+const partialDatePattern = /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$/
+const timestampPattern = /^\d{4}-\d{2}-\d{2}T/
+
+function partialDateParts(value: string | PartialDate) {
+  if (typeof value !== 'string')
+    return {
+      year: value.year,
+      month: value.month ?? null,
+      day: value.month == null ? null : (value.day ?? null),
+    }
+  const match = partialDatePattern.exec(value)
+  if (!match) return null
+  const [, year, month, day] = match
+  return {
+    year: Number(year),
+    month: month ? Number(month) : null,
+    day: day ? Number(day) : null,
+  }
+}
+
+function daysInMonth(year: number, month: number) {
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+  return [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
+}
+
+const inRange = (value: number, max: number | undefined) =>
+  Number.isInteger(value) && value >= 1 && max !== undefined && value <= max
+
+/**
+ * A release date that may name only a year or a month: `1997`, `May 1997`,
+ * `21 May 1997`. A full timestamp shows its UTC date.
+ */
+export function formatPartialDate(
+  value: string | PartialDate | null | undefined,
+) {
+  if (value == null) return EMPTY_VALUE
+  if (typeof value === 'string' && timestampPattern.test(value))
+    return formatDate(value, 'UTC')
+  const parts = partialDateParts(value)
+  if (!parts || !inRange(parts.year, 9999)) return EMPTY_VALUE
+  const year = pad(parts.year, 4)
+  if (parts.month === null) return year
+  if (!inRange(parts.month, 12)) return EMPTY_VALUE
+  const month = `${months[parts.month - 1]} ${year}`
+  if (parts.day === null) return month
+  return inRange(parts.day, daysInMonth(parts.year, parts.month))
+    ? calendarDate(parts.year, parts.month, parts.day)
+    : EMPTY_VALUE
+}
+
+/** Keep calendar dates literal. Show timestamps in local time or the requested zone. */
 export function formatDate(
   value: string | number | Date | null | undefined,
   timeZone?: string,
-) {
+): string {
+  if (typeof value === 'string' && partialDatePattern.test(value))
+    return formatPartialDate(value)
   const date = value == null ? null : parse(value)
   if (!date) return EMPTY_VALUE
+  if (timeZone === 'UTC')
+    return calendarDate(
+      date.getUTCFullYear(),
+      date.getUTCMonth() + 1,
+      date.getUTCDate(),
+    )
   if (timeZone) {
     const parts = new Intl.DateTimeFormat('en', {
       timeZone,
       year: 'numeric',
       month: '2-digit',
-      day: '2-digit',
+      day: 'numeric',
     }).formatToParts(date)
     const part = (type: 'year' | 'month' | 'day') =>
       parts.find((entry) => entry.type === type)?.value
-    return `${part('year')}-${part('month')}-${part('day')}`
+    return calendarDate(
+      Number(part('year')),
+      Number(part('month')),
+      Number(part('day')),
+    )
   }
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+  return calendarDate(date.getFullYear(), date.getMonth() + 1, date.getDate())
 }
 
 /** `14:20` in local 24-hour time. */
@@ -84,7 +170,7 @@ export function formatTime(value: string | number | Date | null | undefined) {
   return `${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
-/** `2026-11-16 14:20` */
+/** `16 Nov 2026 14:20` */
 export function formatDateTime(
   value: string | number | Date | null | undefined,
 ) {
@@ -113,7 +199,7 @@ export function formatAge(
   return `${Math.round(days / 365.25)} years ago`
 }
 
-/** A wait until a time today or later: `14:20`, or `2026-11-17 09:00`. */
+/** A wait until a time today or later: `14:20`, or `17 Nov 2026 09:00`. */
 export function formatUntil(
   value: string | number | Date | null | undefined,
   now: Date = new Date(),

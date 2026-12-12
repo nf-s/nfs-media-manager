@@ -39,7 +39,7 @@ import { PlaylistPlayButton } from './playlist-detail'
 import { SecondaryCell, type TableColumn } from './secondary-table'
 import ServiceIconLinks, { ServiceAnchor } from './service-icon-links'
 
-/** An ISO date, or date and time, with the machine value kept for sorting tools. */
+/** A calendar date, or date and time, with the machine value kept for sorting tools. */
 function DateValue({
   value,
   time = false,

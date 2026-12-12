@@ -37,6 +37,7 @@ import {
   EMPTY_VALUE,
   formatCount,
   formatDate,
+  formatPartialDate,
   formatDateTime,
 } from '@repo/ui/lib/format'
 import {
@@ -278,7 +279,7 @@ function DateCell({
 }) {
   return value ? (
     <time dateTime={value} title={withTime ? formatDateTime(value) : undefined}>
-      {formatDate(value)}
+      {withTime ? formatDate(value) : formatPartialDate(value)}
     </time>
   ) : (
     EMPTY_VALUE

@@ -5,6 +5,7 @@ import { albumDisplayArtists } from './album-artist-credits'
 import { isSpotifyAudioFeatureKey } from './audio-features'
 import { musicDisplayTags } from './music-tags'
 import { formatTagName } from './tags'
+import { formatDate } from './value-format'
 import {
   formatMusicalKey,
   keyDisplayNotation,
@@ -605,12 +606,9 @@ export function formatBrowseValue(
     return value
       .map((entry) => formatBrowseFilterValue(field.key, entry))
       .join(', ')
+  if (field.type === 'date') return formatDate(value, 'UTC')
   if (typeof value !== 'number')
     return formatBrowseFilterValue(field.key, value)
-  if (field.type === 'date') {
-    const date = new Date(value)
-    return Number.isNaN(date.getTime()) ? '-' : date.toISOString().slice(0, 10)
-  }
   const formatted = new Intl.NumberFormat('en', {
     maximumFractionDigits: 2,
   }).format(value)
