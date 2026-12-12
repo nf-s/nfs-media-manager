@@ -1725,6 +1725,39 @@ test('Explore from here opens a stored recommendation as the new seed', () => {
   )
 })
 
+test('a Spotify-only match plays without inventing a track to seed Explore', () => {
+  const playback = {
+    ...idlePlaybackState,
+    enabled: true,
+    connection: 'connected',
+  } satisfies React.ContextType<typeof PlaybackViewContext>
+  const tidal = suggestion('100012', 'spotify', 'Matched song')
+  const html = trackTab(
+    tidalTrackList({ items: [tidal] }),
+    lastfmSimilar({ items: [sonovaultFound] }),
+    'explore',
+    playback,
+  )
+  for (const title of ['Matched song', 'Sonovault song']) {
+    const button = playButton(html, `Play ${title}`)
+    assert.ok(button)
+    assert.doesNotMatch(button, /disabled/)
+  }
+  assert.doesNotMatch(html, /Explore from here/)
+  // Only the direct TIDAL suggestion supports an explicit library addition.
+  assert.equal(html.match(/>Add to Library</g)?.length, 1)
+  const stored = trackTab(
+    tidalTrackList({ items: [{ ...tidal, catalogMediaItemId: 'stored' }] }),
+    lastfmSimilar({ items: [] }),
+    'explore',
+    playback,
+  )
+  assert.match(
+    stored,
+    /href="\/tracks\/stored\?tab=similar&amp;similarSource=explore"[^>]*>Explore from here</,
+  )
+})
+
 test('the radio action receives only playable tracks in filtered Browse order', async () => {
   const { SimilarTrackBrowser } = await import('./track-browser')
   const active: DetailEntry = {

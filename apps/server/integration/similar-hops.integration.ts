@@ -676,6 +676,17 @@ it('leaves out another library version of the seed by its version group', async 
   expect(result.versionGroups[seed]).toBe('group-seed')
 })
 
+it('a Spotify recording without a stored track cannot seed Explore', async () => {
+  await expect(
+    getSimilarHops({ id: '0000000000000HOPLASTFM' }),
+  ).rejects.toMatchObject({
+    response: { statusCode: 404 },
+    message: 'Library track not found.',
+  })
+  expect(request).not.toHaveBeenCalled()
+  expect(await jobs()).toEqual([])
+})
+
 it('opens the second hop from stored lists without a provider request', async () => {
   await storeList(seed, 'tidal', seedTidalItems(25))
   await storeList(seed, 'lastfm', seedLastfmItems(30))
