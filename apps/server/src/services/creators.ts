@@ -169,21 +169,23 @@ export async function getArtist(
   const id = await currentArtistId(db, requestedId)
   const artistId = sql`${id}`
   const credits = db
-    .$with('artist_detail_credits', {})
+    .$with('artist_detail_credits', {
+      id: mediaItem.id,
+      mediaType: mediaItem.mediaType,
+      inLibrary: mediaItem.inLibrary,
+    })
     .as(artistCreditItems(id))
-  const creditType = sql`artist_detail_credits.media_type`
-  const creditInLibrary = sql`artist_detail_credits.in_library`
   const [summary] = await db
     .with(credits)
     .select({
       ...identityColumns,
-      inLibrary: sql<boolean>`(${artistFamilyAdded(artistId)} or coalesce(bool_or(${creditInLibrary}), false))`,
-      albumCount: sql<number>`count(*) filter (where ${creditType} = 'album' and ${creditInLibrary})::int`,
-      trackCount: sql<number>`count(*) filter (where ${creditType} = 'track' and ${creditInLibrary})::int`,
-      outsideTrackCount: sql<number>`count(*) filter (where ${creditType} = 'track' and not ${creditInLibrary})::int`,
+      inLibrary: sql<boolean>`(${artistFamilyAdded(artistId)} or coalesce(bool_or(${credits.inLibrary}), false))`,
+      albumCount: sql<number>`count(*) filter (where ${credits.mediaType} = 'album' and ${credits.inLibrary})::int`,
+      trackCount: sql<number>`count(*) filter (where ${credits.mediaType} = 'track' and ${credits.inLibrary})::int`,
+      outsideTrackCount: sql<number>`count(*) filter (where ${credits.mediaType} = 'track' and not ${credits.inLibrary})::int`,
       playlistCount: artistAppearancePlaylistCount(
         id,
-        sql`select id, media_type from ${credits}`,
+        sql`select ${credits.id}, ${credits.mediaType} from ${credits}`,
       ),
       artworkUrl: artistArtwork(artistId),
     })
@@ -192,7 +194,7 @@ export async function getArtist(
     .where(
       and(
         creatorFilter(undefined, id),
-        sql`(artist_detail_credits.id is not null or ${artistFamilyObserved(artistId)})`,
+        sql`(${credits.id} is not null or ${artistFamilyObserved(artistId)})`,
       ),
     )
     .groupBy(artist.id)
