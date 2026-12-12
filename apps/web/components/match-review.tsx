@@ -37,6 +37,7 @@ import {
 import { useVirtualTable } from '@/hooks/useVirtualTable'
 import { fetchApiData } from '@/utils/api'
 import { queueArtistRefresh } from '@/utils/artist-providers'
+import { matchReviewParams } from '@/utils/match-diagnostics'
 import { libraryMatchesHref, type LibraryView } from '@/utils/media-scope'
 import { FilterDialog } from './browse-filter-panel'
 import {
@@ -266,7 +267,7 @@ export function MatchReview({
   const catalog = useSourceCatalog()
   const q = useDeferredValue(search.trim())
   const applied = Object.entries(filters).filter(([, value]) => value.trim())
-  const params = new URLSearchParams(applied)
+  const params = matchReviewParams(applied)
   params.set(decisions ? 'subjectKind' : 'kind', kind)
   params.set('sortBy', sort.key)
   params.set('direction', sort.direction)

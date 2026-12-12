@@ -667,7 +667,8 @@ describe('decision service', () => {
         },
         matcher: {
           jobId: index === 0 ? 'job-pruned' : null,
-          classification: index === 0 ? 'not-found' : null,
+          classification:
+            index === 0 ? 'not-found' : index === 1 ? 'ambiguous' : null,
           reasonCode: input.reasonCode,
           candidates:
             index === 0
@@ -712,6 +713,8 @@ describe('decision service', () => {
     expect(await only({ provider: 'discogs' })).toEqual([ids[0]])
     expect(await only({ step: 'film-lookup' })).toEqual([ids[2]])
     expect(await only({ reason: 'year-mismatch' })).toEqual([ids[2]])
+    expect(await only({ reason: 'ambiguous' })).toEqual([ids[1]])
+    expect(await only({ reason: 'not-found' })).toEqual([])
     expect(await only({ action: 'reject-match' })).toEqual([ids[1]])
     expect(await only({ origin: 'job-candidates' })).toEqual([ids[0]])
     expect(await only({ subjectKind: 'film' })).toEqual([ids[2]])

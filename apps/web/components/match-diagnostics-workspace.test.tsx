@@ -19,6 +19,7 @@ import {
   loadMatchDiagnosticsPage,
   loadTrackMatchDiagnosticsPage,
   matchDiagnosticsKey,
+  matchReviewParams,
   rejectAlbumMatch,
   trackMatchDiagnosticsQuery,
   trackMatchPreset,
@@ -103,6 +104,17 @@ async function render(
     client.clear()
   }
 }
+
+test('Decisions date filters span the full local calendar day', () => {
+  const params = matchReviewParams([
+    ['from', '2026-10-04'],
+    ['to', '2026-10-04'],
+    ['reason', 'ambiguous'],
+  ])
+  assert.equal(params.get('from'), new Date(2026, 9, 4).toISOString())
+  assert.equal(params.get('to'), new Date(2026, 9, 5).toISOString())
+  assert.equal(params.get('reason'), 'ambiguous')
+})
 
 test('Needs match and Decisions keep saved evidence separate from diagnostics and available from Matches', async () => {
   const html = await render(

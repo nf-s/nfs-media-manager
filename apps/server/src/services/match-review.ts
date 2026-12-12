@@ -11,7 +11,10 @@ import {
   type MatchAvailability,
   type NeedsMatchQuery,
 } from '@repo/schemas/find-match'
-import { MatchClassificationSchema } from '@repo/schemas/match-decisions'
+import {
+  MATCH_DECISION_CANDIDATE_LIMIT,
+  MatchClassificationSchema,
+} from '@repo/schemas/match-decisions'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { matchDecision } from '@/schemas/db'
@@ -75,6 +78,23 @@ export async function requireMatchAvailable(
     })
 }
 
+/** Mirror candidatesFromDiagnostics for ordering before pagination. Release queries
+ * can repeat a group, while indexed searches contribute all of their results. */
+const candidateCount = sql`least(${MATCH_DECISION_CANDIDATE_LIMIT}, case
+  when reason.stage = 'release.match' then (
+    select count(distinct nullif(candidate->>'groupId',''))
+    from jsonb_path_query(reason.evidence, '$.queries[*].candidates[*]') candidate
+  )
+  when reason.stage in ('artist.candidates','artist.stored-candidates') then
+    jsonb_array_length(jsonb_path_query_array(reason.evidence,
+      '$.candidates[*] ? (@.id != null && @.name != "")'))
+  when reason.stage = 'match.candidates' then
+    jsonb_array_length(jsonb_path_query_array(reason.evidence,
+      '$.candidates[*] ? (@.type() == "object")'))
+  else jsonb_array_length(jsonb_path_query_array(coalesce(failure.metadata->'diagnostics','[]'::jsonb),
+    '$[*] ? (@.stage == "serply.search").evidence.candidates[*] ? (@.type() == "object")'))
+  end)`
+
 /** Rank before filtering by outcome, so a success or a queued retry clears a failure.
  * A legacy log without an item ID is safe only for a single-item job. */
 function failedLookups(
@@ -84,6 +104,7 @@ function failedLookups(
     provider?: string
     jobId?: string
     excludeJobId?: string
+    countCandidates?: boolean
   },
 ) {
   const artist = kind === 'artist'
@@ -115,6 +136,7 @@ function failedLookups(
     select l.*, failure.metadata->>'classification' as outcome,
       failure.metadata->'diagnostics' as diagnostics,
       reason.value as reason
+      ${input.countCandidates ? sql`, ${candidateCount} as candidate_count` : sql``}
     from latest l
     join lateral (
       select log.metadata from scrape_job_log log
@@ -131,11 +153,16 @@ function failedLookups(
       order by log.created_at desc, log.id desc limit 1
     ) failure on true
     left join lateral (
-      select entry->'evidence'->>'reason' as value
+      select case when entry->>'stage' not in ('artist.candidates','artist.stored-candidates')
+        then nullif(btrim(entry->'evidence'->>'reason'),'') end as value,
+        entry->>'stage' as stage, entry->'evidence' as evidence
       from jsonb_array_elements(case when jsonb_typeof(failure.metadata->'diagnostics') = 'array'
         then failure.metadata->'diagnostics' else '[]'::jsonb end) with ordinality d(entry, position)
-      where entry->>'stage' in ('match.candidates','release.match','serply.selection')
-      order by (entry->>'stage' = 'match.candidates') desc, position desc limit 1
+      where entry->>'stage' in ('match.candidates','artist.candidates','artist.stored-candidates','release.match','serply.selection')
+        and jsonb_typeof(entry->'evidence') = 'object'
+      order by case entry->>'stage' when 'match.candidates' then 1
+        when 'artist.candidates' then 2 when 'artist.stored-candidates' then 2
+        when 'release.match' then 3 else 4 end, position desc limit 1
     ) reason on true
     where l.status = 'failed' and not exists (
       select 1 from match_decision d where d.subject_kind = ${kind} and d.subject_id = l.id
@@ -297,9 +324,8 @@ export async function listNeedsMatch(query: NeedsMatchQuery) {
     .parse(
       (
         await db.execute(sql`
-    with failures as (${failedLookups(kind, { provider })}),
-    filtered as (select *, jsonb_array_length(jsonb_path_query_array(coalesce(diagnostics,'[]'::jsonb),
-      '$[*] ? (@.stage == "match.candidates").evidence.candidates[*]')) as candidate_count
+    with failures as (${failedLookups(kind, { provider, countCandidates: sortBy === 'candidates' })}),
+    filtered as (select *
       from failures where true
         ${reason ? sql`and coalesce(reason,outcome) = ${reason}` : sql``}
         ${q ? sql`and strpos(lower(title),lower(${q})) > 0` : sql``}),

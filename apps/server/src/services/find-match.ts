@@ -41,7 +41,7 @@ import {
   searchArtistCandidates,
 } from '@/plugins/builtin/artist-providers'
 import { getScrapePlugin } from '@/plugins/registry'
-import { unresolvedFailures } from './match-review'
+import { unresolvedFailures, unavailableMatches } from './match-review'
 import { getAlbumReleaseHints } from './album-release-hints'
 import { readAlbumMatchRejections } from './album-match-rejections'
 import { identifierUrl } from './artist-provider-evidence'
@@ -645,6 +645,12 @@ async function addSonovaultSuggestions(
   if (!suggestions.length) return
   const rejections = await readAlbumMatchRejections(db, albumId)
   for (const entry of suggestions) {
+    if (
+      (await unavailableMatches(db, 'album', entry.provider, [albumId])).has(
+        albumId,
+      )
+    )
+      continue
     // An identity marked incorrect for this album is not offered again.
     if (
       createAlbumMatchRejectionPredicate(

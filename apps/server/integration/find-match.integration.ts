@@ -1674,6 +1674,7 @@ describe('find match', () => {
 
   it('keeps each album’s saved group and decline reason with its own job item', async () => {
     const { listUnresolvedMatches } = await import('@/services/find-match')
+    const { listNeedsMatch } = await import('@/services/match-review')
     const { jobMatchEvidence } = await import('@/services/match-decisions')
     const jobId = 'two-items'
     await databaseClient.insert(schema.mediaItem).values({
@@ -1710,7 +1711,10 @@ describe('find match', () => {
               stage: 'release.match',
               evidence: {
                 reason: 'title-mismatch',
-                queries: [{ candidates: [{ groupId: index + 1, title: id }] }],
+                queries: [
+                  { candidates: [{ groupId: index + 1, title: id }] },
+                  { candidates: [{ groupId: 1, title: id }] },
+                ],
               },
             },
           ],
@@ -1729,6 +1733,17 @@ describe('find match', () => {
     expect(await jobMatchEvidence(databaseClient, jobId, scope)).toMatchObject({
       reasonCode: 'title-mismatch',
       candidates,
+    })
+    const ordered = await listNeedsMatch({
+      kind: 'album',
+      sortBy: 'candidates',
+      direction: 'desc',
+      page: 1,
+      size: 1,
+    })
+    expect(ordered).toMatchObject({
+      totalCount: 2,
+      items: [{ id: 'other', candidateCount: 2 }],
     })
     expect(request).not.toHaveBeenCalled()
   })

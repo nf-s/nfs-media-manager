@@ -618,7 +618,12 @@ export default function MatchDiagnosticsWorkspace({
     library !== 'subscription' &&
     (view === 'decisions' || (view === 'needs' && library !== 'track'))
   )
-    return <MatchReview key={library + view} kind={library} view={view} />
+    return (
+      <>
+        <MatchReview key={library + view} kind={library} view={view} />
+        {library === 'track' && <DetailInspector />}
+      </>
+    )
   return <Diagnostics library={library} />
 }
 

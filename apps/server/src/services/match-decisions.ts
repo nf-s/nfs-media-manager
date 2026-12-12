@@ -619,7 +619,9 @@ export async function listMatchDecisions(
       : undefined,
     filters.provider ? eq(matchDecision.provider, filters.provider) : undefined,
     filters.step ? eq(matchDecision.step, filters.step) : undefined,
-    filters.reason ? eq(matchDecision.reasonCode, filters.reason) : undefined,
+    filters.reason
+      ? sql`coalesce(${matchDecision.reasonCode},${matchDecision.classification}) = ${filters.reason}`
+      : undefined,
     filters.action ? eq(matchDecision.action, filters.action) : undefined,
     filters.origin ? eq(matchDecision.origin, filters.origin) : undefined,
     filters.subjectKind

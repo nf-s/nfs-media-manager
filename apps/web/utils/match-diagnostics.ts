@@ -28,6 +28,21 @@ import { parseTrackFilters } from './track-browse'
 
 export const matchDiagnosticsPageSize = 50
 
+/** Decisions displays local times. Send the inclusive start and exclusive end
+ * as instants, using calendar days so daylight-saving changes are respected. */
+export function matchReviewParams(filters: [string, string][]) {
+  const params = new URLSearchParams(filters)
+  for (const field of ['from', 'to']) {
+    const value = params.get(field)
+    if (!value) continue
+    const date = new Date(`${value}T00:00:00`)
+    if (!Number.isFinite(date.getTime())) continue
+    if (field === 'to') date.setDate(date.getDate() + 1)
+    params.set(field, date.toISOString())
+  }
+  return params
+}
+
 export function matchDiagnosticsKey(library: LibraryView) {
   return [`${library}s`, 'match-diagnostics']
 }
