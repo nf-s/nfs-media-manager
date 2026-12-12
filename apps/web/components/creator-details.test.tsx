@@ -304,8 +304,11 @@ test('artist overview displays profile evidence and independent music filters wi
   assert.match(html, /Synthetic biography\./)
   assert.match(
     html,
-    /<div class="ds-detail-facts">[^]*?<a class="ds-fact-figure"[^>]*data-workspace-label="Open Listening"[^>]*>[^]*? scrobbles<\/a><span class="ds-fact-figure">Last played [^]*?<\/span><\/span><span class="ds-fact-figure">Added [^<]+<\/span><span class="ds-fact-figure">1 playlist<\/span><\/div>/,
+    /<div class="ds-detail-facts">[^]*?<a class="ds-fact-figure"[^>]*data-workspace-label="Open Listening"[^>]*>[^]*? scrobbles<\/a><span class="ds-fact-figure">Last played [^]*?<\/span><\/span><span class="ds-fact-figure">Added [^<]+<\/span><a class="ds-fact-figure"[^>]*data-workspace-label="Open Appears in"[^>]*>1 playlist<\/a><\/div>/,
   )
+  const playlists = destination(html, '1 playlist')
+  assert.equal(playlists.pathname, `/artists/${artist.id}`)
+  assert.equal(playlists.searchParams.get('tab'), 'appearances')
   assert.doesNotMatch(html, /ds-stats/)
   assert.match(html, /1 album<\/span>.*2 tracks<\/span>/)
   const tabs = [...html.matchAll(/role="tab"[^>]*>([^<]+)</g)].map(

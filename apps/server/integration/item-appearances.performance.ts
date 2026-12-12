@@ -465,12 +465,9 @@ it('measures the matched_sources read at 150,000 outside-library tracks', async 
   `)
   await pool.query('vacuum analyze media_item')
   await measure('150,000 extra, no index')
+  // This is the final measurement. The fixture drops the database, including
+  // the index and all 150,000 rows, without firing per-row delete triggers.
   await pool.query(candidateIndex)
-  try {
-    await measure('150,000 extra, with candidate index')
-  } finally {
-    await pool.query('drop index if exists tmp_matched_sources')
-    await pool.query(`delete from media_item where id like 'bulk-%'`)
-  }
+  await measure('150,000 extra, with candidate index')
   expect(true).toBe(true)
 }, 600_000)
