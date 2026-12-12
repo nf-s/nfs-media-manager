@@ -181,6 +181,7 @@ export const ArtistProviderMetadataSchema = z.object({
   lastScrapedAt: z.string().datetime().nullable(),
   lastAttemptAt: z.string().datetime().nullable(),
   lastJobStatus: JobStatusSchema.nullable(),
+  lastJobId: z.string().min(1).nullable(),
 })
 export type ArtistProviderMetadata = z.infer<
   typeof ArtistProviderMetadataSchema

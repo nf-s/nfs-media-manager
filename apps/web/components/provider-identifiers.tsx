@@ -25,8 +25,7 @@ import { fetchApiData } from '@/utils/api'
 import { jobDetailOptions } from '@/utils/job-data'
 import { canCancelJob } from '@/utils/job-selection'
 import { unconfirmedWrite } from '@/utils/write-feedback'
-import { DetailLink } from './detail-link'
-import { jobButtonFeedback } from './job-button-feedback'
+import { JobStatusIndicator } from './job-indicator'
 import { FindMatch, type FindMatchContext } from './find-match'
 import { errorMessage } from './lastfm-sync'
 import { useConfig } from './providers'
@@ -182,7 +181,8 @@ export function IdentifierRow({
     enabled: Boolean(refresh.data && canCancelJob(refresh.data)),
   })
   const job = receipt.data ?? refresh.data
-  const busy = mutation.isPending || refresh.isPending
+  const busy =
+    mutation.isPending || refresh.isPending || Boolean(job && canCancelJob(job))
   const canRetryRefresh =
     mutation.isSuccess && refresh.isError && Boolean(onRefresh)
   const feedback: ButtonFeedback | undefined = refresh.isPending
@@ -190,7 +190,7 @@ export function IdentifierRow({
     : refresh.isError
       ? { phase: 'partial', label: 'ID saved · retry refresh' }
       : job
-        ? jobButtonFeedback(job, 'Source updated')
+        ? undefined
         : (unconfirmedWrite(mutation.error) ??
           mutationFeedback(mutation, {
             pending: 'Saving ID…',
@@ -277,9 +277,10 @@ export function IdentifierRow({
       {job && (
         <span className="ds-muted data-identifier-wide">
           ID saved ·{' '}
-          <DetailLink kind="job" id={job.id}>
-            View refresh job
-          </DetailLink>
+          <JobStatusIndicator
+            job={{ ...job, jobId: job.id }}
+            name={`Refresh ${label}`}
+          />
           {job.errorMessage && ` · ${job.errorMessage}`}
         </span>
       )}

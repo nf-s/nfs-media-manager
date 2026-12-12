@@ -117,6 +117,12 @@ const listing = SpotifyPlaylistListSchema.parse({
       ...row,
       spotifyId: '1234567890ABCDEFGHIJK4',
       name: 'Stored',
+      job: {
+        jobId: 'stored-previous',
+        status: 'succeeded',
+        errorMessage: null,
+        finishedAt: '2026-01-02T00:00:00.000Z',
+      },
       stored: {
         playlistId: 'p4',
         importedAt: '2026-01-02T00:00:00.000Z',
@@ -207,8 +213,10 @@ test('compact import states preserve progress, reasons, schedules and drawer lin
   ])
   assert.match(
     html,
-    /data-status="running">Running<\/span><\/a><span class="ds-muted"> 2 of 5 pages/,
+    /aria-label="Running\. Open job: Import Running" href="\/jobs\/job-1"/,
   )
+  assert.match(html, /<span class="ds-muted"> 2 of 5 pages/)
+  assert.equal(html.match(/href="\/jobs\/job-1"/g)?.length, 1)
   assert.match(html, /data-status="failed"[^>]*>Failed</)
   assert.match(html, /Spotify refused the fixture request\./)
   assert.doesNotMatch(html, /1 of 3 pages/)
@@ -223,6 +231,10 @@ test('compact import states preserve progress, reasons, schedules and drawer lin
   assert.match(html, /<time dateTime="2026-01-04T00:00:00.000Z" title="/)
   assert.match(html, />Not imported</)
   assert.match(html, />Needs update</)
+  assert.match(
+    html,
+    /aria-label="Done\. Open job: Import Stored" href="\/jobs\/stored-previous"/,
+  )
   for (const name of ['Running', 'Followed', 'Huge', 'Stored', 'Broken'])
     assert.match(html, new RegExp(`aria-label="Import details for ${name}"`))
   for (const name of ['Running', 'Followed', 'Huge'])
@@ -297,18 +309,13 @@ test('a listing in progress shows its page, polls and disables the button', () =
     [['playlists', 'spotify-imports'], imports],
     [['playlists', 'spotify-listing'], running],
   ])
+  assert.match(html, /<button[^>]*disabled=""[^>]*>List again</)
+  assert.doesNotMatch(html, /data-feedback="running"|View listing job/)
   assert.match(
     html,
-    /<button[^>]*data-feedback="running"[^>]*disabled=""[^>]*>/,
+    /aria-label="Running\. Open job: List Spotify playlists" href="\/jobs\/listing-1"/,
   )
-  assert.match(html, /<span>Running…<\/span>/)
-  assert.doesNotMatch(html, /Listing playlists\.\.\./)
-  assert.match(html, /href="\/jobs\/listing-1">View listing job<\/a>/)
   assert.match(html, /<span class="ds-muted"> 1 page/)
-  assert.doesNotMatch(
-    html,
-    /href="\/jobs\/listing-1"><span[^>]*data-status="running"/,
-  )
   assert.match(
     render([
       [['spotify-account'], account],
@@ -349,18 +356,15 @@ test('Liked Songs keeps the job link and page count without repeating the runnin
     ],
     [['playlists', 'spotify-listing'], listing],
   ])
+  assert.match(html, /<button[^>]*disabled=""[^>]*>Import again</)
   assert.match(
     html,
-    /<button[^>]*data-feedback="running"[^>]*disabled=""[^>]*>/,
-  )
-  assert.match(
-    html,
-    /href="\/jobs\/liked-import">View Liked Songs import job<\/a>/,
+    /aria-label="Running\. Open job: Import Liked Songs" href="\/jobs\/liked-import"/,
   )
   assert.match(html, /1 of 3 pages/)
   assert.doesNotMatch(
     html,
-    /href="\/jobs\/liked-import"><span[^>]*data-status="running"/,
+    /data-feedback="running"|View Liked Songs import job/,
   )
 })
 
@@ -382,11 +386,11 @@ test('a failed listing shows its message and keeps the stored list', () => {
       },
     ],
   ])
+  assert.match(html, /role="alert">.*<span>Spotify is cooling down\./)
   assert.match(
     html,
-    /role="alert">.*<span>The last listing failed: Spotify is cooling down\./,
+    /aria-label="Failed\. Open job: List Spotify playlists" href="\/jobs\/listing-2"/,
   )
-  assert.match(html, /href="\/jobs\/listing-2">View job/)
   assert.doesNotMatch(html, /disabled=""[^>]*>List again/)
   assert.match(html, /aria-label="Select Stored"/)
 })
@@ -412,7 +416,10 @@ test('track imports open job details and label shared provider settings', () => 
     ],
     'mediaType=track',
   )
-  assert.match(configured, /View job/)
+  assert.match(
+    configured,
+    /aria-label="Failed\. Open job: List Spotify playlists"/,
+  )
   assert.doesNotMatch(configured, /open job in Albums|View job in Albums/)
   assert.match(configured, /href="\/jobs\/listing-fixture"/)
   const unconfigured = render(

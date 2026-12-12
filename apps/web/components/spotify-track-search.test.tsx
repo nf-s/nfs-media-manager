@@ -196,7 +196,10 @@ test('only a successful search with candidates offers review', () => {
     />,
   )
   assert.match(failed, /href="\/jobs\/example-job"/)
-  assert.match(failed, /title="Example error">Failed/)
+  assert.match(
+    failed,
+    /title="Example error\nOpen job: Search Spotify tracks" aria-label="Failed\. Open job: Search Spotify tracks"/,
+  )
   assert.doesNotMatch(failed, /Review matches/)
 })
 

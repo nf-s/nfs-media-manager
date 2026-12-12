@@ -3,7 +3,6 @@
 import { ResultSection } from './result-feedback'
 
 import { ReadButton } from '@/components/read-button'
-import Link from 'next/link'
 import { useEffect, useRef, useState } from 'react'
 import {
   useIsMutating,
@@ -31,11 +30,8 @@ import { defaultListeningPeriod } from '@repo/schemas/listening'
 import { BrowseCountSchema, BrowsePageSliceSchema } from '@repo/schemas/browse'
 import { Notice } from '@repo/ui/components/ds/feedback'
 import { Button, mutationFeedback } from '@repo/ui/components/ui/button'
-import {
-  queueReceipt,
-  submissionFeedback,
-  useJobBatchFeedback,
-} from './job-button-feedback'
+import { useSelectionBatch } from './job-button-feedback'
+import { JobBatchReceipt } from './job-bulk-actions'
 import {
   TableCell,
   TableHead,
@@ -161,9 +157,11 @@ export function ArtistScrapeState({
 }) {
   return (
     <FreshnessState
+      provider={state?.provider}
       label={label}
       lastSuccess={state?.lastScrapedAt}
       attempt={state?.lastJobStatus}
+      jobId={state?.lastJobId ?? undefined}
       attempted={Boolean(state?.lastAttemptAt)}
     />
   )
@@ -480,15 +478,11 @@ export default function ArtistMetadataTable({
       ])
     },
   })
-  const acceptedBatch = queue.data?.queued
-    ? queue.variables?.batchId
-    : undefined
-  const batchFeedback = useJobBatchFeedback(apiBaseUrl, acceptedBatch)
-  const queueFeedback =
-    batchFeedback ??
-    (queue.data
-      ? queueReceipt(queue.data.queued, queue.data.skipped)
-      : undefined)
+  const batch = useSelectionBatch(
+    apiBaseUrl,
+    queue.variables?.batchId,
+    queue.data,
+  )
 
   function setParams(updates: Record<string, string | null>) {
     if (pending) return
@@ -1030,7 +1024,7 @@ export default function ArtistMetadataTable({
                 <Button
                   variant="primary"
                   type="button"
-                  disabled={pending || !operations}
+                  disabled={pending || batch?.active || !operations}
                   onClick={() => setReview(confirmationKey)}
                 >
                   Review {formatCount(operations)} metadata jobs
@@ -1054,7 +1048,7 @@ export default function ArtistMetadataTable({
                   <Button
                     variant="primary"
                     type="button"
-                    disabled={pending || !operations}
+                    disabled={pending || batch?.active || !operations}
                     feedback={
                       queue.isPending
                         ? {
@@ -1095,21 +1089,11 @@ export default function ArtistMetadataTable({
                 </span>
               </span>
             )}
-            {!queue.isPending &&
-              (queue.isError || queue.data?.interrupted || queueFeedback) && (
-                <Button
-                  disabled
-                  feedback={
-                    queue.isError || queue.data?.interrupted
-                      ? submissionFeedback(
-                          queue.data?.queued ? queueFeedback : undefined,
-                        )
-                      : queueFeedback
-                  }
-                >
-                  Artist metadata jobs
-                </Button>
-              )}
+            <JobBatchReceipt
+              mediaType="artist"
+              batch={batch}
+              name="Artist metadata jobs"
+            />
           </span>
         </TableSelectionBar>
       )}
@@ -1118,32 +1102,26 @@ export default function ArtistMetadataTable({
           {queue.isError && (
             <Notice tone="danger">Check artist jobs before retrying.</Notice>
           )}
-          {queue.data && (
-            <Notice
-              action={
-                <Button asChild size="xs">
-                  <Link
-                    href={
-                      queue.variables
-                        ? `/jobs?batchId=${encodeURIComponent(queue.variables.batchId)}&mediaType=artist`
-                        : '/jobs?mediaType=artist'
-                    }
-                  >
-                    View artist jobs
-                  </Link>
-                </Button>
-              }
-            >
-              {queue.data.skipped > 0 &&
-                (batchFeedback || !queue.data.queued) &&
-                `${formatCount(queue.data.skipped)} skipped.`}
-              {queue.data.warnings.map((warning) => (
-                <span className="block" key={warning}>
-                  {warning}
-                </span>
-              ))}
-            </Notice>
-          )}
+          {queue.data &&
+            (queue.data.interrupted ||
+              queue.data.skipped > 0 ||
+              queue.data.warnings.length > 0 ||
+              !queue.data.queued) && (
+              <Notice tone={queue.data.interrupted ? 'danger' : undefined}>
+                {queue.data.interrupted
+                  ? 'Submission unconfirmed. '
+                  : !queue.data.queued && !queue.data.skipped
+                    ? 'No jobs queued.'
+                    : ''}
+                {queue.data.skipped > 0 &&
+                  `${formatCount(queue.data.skipped)} skipped.`}
+                {queue.data.warnings.map((warning) => (
+                  <span className="block" key={warning}>
+                    {warning}
+                  </span>
+                ))}
+              </Notice>
+            )}
         </div>
       )}
     </ResultSection>

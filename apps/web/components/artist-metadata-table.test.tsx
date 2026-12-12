@@ -55,6 +55,7 @@ test('artist metadata renders artist selection, playlist and freshness filters w
               lastScrapedAt: timestamp,
               lastAttemptAt: timestamp,
               lastJobStatus: 'succeeded',
+              lastJobId: 'successful-job',
             },
           ],
         },
@@ -154,11 +155,15 @@ test('artist freshness keeps a successful scrape date visible after a failed att
         lastScrapedAt: timestamp,
         lastAttemptAt: '2026-02-02T00:00:00.000Z',
         lastJobStatus: 'failed',
+        lastJobId: 'unsuccessful-job',
       }}
     />,
   )
   assert.match(html, /dateTime="2026-01-01T00:00:00.000Z"/)
-  assert.match(html, /data-status="failed">Failed</)
+  assert.match(
+    html,
+    /aria-label="Failed\. Open job: Refresh MusicBrainz" href="\/jobs\/unsuccessful-job"/,
+  )
   assert.match(html, /title="Last successful MusicBrainz scrape: 2026-01-01 /)
   assert.doesNotMatch(html, />Never</)
 })
@@ -170,18 +175,27 @@ test('artist freshness distinguishes unattempted, failed and queued without clai
     lastAttemptAt: string | null,
   ) =>
     renderToStaticMarkup(
-      <ArtistScrapeState
-        label="Spotify"
-        state={{
-          provider: 'spotify',
-          lastScrapedAt: null,
-          lastAttemptAt,
-          lastJobStatus,
-        }}
-      />,
+      <QueryClientProvider client={new QueryClient()}>
+        <ArtistScrapeState
+          label="Spotify"
+          state={{
+            provider: 'spotify',
+            lastScrapedAt: null,
+            lastAttemptAt,
+            lastJobStatus,
+            lastJobId: lastJobStatus && 'latest-job',
+          }}
+        />
+      </QueryClientProvider>,
     )
   assert.match(render(null, null), />Never</)
-  assert.match(render('failed', timestamp), /data-status="failed">Failed</)
+  assert.match(
+    render('failed', timestamp),
+    /data-status="failed" aria-hidden="true">Failed</,
+  )
   assert.match(render(null, timestamp), /data-status="never">Not scraped</)
-  assert.match(render('queued', null), />Queued</)
+  assert.match(
+    render('queued', null),
+    /aria-label="Queued\. Open job: Refresh Spotify" href="\/jobs\/latest-job"/,
+  )
 })

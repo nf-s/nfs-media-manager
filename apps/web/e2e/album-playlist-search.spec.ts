@@ -1,3 +1,4 @@
+import { routeQueuedJob } from './fixtures/jobs'
 import { expect, test, type Page } from '@playwright/test'
 import {
   LibraryPlaylistEntryAdditionSchema,
@@ -80,6 +81,8 @@ async function routeTrackCheck(page: Page, present: boolean) {
 }
 
 async function prepareSpotifyPlaylist(page: Page) {
+  await routeQueuedJob(page, 'preview-track-playlist-addition')
+  await routeQueuedJob(page, 'preview-album-playlist-addition')
   const playlists = await page.request.get(
     `${webOrigin}/api/v1/playlists/browse-page`,
     { params: { name: spotifyPlaylist } },
@@ -192,7 +195,9 @@ test('the track header searches imported playlists and queues only that track', 
   await page.unroute('**/api/v1/library-playlists/recent?*')
   await recent.getByRole('button', { name: /Morning Commute/ }).click()
   await expect(
-    page.getByText(/Queued .*Morning Commute.*on Spotify/),
+    page.getByRole('link', {
+      name: 'Queued. Open job: Add to Morning Commute',
+    }),
   ).toBeVisible()
   // The stored copy was checked first; it does not hold the track.
   expect(checks).toEqual([{ playlistId: playlist.id }])
@@ -267,7 +272,9 @@ test('the track header asks before adding a track a Spotify playlist already hol
   await duplicates.getByRole('button', { name: 'Add again' }).click()
   await expect.poll(() => requests).toEqual([{ playlistId: playlist.id }])
   await expect(
-    page.getByText(/Queued .*Morning Commute.*on Spotify/),
+    page.getByRole('link', {
+      name: 'Queued. Open job: Add to Morning Commute',
+    }),
   ).toBeVisible()
 })
 
@@ -364,7 +371,9 @@ test('the album header finds editable Spotify playlists and queues the selected 
     .poll(() => requests)
     .toEqual([{ path: queuePath, body: { albumId, duplicates: 'skip' } }])
   await expect(
-    page.getByText(/Queued .*Morning Commute.*on Spotify/),
+    page.getByRole('link', {
+      name: 'Queued. Open job: Add to Morning Commute',
+    }),
   ).toBeVisible()
   expect(checks).toEqual([`${queuePath}/check?albumId=${albumId}`])
 })
@@ -416,7 +425,9 @@ test('the album header warns about tracks a Spotify playlist already holds', asy
   await duplicates.getByRole('button', { name: 'Add again' }).click()
   await expect.poll(() => requests).toEqual([{ albumId, duplicates: 'again' }])
   await expect(
-    page.getByText(/Queued .*Morning Commute.*on Spotify/),
+    page.getByRole('link', {
+      name: 'Queued. Open job: Add to Morning Commute',
+    }),
   ).toBeVisible()
 })
 
@@ -463,7 +474,9 @@ test('an album without a stored track list counts the tracks found and offers Sk
   await duplicates.getByRole('button', { name: 'Skip duplicates' }).click()
   await expect.poll(() => requests).toEqual([{ albumId, duplicates: 'skip' }])
   await expect(
-    page.getByText(/Queued .*Morning Commute.*on Spotify/),
+    page.getByRole('link', {
+      name: 'Queued. Open job: Add to Morning Commute',
+    }),
   ).toBeVisible()
 })
 

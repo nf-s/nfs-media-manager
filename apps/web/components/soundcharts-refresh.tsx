@@ -9,7 +9,6 @@ import {
 } from '@tanstack/react-query'
 import type { SoundchartsPlacementPage } from '@repo/schemas/soundcharts'
 import { Notice } from '@repo/ui/components/ds/feedback'
-import { Status } from '@repo/ui/components/ds/status'
 import { Button } from '@repo/ui/components/ui/button'
 import { z } from 'zod'
 import { fetchApiData } from '@/utils/api'
@@ -18,7 +17,7 @@ import {
   detailRequestSignal,
   isDetailTimeout,
 } from '@/utils/detail-request'
-import { DetailLink } from './detail-link'
+import { JobStatusIndicator } from './job-indicator'
 import { errorMessage } from './lastfm-sync'
 import { useConfig } from './providers'
 import { ReadButton } from './read-button'
@@ -145,9 +144,7 @@ export function SoundchartsFetchStatus({
   const { query, requesting, failed, submitError, retry } = read
   const job = query.data?.job
   const jobLink = job && (
-    <DetailLink kind="job" id={job.jobId}>
-      View job
-    </DetailLink>
+    <JobStatusIndicator job={job} name={`Check Soundcharts for ${label}`} />
   )
   if (query.isError)
     return (
@@ -164,8 +161,16 @@ export function SoundchartsFetchStatus({
     )
   if (requesting)
     return (
-      <Notice action={jobLink}>
-        <Status state="running">Checking Soundcharts for {label}…</Status>
+      <Notice
+        action={
+          job?.status === 'queued' || job?.status === 'running'
+            ? jobLink
+            : undefined
+        }
+      >
+        {job?.status === 'queued' || job?.status === 'running'
+          ? `Soundcharts · ${label}`
+          : `Checking Soundcharts for ${label}…`}
       </Notice>
     )
   if (failed)

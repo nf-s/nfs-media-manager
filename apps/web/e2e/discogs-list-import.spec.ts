@@ -1,3 +1,4 @@
+import { routeQueuedJob } from './fixtures/jobs'
 import { expect, test } from '@playwright/test'
 
 test('imports a Discogs list on request and links to the job', async ({
@@ -5,6 +6,7 @@ test('imports a Discogs list on request and links to the job', async ({
 }) => {
   const listUrl = 'https://www.discogs.com/lists/Fixture-List/12345'
   const jobId = 'fixture-discogs-list-job'
+  await routeQueuedJob(page, jobId)
   const requests: unknown[] = []
   const providerRequests: string[] = []
 
@@ -69,8 +71,11 @@ test('imports a Discogs list on request and links to the job', async ({
   await expect(url).toHaveValue(listUrl)
   await submit.click()
   await expect(dialog).toBeHidden()
-  await expect(page.getByText('Discogs list import queued.')).toBeVisible()
-  const open = page.getByRole('link', { name: 'Open job', exact: true })
+  await expect(trigger).toBeDisabled()
+  const open = page.getByRole('link', {
+    name: 'Queued. Open job: Discogs list import',
+    exact: true,
+  })
   await expect(open).toHaveAttribute('data-workspace-href', `/jobs/${jobId}`)
   await open.click()
   await expect(page).toHaveURL(new RegExp(`inspect=.*${jobId}`))

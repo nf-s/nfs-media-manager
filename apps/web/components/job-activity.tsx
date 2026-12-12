@@ -17,11 +17,8 @@ import { Notice } from '@repo/ui/components/ds/feedback'
 import { Progress } from '@repo/ui/components/ds/meter'
 import { Status } from '@repo/ui/components/ds/status'
 import { Button } from '@repo/ui/components/ui/button'
-import {
-  formatCompactCount,
-  formatCount,
-  formatUntil,
-} from '@repo/ui/lib/format'
+import { formatCompactCount, formatCount } from '@repo/ui/lib/format'
+import { JobEntryIndicator } from './job-bulk-actions'
 import { useConfig } from './providers'
 import { fetchApiData } from '@/utils/api'
 import { jobActivityLabel } from '@/utils/job-activity'
@@ -31,10 +28,8 @@ import {
 } from '@/utils/job-cache'
 import {
   batchDone,
-  batchStatus,
   batchTarget,
   batchTitle,
-  jobStatus,
   jobTitle,
 } from '@/utils/job-entries'
 import {
@@ -88,11 +83,9 @@ export function jobActivityOptions(apiBaseUrl: string) {
 export function ActivityEntry({
   entry,
   providers,
-  now = new Date(),
 }: {
   entry: JobEntry
   providers: readonly ProviderSummary[] | undefined
-  now?: Date
 }) {
   const provider =
     entry.kind === 'batch'
@@ -112,9 +105,6 @@ export function ActivityEntry({
       : entry.job.progress?.total
         ? { done: entry.job.progress.done, total: entry.job.progress.total }
         : null
-  const state =
-    entry.kind === 'batch' ? batchStatus(entry) : jobStatus(entry.job)
-  const waiting = entry.kind === 'batch' ? entry.waiting : entry.job.waiting
   const href =
     entry.kind === 'batch'
       ? `/jobs?batchId=${encodeURIComponent(entry.batchId)}`
@@ -132,13 +122,7 @@ export function ActivityEntry({
       ) : (
         progress && <Progress done={progress.done} total={progress.total} />
       )}
-      {state === 'waiting' && waiting && (
-        <Status state="waiting" title={waiting.detail}>
-          {waiting.until
-            ? `Waiting until ${formatUntil(waiting.until, now)}`
-            : waiting.detail}
-        </Status>
-      )}
+      <JobEntryIndicator entry={entry} name={title} />
     </li>
   )
 }
@@ -264,7 +248,7 @@ export default function JobActivity() {
             close()
           }
         }}
-        onClick={(event) => {
+        onClickCapture={(event) => {
           if (event.target instanceof Element && event.target.closest('a'))
             close()
         }}

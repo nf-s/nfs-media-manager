@@ -19,6 +19,11 @@ import {
   TableSelectionResult,
 } from '@repo/ui/components/ui/table'
 import { undoneResultText } from '@/utils/library-playlists'
+import {
+  JobStatusIndicator,
+  useSubmittedJob,
+  type IndicatedJob,
+} from './job-indicator'
 import { useDetailInspector } from './detail-inspector-context'
 
 /** A library playlist an action changed, for **Open playlist**. */
@@ -28,6 +33,7 @@ export type ResultPlaylist = { id: string; library: LibraryPlaylistLibrary }
 export type ResultFollow = { label: string } & (
   | { onSelect: () => void }
   | { href: string }
+  | { job: IndicatedJob }
 )
 
 /** What an action reports on the result line. */
@@ -187,6 +193,11 @@ export function ResultLineSlot({
   )
 }
 
+function ResultJob({ job, name }: { job: IndicatedJob; name: string }) {
+  const { job: current } = useSubmittedJob(job.jobId)
+  return <JobStatusIndicator job={current ?? job} name={name} />
+}
+
 /**
  * The result line: a tick (a history mark once undone), the text cut to one
  * line, then the follow-up action, Undo and Dismiss.
@@ -220,7 +231,9 @@ export function ResultLineBar({
       </TableSelectionResult>
       <span className="ds-actions ds-toolbar-end">
         {follow &&
-          ('href' in follow ? (
+          ('job' in follow ? (
+            <ResultJob job={follow.job} name={follow.label} />
+          ) : 'href' in follow ? (
             <Button asChild>
               <Link href={follow.href}>{follow.label}</Link>
             </Button>

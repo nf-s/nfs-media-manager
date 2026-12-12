@@ -462,19 +462,24 @@ test('the sync tab shows the schedule, progress and the latest job', async () =>
   ])
     assert.match(html, new RegExp(`>${label}</option>`))
   assert.match(html, /aria-valuenow="2" aria-valuetext="2 of 5"/)
-  assert.doesNotMatch(html, /Import in progress|data-status="running">Running</)
-  assert.match(html, />Open import job<\/a>/)
-  const job = html.match(/title="View job" href="([^"]+)"/)?.[1]
+  assert.doesNotMatch(
+    html,
+    /Import in progress|data-feedback="running"|Open import job/,
+  )
+  assert.equal(
+    html.match(/data-status="running" aria-hidden="true">Running</g)?.length,
+    1,
+  )
+  const job = html.match(
+    /aria-label="Running\. Open job: Import playlist" href="([^"]+)"/,
+  )?.[1]
   assert.ok(job)
   const jobUrl = new URL(job.replaceAll('&amp;', '&'), 'http://localhost')
   assert.deepEqual(detailEntries(jobUrl.pathname, jobUrl.searchParams), [
     { kind: 'playlist', id: 'playlist-1', view: 'tab=sync' },
     { kind: 'job', id: 'job-1' },
   ])
-  assert.match(
-    html,
-    /<button[^>]*data-feedback="running"[^>]*disabled=""[^>]*aria-label="Running… · Sync now"/,
-  )
+  assert.match(html, /<button[^>]*disabled=""[^>]*aria-label="Sync now"/)
   assert.match(html, /role="progressbar"/)
 })
 

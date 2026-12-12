@@ -237,14 +237,15 @@ test('the artist album control shows the page while the notice gives counts and 
   ])
   assert.match(
     html,
-    /data-feedback="running"[^>]*aria-label="Fetching page 2 · Fetch albums"/,
+    /aria-label="Running\. Open job: Fetch Spotify albums" href="\/jobs\/synthetic-listing"/,
   )
   assert.equal(
     (html.replace(/<[^>]*>/g, '').match(/Fetching page 2/g) ?? []).length,
     1,
   )
   assert.match(html, /1 page saved · 5 release entries/)
-  assert.match(html, /View listing job/)
+  assert.match(html, /aria-label="Fetch albums"/)
+  assert.doesNotMatch(html, /View listing job|data-feedback="running"/)
 })
 
 test('the kept artist’s URL replaces the merged name’s and keeps the view', () => {

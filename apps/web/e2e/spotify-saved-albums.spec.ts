@@ -235,7 +235,7 @@ test('retains scanned albums across queue updates, imports selected IDs offline,
   await firstAlbum.check()
   await scan.click()
   await expect(
-    page.getByRole('link', { name: /Queued Saved album scan/ }),
+    page.getByRole('link', { name: 'Queued. Open job: Scan saved albums' }),
   ).toBeVisible()
   expect(scans).toEqual([
     { limit: 20, offset: 0, scanAll: false, confirmBroadRun: false },
@@ -261,7 +261,7 @@ test('retains scanned albums across queue updates, imports selected IDs offline,
   await expect(limit).toBeDisabled()
   await scan.click()
   await expect(
-    page.getByRole('link', { name: /Queued Saved album scan/ }),
+    page.getByRole('link', { name: 'Queued. Open job: Scan saved albums' }),
   ).toBeVisible()
   expect(scans).toHaveLength(2)
   expect(scans[1]).toEqual({

@@ -1,3 +1,4 @@
+import { routeQueuedBatch, routeQueuedJob } from './fixtures/jobs'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import {
   QueueAlbumCollectionSpotifyJobsSchema,
@@ -661,6 +662,7 @@ function response<T>(data: T) {
 }
 
 async function collectionFixture(page: Page) {
+  await routeQueuedJob(page, jobId)
   const requestedPages = new Set<number>()
   const submissions: unknown[] = []
   const lookups: QueueAlbumCollectionSpotifyJobs[] = []
@@ -712,6 +714,7 @@ async function collectionFixture(page: Page) {
           route.request().postDataJSON(),
         )
         lookups.push(lookup)
+        await routeQueuedBatch(page, lookup.batchId, lookup.expectedCount)
         return route.fulfill({
           json: response({
             batchId: lookup.batchId,
@@ -953,8 +956,11 @@ test('only the verified collection source can be scraped and a queue failure can
     page.getByRole('alert').getByText('Fixture queue unavailable.'),
   ).toBeVisible()
   await scan.click()
-  await expect(page.getByText('Collection scan queued.')).toBeVisible()
-  const open = page.getByRole('link', { name: 'Open job', exact: true })
+  await expect(scan).toBeDisabled()
+  const open = page.getByRole('link', {
+    name: 'Queued. Open job: Collection scan',
+    exact: true,
+  })
   await expect(open).toHaveAttribute('data-workspace-href', `/jobs/${jobId}`)
   await expect(open).toHaveAttribute('href', new RegExp(`inspect=.*${jobId}`))
   await open.click()
@@ -1002,10 +1008,12 @@ for (const view of ['grid', 'list'])
     expect(unexpectedProviderRequests).toEqual([])
 
     await page.getByRole('button', { name: 'Look up on Spotify' }).click()
-    const receipt = page.getByRole('link', { name: 'View lookup jobs' })
+    const receipt = page.getByRole('link', {
+      name: 'Queued. Open job: Spotify album lookups',
+    })
     await expect(receipt).toBeVisible()
     await expect(
-      page.getByText('Spotify album lookups: 1 queued · 0 skipped.'),
+      page.getByText('Spotify album lookups · 0 skipped.'),
     ).toBeVisible()
     expect(lookups).toEqual([
       {
@@ -1016,10 +1024,7 @@ for (const view of ['grid', 'list'])
         batchId: expect.any(String),
       },
     ])
-    await expect(receipt).toHaveAttribute(
-      'href',
-      new RegExp(`batchId=${lookups[0]?.batchId}`),
-    )
+    await expect(receipt).toHaveAttribute('href', /lookup-job/)
     expect(submissions).toEqual([])
     expect(unexpectedProviderRequests).toEqual([])
   })
@@ -1071,7 +1076,9 @@ test('scoped select-all keeps unloaded albums and exclusions and waits for confi
   expect(lookups).toEqual([])
   await confirm.click()
   await expect(
-    page.getByRole('link', { name: 'View lookup jobs' }),
+    page.getByRole('link', {
+      name: 'Queued, 0 of 299. Open batch: Spotify album lookups',
+    }),
   ).toBeVisible()
   expect(lookups).toEqual([
     {

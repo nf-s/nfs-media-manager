@@ -18,6 +18,7 @@ import {
   BrowseSelectionDialog,
   BrowseSelectionEvidence,
 } from './browse-selection-dialog'
+import { SubmittedBatchIndicator } from './job-bulk-actions'
 import { BrowseSourceActions } from './browse-source-picker'
 import { errorMessage } from './lastfm-sync'
 
@@ -316,6 +317,12 @@ function SelectionFooter({
               {receipt.message}
             </TableSelectionResult>
             <span className="ds-actions ds-selection-actions">
+              {receipt.batchId && (
+                <SubmittedBatchIndicator
+                  batchId={receipt.batchId}
+                  name="Source requests"
+                />
+              )}
               <Button type="button" onClick={() => setDialog('receipt')}>
                 View details
               </Button>

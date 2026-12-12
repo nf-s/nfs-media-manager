@@ -152,7 +152,7 @@ test('a match job link and its error detail can appear without repeating its sta
   })
   const html = render(
     <>
-      <TidalTrackMatchJobStatus job={failed} showStatus={false} />
+      <TidalTrackMatchJobStatus job={failed} />
       <TidalTrackMatchBody
         track={track}
         review={status({ job: failed })}
@@ -161,9 +161,12 @@ test('a match job link and its error detail can appear without repeating its sta
       />
     </>,
   )
-  assert.match(html, /href="\/jobs\/example-job"[^>]*>View match job<\/a>/)
-  assert.equal(html.split(errorMessage).length - 1, 1)
-  assert.doesNotMatch(html, />Failed</)
+  assert.match(
+    html,
+    /aria-label="Failed\. Open job: Match on TIDAL" href="\/jobs\/example-job"/,
+  )
+  assert.equal(html.replace(/<[^>]*>/g, '').split(errorMessage).length - 1, 1)
+  assert.equal(html.match(/>Failed</g)?.length, 1)
 })
 
 test('candidates show version, album, type, date, duration and the library UPC', () => {

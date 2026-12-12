@@ -66,7 +66,6 @@ import { fetchApiData } from '@/utils/api'
 import { detailPageHref } from '@/utils/detail-inspector'
 import { dispatchFilmSelection } from '@/utils/film-selection'
 import { LASTFM_SYNC_POLL_MS } from '@/utils/lastfm-sync'
-import { scopedHref } from '@/utils/media-scope'
 import { lastfmSimilarKey, lastfmSimilarPath } from '@/utils/tidal-similar'
 import { formatTrackDuration } from '@/utils/track-browse'
 import { ConfirmAction } from './confirm-action'
@@ -74,7 +73,9 @@ import { DetailLink } from './detail-link'
 import { errorMessage, invalidateScrobbleLinks } from './lastfm-sync'
 import { MediaThumb } from './media-artwork'
 import { useConfig } from './providers'
-import { useJobBatchFeedback } from './job-button-feedback'
+import { useSelectionBatch } from './job-button-feedback'
+import { JobBatchReceipt } from './job-bulk-actions'
+import { JobStatusIndicator } from './job-indicator'
 import { useReportResult } from './result-line'
 import { SecondaryTableSelectionBar } from './secondary-table'
 import ServiceIconLinks from './service-icon-links'
@@ -345,10 +346,7 @@ export function SpotifyTrackSearchSelectionBar({
       }
     },
   })
-  const jobs = useJobBatchFeedback(
-    apiBaseUrl,
-    queue.data?.queued ? batchId : undefined,
-  )
+  const jobs = useSelectionBatch(apiBaseUrl, batchId, queue.data)
   const queueFeedback: ButtonFeedback | undefined = queue.isPending
     ? {
         phase: 'pending',
@@ -356,16 +354,7 @@ export function SpotifyTrackSearchSelectionBar({
       }
     : queue.isError
       ? { phase: 'failed', label: 'Could not submit searches' }
-      : queue.data
-        ? (jobs ?? {
-            phase: queue.data.interrupted
-              ? 'partial'
-              : queue.data.queued
-                ? 'queued'
-                : 'done',
-            label: `${formatCount(queue.data.queued)} queued · ${formatCount(queue.data.skipped)} skipped`,
-          })
-        : undefined
+      : undefined
   const controls = (
     <div className="sec-selectbar-actions">
       {search.marketField}
@@ -381,19 +370,14 @@ export function SpotifyTrackSearchSelectionBar({
         ((!search.marketNeeded && !search.failureMessage) ||
           queue.data.completed.length > 0) && (
           <span>
-            {jobs &&
-              queue.data.skipped > 0 &&
-              `${formatCount(queue.data.skipped)} skipped · `}
-            {batchId && (queue.data.queued > 0 || queue.data.interrupted) && (
-              <Link
-                href={scopedHref(
-                  `/jobs?batchId=${encodeURIComponent(batchId)}`,
-                  'track',
-                )}
-              >
-                View search jobs
-              </Link>
-            )}
+            <JobBatchReceipt
+              mediaType="track"
+              batch={jobs}
+              name="Search Spotify tracks"
+            />
+            {queue.data.skipped > 0 &&
+              ` ${formatCount(queue.data.skipped)} skipped`}
+            {queue.data.interrupted && ' Submission unconfirmed.'}
             {queue.data.warnings.map((warning) => (
               <span key={warning} className="block">
                 {warning}
@@ -402,9 +386,12 @@ export function SpotifyTrackSearchSelectionBar({
           </span>
         )}
       {otherStatus}
-      {(selectedIds.length > 0 || queueFeedback || otherStatus) && (
+      {(selectedIds.length > 0 ||
+        queueFeedback ||
+        queue.data ||
+        otherStatus) && (
         <span className="ds-actions flex-wrap">
-          {(selectedIds.length > 0 || queueFeedback) && (
+          {(selectedIds.length > 0 || queueFeedback || queue.data) && (
             <ConfirmAction
               variant="primary"
               confirm={broad}
@@ -415,6 +402,7 @@ export function SpotifyTrackSearchSelectionBar({
                 !selectedIds.length ||
                 disabled ||
                 queue.isPending ||
+                jobs?.active ||
                 search.invalidMarket
               }
               feedback={queueFeedback}
@@ -431,9 +419,10 @@ export function SpotifyTrackSearchSelectionBar({
   if (
     queue.isPending ||
     disabled ||
-    (!selectedIds.length && (queueFeedback || otherStatus))
+    (!selectedIds.length && (queueFeedback || queue.data || otherStatus))
   ) {
-    if (!selectedIds.length && !queueFeedback && !otherStatus) return null
+    if (!selectedIds.length && !queueFeedback && !queue.data && !otherStatus)
+      return null
     return (
       <SecondaryTableSelectionBar
         selectedCount={selectedIds.length}
@@ -467,12 +456,11 @@ export function SpotifyTrackSearchJobStatus({
   job: SpotifyTrackSearchJob
 }) {
   return (
-    <DetailLink kind="job" id={job.jobId}>
-      <Status
-        state={job.status === 'succeeded' ? 'done' : job.status}
-        title={job.errorMessage ?? undefined}
-      />
-    </DetailLink>
+    <JobStatusIndicator
+      provider="spotify"
+      job={job}
+      name="Search Spotify tracks"
+    />
   )
 }
 
@@ -558,7 +546,14 @@ export function SpotifyTrackSearchJobCell(props: {
       </div>
     )
   }
-  if (!props.job) return <Status state="never" />
+  if (!props.job)
+    return (
+      <JobStatusIndicator
+        provider="spotify"
+        job={null}
+        name="Search Spotify tracks"
+      />
+    )
   return (
     <div className="secondary-cell-actions">
       <SpotifyTrackSearchJobStatus job={props.job} />

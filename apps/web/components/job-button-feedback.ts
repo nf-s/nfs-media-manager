@@ -114,7 +114,25 @@ export function useJobBatch(apiBaseUrl: string, batchId?: string) {
     result.isError && jobBatchPollInterval(entry)
       ? { phase: 'unconfirmed', label: 'Job status unconfirmed' }
       : undefined
-  return { entry, feedback }
+  return {
+    entry,
+    feedback,
+    batchId,
+    active: entry ? jobEntryActive(entry) : result.isPending,
+  }
+}
+
+/** An interrupted selection can have a batch ID before any jobs are confirmed.
+ * Keep its check link, but only poll batches with accepted work. */
+export function useSelectionBatch(
+  apiBaseUrl: string,
+  batchId: string | undefined,
+  receipt?: { queued: number; interrupted?: boolean },
+): ReturnType<typeof useJobBatch> {
+  const batch = useJobBatch(apiBaseUrl, receipt?.queued ? batchId : undefined)
+  if (!batch && receipt?.interrupted && batchId)
+    return { batchId, active: false, entry: undefined, feedback: undefined }
+  return batch
 }
 
 /** Whether a job or batch still has work queued, running or waiting. */
@@ -122,13 +140,4 @@ export function jobEntryActive(entry?: JobEntry) {
   if (!entry) return false
   const state = entry.kind === 'job' ? jobStatus(entry.job) : batchStatus(entry)
   return state === 'queued' || state === 'running' || state === 'waiting'
-}
-
-/** Read the aggregate for the exact accepted batch, including one-job batches. */
-export function useJobBatchFeedback(apiBaseUrl: string, batchId?: string) {
-  const batch = useJobBatch(apiBaseUrl, batchId)
-  if (!batch) return undefined
-  return (
-    batch.feedback ?? (batch.entry ? jobBatchFeedback(batch.entry) : undefined)
-  )
 }

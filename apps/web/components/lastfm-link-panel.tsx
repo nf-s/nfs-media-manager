@@ -1,6 +1,7 @@
 'use client'
 
 import { ReadButton } from '@/components/read-button'
+import { JobStatusIndicator, closeReviewOnJobOpen } from './job-indicator'
 import { DetailLink } from './detail-link'
 import { AlbumReferencePlayButton } from './play-controls'
 import { libraryItemMore } from './item-more'
@@ -126,26 +127,16 @@ function ScrobbleSpotifySearch({
       {job && (
         <p role={running ? 'status' : undefined} className="ds-help">
           {running
-            ? `Spotify search ${job.status}. `
+            ? 'Spotify search '
             : job.errorMessage
               ? `${job.errorMessage} `
               : 'Saved Spotify search. '}
-          <DetailLink
-            kind="job"
-            id={job.jobId}
-            onClick={(event) => {
-              if (
-                event.button === 0 &&
-                !event.metaKey &&
-                !event.altKey &&
-                !event.ctrlKey &&
-                !event.shiftKey
-              )
-                onOpenJob()
-            }}
-          >
-            View job
-          </DetailLink>
+          <JobStatusIndicator
+            provider="spotify"
+            job={job}
+            name="Search Spotify albums"
+            onClick={closeReviewOnJobOpen(onOpenJob)}
+          />
         </p>
       )}
       <ManualMediaSearch

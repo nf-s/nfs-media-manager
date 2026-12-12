@@ -11,10 +11,10 @@ import {
 import { Notice } from '@repo/ui/components/ds/feedback'
 import { ProviderMark } from '@repo/ui/components/ds/pill'
 import { Button, type ButtonFeedback } from '@repo/ui/components/ui/button'
-import { formatDateTime, formatItemCount } from '@repo/ui/lib/format'
+import { formatUntil, formatItemCount } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
 import { providerLogoUrl } from '@/utils/provider-logos'
-import { DetailLink } from './detail-link'
+import { JobStatusIndicator } from './job-indicator'
 import { errorMessage } from './lastfm-sync'
 import { EmbeddedMediaBrowser } from './media-browser'
 import { useConfig } from './providers'
@@ -42,35 +42,6 @@ function listingSummary(listing: SpotifyArtistAlbumListing) {
   if (completedAt) return market ? `${coverage} · Market ${market}` : coverage
   if (job) return `${coverage} · ${releases}`
   return pagesSaved ? coverage : null
-}
-
-function listingFeedback(
-  listing: SpotifyArtistAlbumListing | undefined,
-): ButtonFeedback | undefined {
-  if (!listing) return undefined
-  if (listing.completedAt)
-    return {
-      phase: 'done',
-      label: `${formatItemCount(listing.releasesSeen, { one: 'release', other: 'releases' })} read`,
-    }
-  if (listing.retryAt)
-    return {
-      phase: 'waiting',
-      label: `Waiting until ${formatDateTime(listing.retryAt)}`,
-    }
-  if (listing.job?.status === 'queued')
-    return { phase: 'queued', label: 'Queued' }
-  if (listing.job?.status === 'running')
-    return {
-      phase: 'running',
-      label: listing.artistUrl
-        ? `Fetching page ${listing.pagesSaved + 1}`
-        : 'Matching artist…',
-    }
-  if (listing.job?.status === 'failed')
-    return { phase: 'failed', label: 'Fetch failed' }
-  if (listing.job?.status === 'cancelled')
-    return { phase: 'cancelled', label: 'Fetch cancelled' }
 }
 
 export function ArtistAlbums({
@@ -119,7 +90,7 @@ export function ArtistAlbums({
     ? { phase: 'pending', label: 'Requesting…' }
     : fetch.isError
       ? { phase: 'failed', label: 'Request failed · retry' }
-      : listingFeedback(listing)
+      : undefined
   const pagesSaved = listing?.pagesSaved ?? 0
   const knownArtist = Boolean(listing?.artistUrl)
   useEffect(() => {
@@ -134,11 +105,16 @@ export function ArtistAlbums({
 
   const summary = listing ? listingSummary(listing) : null
   const details = listing?.job ? (
-    <Button size="xs" variant="link" asChild>
-      <DetailLink kind="job" id={listing.job.jobId}>
-        View listing job
-      </DetailLink>
-    </Button>
+    <JobStatusIndicator
+      provider="spotify"
+      job={listing.job}
+      name="Fetch Spotify albums"
+      state={listing.retryAt ? 'waiting' : undefined}
+      label={
+        listing.retryAt ? `Until ${formatUntil(listing.retryAt)}` : undefined
+      }
+      reason={listing.retryAt ? listing.job.errorMessage : undefined}
+    />
   ) : null
   const running = active(listing)
   const resumable =
@@ -157,18 +133,21 @@ export function ArtistAlbums({
       storage="artist-albums"
       sort={{ key: 'title', direction: 'asc' }}
       countActions={
-        <Button
-          type="button"
-          variant="link"
-          aria-expanded={open}
-          aria-label="Fetch albums"
-          aria-controls={open ? panelId : undefined}
-          feedback={!open ? feedback : undefined}
-          onClick={() => setOpen(!open)}
-        >
-          <Download className="ds-i" aria-hidden />
-          Fetch albums
-        </Button>
+        <span className="ds-actions">
+          <Button
+            type="button"
+            variant="link"
+            aria-expanded={open}
+            aria-label="Fetch albums"
+            aria-controls={open ? panelId : undefined}
+            feedback={!open ? feedback : undefined}
+            onClick={() => setOpen(!open)}
+          >
+            <Download className="ds-i" aria-hidden />
+            Fetch albums
+          </Button>
+          {details}
+        </span>
       }
       beforeResults={
         <>
@@ -265,12 +244,16 @@ export function ArtistAlbums({
                       >
                         Review Sources
                       </Button>
-                    ) : (
-                      details
-                    )
+                    ) : undefined
                   }
                 >
                   {summary}
+                  {listing?.completedAt &&
+                    ` · ${formatItemCount(listing.releasesSeen, { one: 'release', other: 'releases' })} read`}
+                  {listing?.job?.status === 'running' &&
+                    (listing.artistUrl
+                      ? ` · Fetching page ${pagesSaved + 1}`
+                      : ' · Matching artist…')}
                   {needsMatchReview ? ' · Several Spotify artists match.' : ''}
                 </Notice>
               </div>

@@ -1,6 +1,5 @@
 'use client'
 
-import Link from 'next/link'
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { EnrichmentResultSchema } from '@repo/schemas/job'
@@ -13,10 +12,10 @@ import { formatCount, formatItemCount } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
 import { dispatchFilmSelection } from '@/utils/film-selection'
 import { canSearchLastfmGroup, lastfmLinkKey } from '@/utils/lastfm-sync'
-import { scopedHref } from '@/utils/media-scope'
 import { useConfig } from './providers'
 import { ConfirmAction } from './confirm-action'
-import { useJobBatchFeedback } from './job-button-feedback'
+import { useSelectionBatch } from './job-button-feedback'
+import { JobBatchReceipt } from './job-bulk-actions'
 
 const ALBUMS = { one: 'album', other: 'albums' }
 
@@ -93,10 +92,7 @@ export default function LastfmSearchActions({
       }
     },
   })
-  const jobs = useJobBatchFeedback(
-    apiBaseUrl,
-    queue.data?.queued ? batchId : undefined,
-  )
+  const jobs = useSelectionBatch(apiBaseUrl, batchId, queue.data)
   const feedback: ButtonFeedback | undefined = queue.isPending
     ? {
         phase: 'pending',
@@ -104,16 +100,7 @@ export default function LastfmSearchActions({
       }
     : queue.isError
       ? { phase: 'failed', label: 'Could not submit searches' }
-      : queue.data
-        ? (jobs ?? {
-            phase: queue.data.interrupted
-              ? 'partial'
-              : queue.data.queued
-                ? 'queued'
-                : 'done',
-            label: `${formatCount(queue.data.queued)} queued · ${formatCount(queue.data.skipped)} skipped`,
-          })
-        : undefined
+      : undefined
   if (!selectedIds.length && !queue.isPending && !queue.isError && !queue.data)
     return null
   return (
@@ -126,19 +113,14 @@ export default function LastfmSearchActions({
       {queue.isError && <span role="alert">{queue.error.message}</span>}
       {queue.data && (
         <span>
-          {jobs &&
-            queue.data.skipped > 0 &&
-            `${formatCount(queue.data.skipped)} skipped · `}
-          {batchId && (
-            <Link
-              href={scopedHref(
-                `/jobs?batchId=${encodeURIComponent(batchId)}`,
-                'album',
-              )}
-            >
-              View search jobs
-            </Link>
-          )}
+          <JobBatchReceipt
+            mediaType="album"
+            batch={jobs}
+            name="Search Spotify albums"
+          />
+          {queue.data.skipped > 0 &&
+            ` ${formatCount(queue.data.skipped)} skipped`}
+          {queue.data.interrupted && ' Submission unconfirmed.'}
           {queue.data.warnings.map((warning) => (
             <span key={warning} className="block">
               {warning}
@@ -146,7 +128,7 @@ export default function LastfmSearchActions({
           ))}
         </span>
       )}
-      {(selectedIds.length > 0 || feedback) && (
+      {(selectedIds.length > 0 || feedback || queue.data) && (
         <span className="ds-actions">
           <ConfirmAction
             variant="primary"
@@ -154,7 +136,9 @@ export default function LastfmSearchActions({
             question={`Search Spotify for ${formatItemCount(ids.length, ALBUMS)}?`}
             details="Each search is a Spotify request; provider pacing applies."
             confirmLabel="Search"
-            disabled={disabled || queue.isPending || !ids.length}
+            disabled={
+              disabled || queue.isPending || jobs?.active || !ids.length
+            }
             feedback={feedback}
             onConfirm={() => queue.mutate(ids.length > 5)}
           >

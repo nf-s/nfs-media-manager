@@ -37,12 +37,11 @@ import {
   playlistJobActive,
   playlistJobActivityLabel,
 } from '@/utils/playlist-sync'
-import { runStatusLabel, runStatusStates } from '@/utils/run-status'
 import { spotifyAuthorizationUrl } from '@/utils/spotify-authorize'
 import { spotifyCallbackSetup } from '@/utils/spotify-setup'
 import { youtubeScheduleLabels } from '@/utils/youtube'
 import { ConfirmAction } from './confirm-action'
-import { DetailLink } from './detail-link'
+import { JobStatusIndicator } from './job-indicator'
 import { errorMessage } from './lastfm-sync'
 import { useConfig } from './providers'
 import { ReadButton } from './read-button'
@@ -442,12 +441,12 @@ export default function SpotifySavedAlbumsImport() {
         {job && (
           <Notice tone={job.status === 'failed' ? 'danger' : undefined}>
             <span className="sec-line">
-              <DetailLink kind="job" id={job.jobId}>
-                <Status state={runStatusStates[job.status]}>
-                  {runStatusLabel(job.status)}
-                </Status>{' '}
-                Saved album scan
-              </DetailLink>
+              Saved album scan{' '}
+              <JobStatusIndicator
+                provider="spotify"
+                job={job}
+                name="Scan saved albums"
+              />
               {activity && <span>{activity}</span>}
               {job.errorMessage && <span>{job.errorMessage}</span>}
             </span>

@@ -81,13 +81,13 @@ export async function loadArtistMetadata(ids: string[]) {
     select requested.artist_id as "artistId", requested_provider.provider,
       snapshot.created_at at time zone 'UTC' as "lastScrapedAt",
       attempt.started_at at time zone 'UTC' as "lastAttemptAt",
-      latest.status as "lastJobStatus"
+      latest.status as "lastJobStatus", latest.id as "lastJobId"
     from unnest(${sql.param(ids)}::text[]) requested(artist_id)
     cross join unnest(${sql.param(await listArtistEnrichmentProviderIds())}::text[]) requested_provider(provider)
     left join artist_provider_current_state state on state.artist_id = ${id} and state.provider = ${provider}
     left join artist_provider_snapshot snapshot on snapshot.id = state.latest_snapshot_id
     left join lateral (
-      select job.status from scrape_job job
+      select job.status, job.id from scrape_job job
       where ${artistJob} and job.provider = ${provider} and ${jobArtist} = ${id}
       order by job.created_at desc nulls last, job.id desc nulls last
       limit 1

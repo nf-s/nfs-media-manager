@@ -49,6 +49,7 @@ import {
   TableState,
 } from '@repo/ui/components/ui/table'
 import { useDetailInspector, useDetailView } from './detail-inspector-context'
+import { SubmittedJobIndicator, useSubmittedJob } from './job-indicator'
 import { DiscogsListImport } from './discogs-list-import'
 import {
   readLibraryScope,
@@ -204,6 +205,7 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
     })
   const search = view.params.get('q') ?? ''
   const [importJobId, setImportJobId] = useState<string | null>(null)
+  const receipt = useSubmittedJob(importJobId)
   const q = useDeferredValue(search.trim())
   const [sortBy, setSortBy] = useState<CollectionBrowseSort>('name')
   const [direction, setDirection] = useState<'asc' | 'desc'>('asc')
@@ -330,7 +332,20 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
     >
       <PageHead
         title="Collections"
-        actions={album && <DiscogsListImport onQueued={setImportJobId} />}
+        actions={
+          album && (
+            <span className="ds-actions">
+              <DiscogsListImport
+                onQueued={setImportJobId}
+                disabled={receipt.active}
+              />
+              <SubmittedJobIndicator
+                receipt={receipt}
+                name="Discogs list import"
+              />
+            </span>
+          )
+        }
       />
       <SecondaryTableToolbar
         libraryScope={{ value: scope, onChange: changeScope }}
@@ -431,17 +446,6 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
             </BrowseFilterPill>
           ))}
         </FilterLine>
-      )}
-      {importJobId && (
-        <Notice
-          action={
-            <DetailLink kind="job" id={importJobId}>
-              Open job
-            </DetailLink>
-          }
-        >
-          Discogs list import queued.
-        </Notice>
       )}
       {query.isError && (
         <Notice

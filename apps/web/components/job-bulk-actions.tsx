@@ -39,7 +39,12 @@ import {
 } from '@/utils/job-bulk-actions'
 import { batchDone, batchStatus, batchTitle } from '@/utils/job-entries'
 import { jobEntryActive, useJobBatch } from './job-button-feedback'
-import { BatchIndicator, JobStatusIndicator } from './job-indicator'
+import {
+  BatchIndicator,
+  JobStatusIndicator,
+  batchJobsHref,
+} from './job-indicator'
+import type { Library } from '@/utils/media-scope'
 
 const jobNoun = { one: 'job', other: 'jobs' }
 const batchNoun = { one: 'batch', other: 'batches' }
@@ -64,9 +69,11 @@ export type JobActionRequest =
 export function JobEntryIndicator({
   entry,
   name,
+  mediaType,
 }: {
   entry: JobEntry
   name: string
+  mediaType?: Library
 }) {
   if (entry.kind === 'job')
     return (
@@ -79,6 +86,7 @@ export function JobEntryIndicator({
   return (
     <BatchIndicator
       batchId={entry.batchId}
+      mediaType={mediaType}
       state={state}
       name={name}
       label={
@@ -92,6 +100,51 @@ export function JobEntryIndicator({
       title={entry.waiting?.detail}
     />
   )
+}
+
+/** An accepted submission can be one job or a batch. Keep its destination
+ * available while the entries query loads or cannot confirm its status. */
+export function JobBatchReceipt({
+  batch,
+  name,
+  mediaType,
+}: {
+  batch: ReturnType<typeof useJobBatch>
+  name: string
+  mediaType?: Library
+}) {
+  if (!batch) return null
+  if (batch.entry)
+    return (
+      <>
+        <JobEntryIndicator
+          entry={batch.entry}
+          name={name}
+          mediaType={mediaType}
+        />
+        {batch.feedback && <span role="status">{batch.feedback.label}</span>}
+      </>
+    )
+  return (
+    <Link href={batchJobsHref(batch.batchId, mediaType)} prefetch={false}>
+      {batch.feedback?.label ?? name}
+    </Link>
+  )
+}
+
+/** A receipt displayed after its action has closed, such as a picker. */
+export function SubmittedBatchIndicator({
+  batchId,
+  name,
+  mediaType,
+}: {
+  batchId: string
+  name: string
+  mediaType?: Library
+}) {
+  const { apiBaseUrl } = useConfig()
+  const batch = useJobBatch(apiBaseUrl, batchId)
+  return <JobBatchReceipt batch={batch} name={name} mediaType={mediaType} />
 }
 
 /** Jobs in a batch that have not finished, which Cancel stops. */

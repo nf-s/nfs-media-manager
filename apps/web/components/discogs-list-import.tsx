@@ -17,7 +17,9 @@ import { useConfig } from './providers'
 
 export function DiscogsListImport({
   onQueued,
+  disabled,
 }: {
+  disabled?: boolean
   onQueued: (jobId: string) => void
 }) {
   const { apiBaseUrl } = useConfig()
@@ -71,6 +73,7 @@ export function DiscogsListImport({
     <>
       <Button
         ref={anchor}
+        disabled={disabled}
         type="button"
         popoverTarget={id}
         aria-haspopup="dialog"

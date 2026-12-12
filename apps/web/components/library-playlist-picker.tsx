@@ -330,11 +330,8 @@ function MusicPickerContent({
         choose: (playlist) =>
           spotify.destinations?.onChoose(playlist, ({ job }) => {
             report({
-              text: `${job.status === 'running' ? 'Adding' : 'Queued'} ${subjectName(content.subject)} for “${playlist.name}” on Spotify.`,
-              action: {
-                label: 'Open job',
-                href: `/jobs/${encodeURIComponent(job.jobId)}`,
-              },
+              text: `${subjectName(content.subject)} for “${playlist.name}” on Spotify.`,
+              action: { label: `Add to ${playlist.name}`, job },
             })
             content.close()
             content.onAdded?.()

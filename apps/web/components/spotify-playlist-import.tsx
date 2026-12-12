@@ -24,11 +24,9 @@ import {
   mutationFeedback,
   type ButtonFeedback,
 } from '@repo/ui/components/ui/button'
-import {
-  jobButtonFeedback,
-  queueReceipt,
-  useJobBatchFeedback,
-} from './job-button-feedback'
+import { useJobBatch } from './job-button-feedback'
+import { JobBatchReceipt } from './job-bulk-actions'
+import { JobStatusIndicator } from './job-indicator'
 import { Section } from '@repo/ui/components/ds/facts'
 import { Notice, Skeleton } from '@repo/ui/components/ds/feedback'
 import { EmptyValue } from '@repo/ui/components/ds/pill'
@@ -79,7 +77,7 @@ import {
   playlistJobActive,
   playlistJobActivityLabel,
 } from '@/utils/playlist-sync'
-import { runStatusLabel, runStatusStates } from '@/utils/run-status'
+import { runStatusLabel } from '@/utils/run-status'
 import { spotifyAuthorizationUrl } from '@/utils/spotify-authorize'
 import { spotifyCallbackSetup } from '@/utils/spotify-setup'
 import { youtubeScheduleLabels } from '@/utils/youtube'
@@ -301,40 +299,11 @@ export function importPlaylistSortValue(
 const TRACKS = { one: 'track', other: 'tracks' }
 const PLAYLISTS = { one: 'playlist', other: 'playlists' }
 
-function JobStatus({
-  job,
-  labels = {},
-}: {
-  job: SpotifyPlaylistJob
-  labels?: Partial<Record<SpotifyPlaylistJob['status'], string>>
-}) {
-  return (
-    <DetailLink kind="job" id={job.jobId} title={job.errorMessage ?? undefined}>
-      <Status state={runStatusStates[job.status]}>
-        {labels[job.status] ?? runStatusLabel(job.status)}
-      </Status>
-    </DetailLink>
-  )
-}
-
-/** Status, stage and failure message of a playlist job. */
-function JobState({
-  job,
-  linkLabel,
-}: {
-  job: SpotifyPlaylistJob
-  linkLabel?: string
-}) {
+/** Stage and failure context for a playlist job. */
+function JobDetails({ job }: { job: SpotifyPlaylistJob }) {
   const progress = playlistJobActivityLabel(job)
   return (
     <>
-      {linkLabel ? (
-        <DetailLink kind="job" id={job.jobId}>
-          {linkLabel}
-        </DetailLink>
-      ) : (
-        <JobStatus job={job} />
-      )}
       {progress && <span className="ds-muted"> {progress}</span>}
       {(job.status === 'failed' || job.status === 'cancelled') &&
         job.errorMessage && (
@@ -381,11 +350,14 @@ function ImportState({ playlist }: { playlist: SpotifyPlaylist }) {
       text={label}
       label={`Import details for ${playlist.name}`}
       details={
-        stored || reason || hasJobDetails ? (
+        stored || reason || hasJobDetails || job?.status === 'succeeded' ? (
           <>
+            {job?.status === 'succeeded' && (
+              <JobStatusIndicator job={job} name={`Import ${playlist.name}`} />
+            )}
             {hasJobDetails && (
               <p>
-                <JobState job={job} />
+                <JobDetails job={job} />
               </p>
             )}
             {stored && (
@@ -399,7 +371,12 @@ function ImportState({ playlist }: { playlist: SpotifyPlaylist }) {
         ) : undefined
       }
     >
-      {showJob ? <JobStatus job={job} /> : <StoredStatus playlist={playlist} />}
+      {showJob ? (
+        // Imports from saved public snapshots run locally, with the same job shape.
+        <JobStatusIndicator job={job} name={`Import ${playlist.name}`} />
+      ) : (
+        <StoredStatus playlist={playlist} />
+      )}
     </SecondaryCell>
   )
 }
@@ -638,64 +615,46 @@ export default function SpotifyPlaylistImport() {
   const likedSummary = liked?.stored?.summary
   const likedResult = queue.variables?.likedSongs === true
   const listedAt = listing.data?.listedAt ?? null
-  const importJobs = useJobBatchFeedback(
+  const importJobs = useJobBatch(
     apiBaseUrl,
     queue.data?.queued ? queue.data.batchId : undefined,
   )
   const importFeedback: ButtonFeedback | undefined = queue.isPending
     ? { phase: 'pending', label: 'Requesting import…' }
-    : queue.data
-      ? (importJobs ?? queueReceipt(queue.data.queued, queue.data.skipped))
-      : queue.isError
-        ? { phase: 'unconfirmed', label: 'Import request unconfirmed' }
-        : undefined
+    : queue.isError
+      ? { phase: 'unconfirmed', label: 'Import request unconfirmed' }
+      : undefined
   const listingFeedback: ButtonFeedback | undefined = list.isPending
     ? { phase: 'pending', label: 'Requesting playlist list…' }
     : list.isError
       ? { phase: 'unconfirmed', label: 'Listing request unconfirmed' }
-      : listingJob &&
-          (listingActive || list.data?.job?.jobId === listingJob.jobId)
-        ? jobButtonFeedback(
-            listingJob,
-            `${formatCount(listing.data?.playlists.length ?? 0)} playlists listed`,
-          )
-        : undefined
-  const likedFeedback =
-    likedResult && importFeedback
-      ? {
-          ...importFeedback,
-          label:
-            importFeedback.phase === 'done' && queue.data?.queued
-              ? 'Liked Songs imported'
-              : importFeedback.label,
-        }
-      : playlistJobActive(liked?.job) && liked?.job
-        ? jobButtonFeedback(liked.job)
-        : undefined
-  const listingPhaseOnButton = Boolean(
-    listingJob &&
-    listingFeedback?.phase === jobButtonFeedback(listingJob).phase,
-  )
-  const result = queue.data && (
-    <Notice>
-      {queue.data.skipped > 0 &&
-        (importJobs || !queue.data.queued) &&
-        `${formatCount(queue.data.skipped)} skipped. `}
-      <Link
-        href={scopedHref(
-          `/jobs?batchId=${encodeURIComponent(queue.data.batchId)}`,
-          'album',
+      : undefined
+  const likedJob =
+    likedResult && importJobs?.entry?.kind === 'job'
+      ? { ...importJobs.entry.job, jobId: importJobs.entry.job.id }
+      : liked?.job
+  const result =
+    queue.data &&
+    ((!likedResult && importJobs) ||
+      queue.data.skipped ||
+      queue.data.warnings.length) ? (
+      <Notice>
+        {!likedResult && (
+          <JobBatchReceipt
+            mediaType="album"
+            batch={importJobs}
+            name="Import playlists"
+          />
         )}
-      >
-        {trackLibrary ? 'View import jobs in Albums' : 'View import jobs'}
-      </Link>
-      {queue.data.warnings.map((warning) => (
-        <span key={warning} className="block">
-          {warning}
-        </span>
-      ))}
-    </Notice>
-  )
+        {queue.data.skipped > 0 &&
+          ` ${formatCount(queue.data.skipped)} skipped. `}
+        {queue.data.warnings.map((warning) => (
+          <span key={warning} className="block">
+            {warning}
+          </span>
+        ))}
+      </Notice>
+    ) : null
   const queueError = queue.isError && (
     <Notice tone="danger">
       {errorMessage(queue.error, 'Could not queue the import.')}
@@ -838,8 +797,12 @@ export default function SpotifyPlaylistImport() {
             aside={
               liked !== undefined && (
                 <Button
-                  disabled={queue.isPending || playlistJobActive(liked.job)}
-                  feedback={likedFeedback}
+                  disabled={
+                    queue.isPending ||
+                    playlistJobActive(liked.job) ||
+                    (likedResult && importJobs?.active)
+                  }
+                  feedback={likedResult ? importFeedback : undefined}
                   onClick={() =>
                     queue.mutate({
                       playlists: [],
@@ -869,17 +832,16 @@ export default function SpotifyPlaylistImport() {
             )}
             {liked !== undefined && (
               <span className="sec-line">
-                {liked.job && liked.job.status !== 'succeeded' && (
+                {likedJob && (
                   <span>
-                    <JobState
-                      job={liked.job}
-                      linkLabel={
-                        likedFeedback?.phase ===
-                        jobButtonFeedback(liked.job).phase
-                          ? 'View Liked Songs import job'
-                          : undefined
-                      }
+                    <JobStatusIndicator
+                      provider="spotify"
+                      job={likedJob}
+                      name="Import Liked Songs"
                     />
+                    {liked.job && liked.job.jobId === likedJob.jobId && (
+                      <JobDetails job={liked.job} />
+                    )}
                   </span>
                 )}
                 {!playlistJobActive(liked.job) && (
@@ -916,26 +878,10 @@ export default function SpotifyPlaylistImport() {
                 {errorMessage(list.error, 'Could not list playlists.')}
               </Notice>
             )}
-            {listingJob &&
-              !listingPhaseOnButton &&
+            {listingJob?.errorMessage &&
               (listingJob.status === 'failed' ||
                 listingJob.status === 'cancelled') && (
-                <Notice
-                  tone="danger"
-                  action={
-                    <Button size="xs" asChild>
-                      <DetailLink kind="job" id={listingJob.jobId}>
-                        View job
-                      </DetailLink>
-                    </Button>
-                  }
-                >
-                  The last listing{' '}
-                  {listingJob.status === 'failed' ? 'failed' : 'was cancelled'}
-                  {listingJob.errorMessage
-                    ? `: ${listingJob.errorMessage}`
-                    : '.'}
-                </Notice>
+                <Notice tone="danger">{listingJob.errorMessage}</Notice>
               )}
           </div>
           <Toolbar>
@@ -947,19 +893,15 @@ export default function SpotifyPlaylistImport() {
             >
               {listedAt ? 'List again' : 'List playlists'}
             </Button>
-            {listingJob &&
-            (listingActive ||
-              (listingPhaseOnButton &&
-                (listingJob.status === 'failed' ||
-                  listingJob.status === 'cancelled'))) ? (
-              <span>
-                <JobState
-                  job={listingJob}
-                  linkLabel={
-                    listingPhaseOnButton ? 'View listing job' : undefined
-                  }
-                />
-              </span>
+            {listingJob && (
+              <JobStatusIndicator
+                provider="spotify"
+                job={listingJob}
+                name="List Spotify playlists"
+              />
+            )}
+            {listingJob && listingActive ? (
+              <JobDetails job={listingJob} />
             ) : (
               listing.data && (
                 <span className="ds-muted">
@@ -1256,7 +1198,12 @@ export default function SpotifyPlaylistImport() {
                   question={`Import ${formatItemCount(targets.length, PLAYLISTS)}?`}
                   details="Each playlist is read from Spotify and its tracks are imported."
                   confirmLabel="Import"
-                  disabled={queue.isPending || !targets.length || tooMany}
+                  disabled={
+                    queue.isPending ||
+                    (!likedResult && importJobs?.active) ||
+                    !targets.length ||
+                    tooMany
+                  }
                   feedback={
                     !likedResult &&
                     (!targets.length || queue.isPending || queue.isError)
@@ -1277,15 +1224,6 @@ export default function SpotifyPlaylistImport() {
                 >
                   Import selected
                 </ConfirmAction>
-                {!likedResult &&
-                  targets.length > 0 &&
-                  !queue.isPending &&
-                  !queue.isError &&
-                  importFeedback && (
-                    <Button disabled feedback={importFeedback}>
-                      Playlist import
-                    </Button>
-                  )}
               </span>
             </SecondaryTableSelectionBar>
             {!likedResult && (result || queueError) && (

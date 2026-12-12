@@ -27,6 +27,7 @@ import ImportPreviewTable from './import-preview-table'
 import { SecondaryCell } from './secondary-table'
 import { ConfirmAction } from './confirm-action'
 import { scopedHref } from '@/utils/media-scope'
+import { SubmittedBatchIndicator } from './job-bulk-actions'
 import { useConfig } from './providers'
 import { fetchApiData } from '@/utils/api'
 import { FilterIndicator } from './filter-affordance'
@@ -506,14 +507,23 @@ export default function FilmImportWorkflow({
                 {jobs > 0 && (
                   <>
                     {' · '}
-                    <Link
-                      href={scopedHref(
-                        `/jobs?batchId=${preview.data.id}`,
-                        'film',
-                      )}
-                    >
-                      View metadata jobs
-                    </Link>
+                    {currentRun.result?.jobBatchId &&
+                    currentRun.result.queuedJobs ? (
+                      <SubmittedBatchIndicator
+                        mediaType="film"
+                        batchId={currentRun.result.jobBatchId}
+                        name="Film metadata jobs"
+                      />
+                    ) : (
+                      <Link
+                        href={scopedHref(
+                          `/jobs?batchId=${preview.data.id}`,
+                          'film',
+                        )}
+                      >
+                        Metadata jobs
+                      </Link>
+                    )}
                   </>
                 )}
                 {' · '}

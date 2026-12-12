@@ -29,6 +29,7 @@ type Evidence = { ids: string[]; titles?: Record<string, string> }
 
 export type BrowseSelectionReceipt = Evidence & {
   message: string
+  batchId?: string
   table?: BrowseSelectionTable
   identityLabel?: string
   sources?: { label: string; ids: string[] }[]

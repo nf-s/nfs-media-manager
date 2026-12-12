@@ -32,6 +32,12 @@ import { formatDate, formatItemCount } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
 import { LASTFM_SYNC_POLL_MS } from '@/utils/lastfm-sync'
 import { formatTrackDuration } from '@/utils/track-browse'
+import {
+  JobStatusIndicator,
+  closeReviewOnJobOpen,
+  SubmittedJobIndicator,
+  useSubmittedJob,
+} from './job-indicator'
 import { DetailLink } from './detail-link'
 import { errorMessage, invalidateScrobbleLinks } from './lastfm-sync'
 import { MediaThumb } from './media-artwork'
@@ -121,12 +127,11 @@ function invalidateCandidates(client: QueryClient) {
 
 function LookupJobStatus({ job }: { job: SonovaultTrackLookupJob }) {
   return (
-    <DetailLink kind="job" id={job.jobId}>
-      <Status
-        state={job.status === 'succeeded' ? 'done' : job.status}
-        title={job.errorMessage ?? undefined}
-      />
-    </DetailLink>
+    <JobStatusIndicator
+      provider="sonovault"
+      job={job}
+      name="Sonovault lookup"
+    />
   )
 }
 
@@ -158,7 +163,7 @@ export function SonovaultCandidateCell({
       Boolean(track.spotifyTrackId || track.isrc)) ? (
       <EmptyValue />
     ) : (
-      <Status state="never" />
+      <JobStatusIndicator job={null} name="Sonovault lookup" />
     )
   return (
     <div className="secondary-cell-actions">
@@ -444,6 +449,7 @@ export function SonovaultCandidateReviewDialog({
   const accepted = review.data?.candidates.find(
     ({ status }) => status === 'accepted',
   )
+  const spotifyMatch = useSubmittedJob(accepted?.spotifyJobId)
   return (
     <dialog
       ref={dialog}
@@ -497,7 +503,12 @@ export function SonovaultCandidateReviewDialog({
               title={formatItemCount(review.data.candidates.length, CANDIDATES)}
               note={
                 review.data.job ? (
-                  <LookupJobStatus job={review.data.job} />
+                  <JobStatusIndicator
+                    provider="sonovault"
+                    job={review.data.job}
+                    name="Sonovault lookup"
+                    onClick={closeReviewOnJobOpen(onClose)}
+                  />
                 ) : undefined
               }
             >
@@ -511,11 +522,13 @@ export function SonovaultCandidateReviewDialog({
               )}
               {accepted?.spotifyJobId && (
                 <p className="ds-help">
-                  The Spotify track is read and matched in{' '}
-                  <DetailLink kind="job" id={accepted.spotifyJobId}>
-                    a Spotify track job
-                  </DetailLink>
-                  . A conflict leaves it for review in Sources.
+                  Spotify track match{' '}
+                  <SubmittedJobIndicator
+                    onClick={closeReviewOnJobOpen(onClose)}
+                    receipt={spotifyMatch}
+                    name="Match Spotify track"
+                  />{' '}
+                  A conflict leaves it for review in Sources.
                 </p>
               )}
             </Section>

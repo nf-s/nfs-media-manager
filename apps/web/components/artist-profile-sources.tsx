@@ -1,6 +1,6 @@
 'use client'
 
-import { DetailLink } from './detail-link'
+import { JobStatusIndicator } from './job-indicator'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -27,7 +27,6 @@ import {
 } from '@/utils/artist-providers'
 import { useDetailView } from './detail-inspector-context'
 import { FindMatch } from './find-match'
-import { jobButtonFeedback } from './job-button-feedback'
 import { jobDetailOptions } from '@/utils/job-data'
 import { canCancelJob } from '@/utils/job-selection'
 import { errorMessage } from './lastfm-sync'
@@ -147,6 +146,7 @@ function ArtistIdentifierEditor({
     enabled: Boolean(refresh.data && canCancelJob(refresh.data)),
   })
   const job = receipt.data ?? refresh.data
+  const active = job && canCancelJob(job)
   const value = identifier.trim()
   const inputId = `artist-identifier-${provider}`
   return (
@@ -154,7 +154,8 @@ function ArtistIdentifierEditor({
       className="data-identifier"
       onSubmit={(event) => {
         event.preventDefault()
-        if (value && canRefresh && !refresh.isPending) refresh.mutate(value)
+        if (value && canRefresh && !refresh.isPending && !active)
+          refresh.mutate(value)
       }}
     >
       <Label htmlFor={inputId}>{label} artist ID</Label>
@@ -168,10 +169,10 @@ function ArtistIdentifierEditor({
         <Button
           variant="primary"
           type="submit"
-          disabled={!value || !canRefresh || refresh.isPending}
+          disabled={!value || !canRefresh || refresh.isPending || active}
           feedback={
             job
-              ? jobButtonFeedback(job, 'Artist source updated')
+              ? undefined
               : mutationFeedback(refresh, {
                   pending: 'Requesting refresh…',
                   success: 'Refresh queued',
@@ -194,9 +195,10 @@ function ArtistIdentifierEditor({
       )}
       {job && (
         <span role="status" className="data-identifier-wide">
-          <DetailLink kind="job" id={job.id}>
-            View refresh job
-          </DetailLink>
+          <JobStatusIndicator
+            job={{ ...job, jobId: job.id }}
+            name={`Refresh ${label}`}
+          />
           {job.errorMessage && ` · ${job.errorMessage}`}
         </span>
       )}

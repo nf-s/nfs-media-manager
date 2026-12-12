@@ -1,3 +1,4 @@
+import { routeQueuedBatch } from './fixtures/jobs'
 import { expect, test } from '@playwright/test'
 import { z } from 'zod'
 import {
@@ -133,6 +134,7 @@ test('add a scrolled range, open its playlist and scrape its actual members', as
   ).toBeVisible()
 
   // Inspect the UI's outbound IDs without starting a provider job in the preview.
+  await routeQueuedBatch(page, 'preview-batch', 1001)
   const submitted: string[] = []
   await page.route('**/api/v1/browse-sources/queue*', async (route) => {
     const input = BrowseSourceQueueInputSchema.parse(
@@ -164,9 +166,14 @@ test('add a scrolled range, open its playlist and scrape its actual members', as
   await picker.getByRole('checkbox', { name: /^Spotify/ }).check()
   await picker.getByRole('button', { name: 'Queue 1,001 requests' }).click()
   await expect(
-    page.getByText('Queued 1,001 source requests for 1,001 tracks', {
+    page.getByText('1,001 source requests for 1,001 tracks', {
       exact: true,
     }),
   ).toBeVisible()
+  await expect(
+    page.getByRole('link', {
+      name: 'Queued, 0 of 1,001. Open batch: Source requests',
+    }),
+  ).toHaveAttribute('href', '/jobs?batchId=preview-batch')
   expect(submitted).toEqual(expected)
 })

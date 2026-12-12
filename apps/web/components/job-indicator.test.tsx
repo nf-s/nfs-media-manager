@@ -95,6 +95,68 @@ test('a job indicator opens the job in the inspector and says why it failed or w
   assert.match(none, /data-status="never"/)
 })
 
+test('queued rows share one provider read and use only blocks for their own provider', () => {
+  const client = new QueryClient()
+  try {
+    client.setQueryData(['providers', 'overview', 'all'], {
+      providers: [
+        {
+          id: 'held',
+          queue: {
+            reason: 'cooldown',
+            detail: 'Source on cooldown',
+            until: '2099-01-02T14:20:00.000Z',
+          },
+        },
+        {
+          id: 'busy',
+          queue: {
+            reason: 'concurrency',
+            detail: 'Waiting for a running job',
+            until: null,
+          },
+        },
+      ],
+    })
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <JobStatusIndicator
+          provider="held"
+          job={{ jobId: 'held-job', status: 'queued' }}
+          name="Read albums"
+        />
+        <JobStatusIndicator
+          provider="busy"
+          job={{ jobId: 'busy-job', status: 'queued' }}
+          name="Read films"
+        />
+        <JobStatusIndicator
+          provider="absent"
+          job={{ jobId: 'other-job', status: 'queued' }}
+          name="Read tracks"
+        />
+        <JobStatusIndicator
+          provider="held"
+          job={{ jobId: 'known-job', status: 'queued', waiting: null }}
+          name="Refresh"
+        />
+      </QueryClientProvider>,
+    )
+    assert.match(
+      html,
+      /title="Source on cooldown\nOpen job: Read albums" aria-label="Until [^"]+" href="\/jobs\/held-job"/,
+    )
+    for (const id of ['busy-job', 'other-job', 'known-job'])
+      assert.match(
+        html,
+        new RegExp(`aria-label="Queued\\. Open job: [^"]+" href="/jobs/${id}"`),
+      )
+    assert.equal(client.getQueryCache().getAll().length, 1)
+  } finally {
+    client.clear()
+  }
+})
+
 test('a batch indicator opens Jobs filtered to the batch', () => {
   const html = render(
     <BatchIndicator

@@ -123,7 +123,7 @@ test('an active saved job shows its state and prevents a duplicate search', () =
       result: null,
     },
   })
-  assert.match(html, /Spotify search queued/)
+  assert.match(html, /aria-label="Queued\. Open job: Search Spotify albums"/)
   assert.match(html, /type="submit" disabled="">Search/)
 })
 

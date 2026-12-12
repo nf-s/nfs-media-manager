@@ -285,6 +285,7 @@ describe('artist selection', () => {
       lastScrapedAt: oldDate.toISOString(),
       lastAttemptAt: oldDate.toISOString(),
       lastJobStatus: 'succeeded',
+      lastJobId: 'success-old',
     })
     expect(
       result.items.find((row) => row.id === 'failed')?.providers,
@@ -293,6 +294,7 @@ describe('artist selection', () => {
       lastScrapedAt: null,
       lastAttemptAt: started.toISOString(),
       lastJobStatus: 'queued',
+      lastJobId: 'failure-requeued',
     })
     expect(
       result.items.find((row) => row.id === 'queued')?.providers,
@@ -301,6 +303,7 @@ describe('artist selection', () => {
       lastScrapedAt: null,
       lastAttemptAt: null,
       lastJobStatus: 'queued',
+      lastJobId: 'only-queued',
     })
     expect(request).not.toHaveBeenCalled()
   })

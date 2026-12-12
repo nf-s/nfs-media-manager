@@ -26,7 +26,7 @@ import {
 } from '@repo/schemas/soundcharts'
 import { KeyValues, Section } from '@repo/ui/components/ds/facts'
 import { Notice, Skeleton, State } from '@repo/ui/components/ds/feedback'
-import { Status } from '@repo/ui/components/ds/status'
+import { JobStatusIndicator } from './job-indicator'
 import { Select } from '@repo/ui/components/ds/toolbar'
 import { Button } from '@repo/ui/components/ui/button'
 import { formatCount, formatDate, formatItemCount } from '@repo/ui/lib/format'
@@ -344,9 +344,7 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
     else refresh()
   }
   const jobLink = job && (
-    <DetailLink kind="job" id={job.jobId}>
-      View job
-    </DetailLink>
+    <JobStatusIndicator job={job} name={`Read playlist from ${provider}`} />
   )
   const reading = writing || (progress && !failedSwitch)
   /** The read in progress: requested, then its job's state. */
@@ -448,17 +446,18 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
       !enabled || failure ? null : reading ? (
         <Notice
           action={
-            !variables?.provider ||
-            variables.provider === data?.selectedProvider
+            progress &&
+            (!variables?.provider ||
+              variables.provider === data?.selectedProvider)
               ? jobLink
               : null
           }
         >
-          <Status state={job?.status === 'queued' ? 'queued' : 'running'}>
-            {data?.selectedProvider
+          {progress
+            ? `Tracks from ${provider}`
+            : data?.selectedProvider
               ? `Loading tracks from ${provider}…`
-              : 'Checking Soundcharts for playlist snapshot…'}
-          </Status>{' '}
+              : 'Checking Soundcharts for playlist snapshot…'}{' '}
           {retained}
         </Notice>
       ) : chosenReason || retained ? (

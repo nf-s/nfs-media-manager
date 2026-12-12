@@ -55,6 +55,9 @@ import { LASTFM_SYNC_POLL_MS } from '@/utils/lastfm-sync'
 import { formatTrackDuration } from '@/utils/track-browse'
 import { ConfirmAction } from './confirm-action'
 import { useDetailView } from './detail-inspector-context'
+import { JobStatusIndicator, closeReviewOnJobOpen } from './job-indicator'
+import { useJobBatch } from './job-button-feedback'
+import { JobBatchReceipt } from './job-bulk-actions'
 import { DetailLink } from './detail-link'
 import { errorMessage } from './lastfm-sync'
 import { MediaThumb } from './media-artwork'
@@ -195,26 +198,14 @@ export function useMatchTidalTracks() {
 
 function tidalFeedback(
   action: ReturnType<typeof useMatchTidalTracks>,
-  review?: TidalTrackMatchReview,
 ): ButtonFeedback | undefined {
   if (action.isPending) return { phase: 'pending', label: 'Matching on TIDAL…' }
   if (action.isError) return { phase: 'failed', label: 'Could not match' }
   if (!action.data) return undefined
-  const returned = action.data.items[0]
-  const result =
-    returned?.job && review?.job?.jobId === returned.job.jobId
-      ? review
-      : returned
-  if (result?.match) return { phase: 'done', label: 'Matched on TIDAL' }
-  if (needsTidalReview(result?.job))
-    return { phase: 'waiting', label: 'Needs review' }
+  if (action.data.items[0]?.job) return undefined
   if (action.data.notRun)
     return { phase: 'partial', label: 'Match not started' }
-  if (result?.job?.status === 'failed')
-    return { phase: 'failed', label: 'Could not match' }
-  if (result?.job?.status === 'cancelled')
-    return { phase: 'cancelled', label: 'Match cancelled' }
-  return { phase: 'done', label: result?.job ? 'No match' : 'Skipped' }
+  return { phase: 'done', label: 'Skipped' }
 }
 
 type MatchTally = {
@@ -253,6 +244,7 @@ export function useTidalTrackMatchSelection({
   onPendingChange: (pending: boolean) => void
   catalogScope?: CatalogScopeQuery
 }) {
+  const { apiBaseUrl } = useConfig()
   const match = useMatchTidalTracks()
   const [progress, setProgress] = useState({ done: 0, total: 0 })
   const run = useMutation({
@@ -267,6 +259,7 @@ export function useTidalTrackMatchSelection({
         skipped: 0,
         warnings: [],
       }
+      let hasJobs = false
       let done = 0
       setProgress({ done, total: ids.length })
       for (
@@ -284,6 +277,7 @@ export function useTidalTrackMatchSelection({
             batchId,
             catalogScope,
           })
+          hasJobs ||= result.items.some((item) => item.job)
           tally = tallyRun(tally, result)
           done += chunk.length - result.notRun
           setProgress({ done, total: ids.length })
@@ -300,12 +294,17 @@ export function useTidalTrackMatchSelection({
           break
         }
       }
-      return { ...tally, remaining: ids.slice(done) }
+      return {
+        ...tally,
+        batchId: hasJobs ? batchId : undefined,
+        remaining: ids.slice(done),
+      }
     },
     onMutate: () => onPendingChange(true),
     onSuccess: ({ remaining }) => onSelect(remaining),
     onSettled: () => onPendingChange(false),
   })
+  const batch = useJobBatch(apiBaseUrl, run.data?.batchId)
   const status = run.isPending ? (
     <></>
   ) : run.isError ? (
@@ -314,6 +313,18 @@ export function useTidalTrackMatchSelection({
     </span>
   ) : run.data ? (
     <>
+      <JobBatchReceipt batch={batch} name="Match on TIDAL" />
+      {[
+        `${formatCount(run.data.matched)} matched`,
+        `${formatCount(run.data.review)} to review`,
+        run.data.unmatched > 0 &&
+          `${formatCount(run.data.unmatched)} not matched`,
+        run.data.skipped > 0 && `${formatCount(run.data.skipped)} skipped`,
+        run.data.remaining.length > 0 &&
+          `${formatCount(run.data.remaining.length)} not started`,
+      ]
+        .filter(Boolean)
+        .join(' · ')}
       {run.data.warnings.map((warning) => (
         <span key={warning} className="block">
           {warning}
@@ -328,38 +339,20 @@ export function useTidalTrackMatchSelection({
       }
     : run.isError
       ? { phase: 'failed', label: 'Could not match' }
-      : run.data
-        ? {
-            phase: run.data.remaining.length
-              ? 'partial'
-              : run.data.review
-                ? 'waiting'
-                : 'done',
-            label: [
-              `${formatCount(run.data.matched)} matched`,
-              `${formatCount(run.data.review)} to review`,
-              run.data.unmatched > 0 &&
-                `${formatCount(run.data.unmatched)} not matched`,
-              run.data.skipped > 0 &&
-                `${formatCount(run.data.skipped)} skipped`,
-              run.data.remaining.length > 0 &&
-                `${formatCount(run.data.remaining.length)} not started`,
-            ]
-              .filter(Boolean)
-              .join(' · '),
-          }
-        : undefined
+      : undefined
   return {
     status,
     pending: run.isPending,
     action: (selectedIds: string[], disabled: boolean) =>
-      selectedIds.length || feedback ? (
+      selectedIds.length || feedback || run.data ? (
         <ConfirmAction
           confirm={selectedIds.length > 5}
           question={`Match ${formatItemCount(selectedIds.length, TRACKS)} on TIDAL?`}
           details="Each track with an ISRC is matched now with one TIDAL request, at most one every 1.5 seconds. Tracks without an ISRC are skipped."
           confirmLabel="Match on TIDAL"
-          disabled={disabled || run.isPending || !selectedIds.length}
+          disabled={
+            disabled || run.isPending || batch?.active || !selectedIds.length
+          }
           feedback={feedback}
           onConfirm={() => run.mutate(selectedIds)}
         >
@@ -369,25 +362,8 @@ export function useTidalTrackMatchSelection({
   }
 }
 
-export function TidalTrackMatchJobStatus({
-  job,
-  showStatus = true,
-}: {
-  job: TidalTrackMatchJob
-  showStatus?: boolean
-}) {
-  return (
-    <DetailLink kind="job" id={job.jobId}>
-      {showStatus ? (
-        <Status
-          state={job.status === 'succeeded' ? 'done' : job.status}
-          title={job.errorMessage ?? undefined}
-        />
-      ) : (
-        'View match job'
-      )}
-    </DetailLink>
-  )
+export function TidalTrackMatchJobStatus({ job }: { job: TidalTrackMatchJob }) {
+  return <JobStatusIndicator job={job} name="Match on TIDAL" />
 }
 
 const matchSources = {
@@ -466,7 +442,12 @@ export function TidalTrackMatchCell({
   disabled?: boolean
 }) {
   const { job, match, trackId } = status
-  if (!job && !match) return isrc ? <Status state="never" /> : <EmptyValue />
+  if (!job && !match)
+    return isrc ? (
+      <JobStatusIndicator job={null} name="Match on TIDAL" />
+    ) : (
+      <EmptyValue />
+    )
   return (
     <div className="secondary-cell-actions">
       {job && <TidalTrackMatchJobStatus job={job} />}
@@ -765,7 +746,7 @@ export function TidalTrackMatchReviewDialog({
     }
   }, [])
   const job = review.data?.job
-  const actionFeedback = tidalFeedback(match, review.data)
+  const actionFeedback = tidalFeedback(match)
   const canMatch = Boolean(
     track.isrc &&
     !isActiveTidalTrackMatch(job) &&
@@ -828,19 +809,27 @@ export function TidalTrackMatchReviewDialog({
                   : 'TIDAL'
               }
               aside={
-                (canMatch || actionFeedback) && (
+                (canMatch || actionFeedback || job) && (
                   <span className="ds-actions">
-                    {actionFeedback && job && (
-                      <TidalTrackMatchJobStatus job={job} showStatus={false} />
+                    {job && (
+                      <JobStatusIndicator
+                        job={job}
+                        name="Match on TIDAL"
+                        onClick={closeReviewOnJobOpen(onClose)}
+                      />
                     )}
-                    <Button
-                      size="xs"
-                      disabled={!canMatch || match.isPending}
-                      feedback={actionFeedback}
-                      onClick={() => match.mutate({ trackIds: [track.id] })}
-                    >
-                      Match on TIDAL
-                    </Button>
+                    {(canMatch ||
+                      actionFeedback ||
+                      isActiveTidalTrackMatch(job)) && (
+                      <Button
+                        size="xs"
+                        disabled={!canMatch || match.isPending}
+                        feedback={actionFeedback}
+                        onClick={() => match.mutate({ trackIds: [track.id] })}
+                      >
+                        Match on TIDAL
+                      </Button>
+                    )}
                   </span>
                 )
               }
@@ -849,7 +838,7 @@ export function TidalTrackMatchReviewDialog({
                 track={track}
                 review={review.data}
                 upcs={upcs}
-                showJob={!actionFeedback}
+                showJob={!job}
               />
               {match.isError && (
                 <Notice tone="danger">
@@ -881,12 +870,7 @@ export function TrackTidalSource({ item }: { item: TrackDetail }) {
   const job = review.data?.job
   const matched = review.data?.match?.tidalTrackId ?? null
   const reviewing = !matched && needsTidalReview(job)
-  const actionFeedback = tidalFeedback(match, review.data)
-  const reportedJob = job?.jobId === match.data?.items[0]?.job?.jobId
-  const coversMatch = Boolean(
-    actionFeedback &&
-    (match.isPending || (reportedJob && (matched || reviewing))),
-  )
+  const actionFeedback = tidalFeedback(match)
   const canMatch = Boolean(
     isrc && !matched && !reviewing && !isActiveTidalTrackMatch(job),
   )
@@ -912,7 +896,7 @@ export function TrackTidalSource({ item }: { item: TrackDetail }) {
           <ProviderMark name="TIDAL" src={providerLogoUrl('tidal')} hidden />
         }
         match={
-          !coversMatch && (
+          !match.isPending && (
             <Status state={matched ? 'done' : 'attention'}>{label}</Status>
           )
         }
@@ -924,14 +908,7 @@ export function TrackTidalSource({ item }: { item: TrackDetail }) {
             </time>
           )
         }
-        state={
-          job && (
-            <TidalTrackMatchJobStatus
-              job={job}
-              showStatus={!reportedJob || !actionFeedback}
-            />
-          )
-        }
+        state={job && <TidalTrackMatchJobStatus job={job} />}
         actions={
           <>
             {reviewing && (
@@ -943,7 +920,7 @@ export function TrackTidalSource({ item }: { item: TrackDetail }) {
                 Review
               </Button>
             )}
-            {(canMatch || actionFeedback) && (
+            {(canMatch || actionFeedback || isActiveTidalTrackMatch(job)) && (
               <Button
                 size="xs"
                 disabled={!canMatch || match.isPending || review.isPending}

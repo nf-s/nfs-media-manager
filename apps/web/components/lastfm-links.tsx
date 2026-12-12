@@ -17,7 +17,6 @@ import {
 import { Button, mutationFeedback } from '@repo/ui/components/ui/button'
 import { Section } from '@repo/ui/components/ds/facts'
 import { Notice, Skeleton } from '@repo/ui/components/ds/feedback'
-import { Status } from '@repo/ui/components/ds/status'
 import {
   Toolbar,
   ToolbarCount,
@@ -82,7 +81,7 @@ import {
   SecondaryTableHead,
   useTableColumns,
 } from './secondary-table'
-import { runStatusStates } from '@/utils/run-status'
+import { JobStatusIndicator } from './job-indicator'
 
 const NAMES = { one: 'name', other: 'names' }
 /** Width of the selection column; the artist name is pinned after it. */
@@ -210,15 +209,17 @@ function LinkRow({
             label={`Spotify search details for ${group.artistName} — ${group.albumName ?? 'No album'}`}
             details={group.spotifySearch?.errorMessage}
           >
-            {group.spotifySearch ? (
-              <DetailLink kind="job" id={group.spotifySearch.jobId}>
-                <Status state={runStatusStates[group.spotifySearch.status]}>
-                  {lastfmSpotifySearchLabel(group.spotifySearch)}
-                </Status>
-              </DetailLink>
-            ) : (
-              <Status state="never">{lastfmSpotifySearchLabel(null)}</Status>
-            )}
+            <JobStatusIndicator
+              provider="spotify"
+              job={group.spotifySearch}
+              name="Search Spotify albums"
+              label={
+                group.spotifySearch?.status === 'succeeded' ||
+                !group.spotifySearch
+                  ? lastfmSpotifySearchLabel(group.spotifySearch)
+                  : undefined
+              }
+            />
           </SecondaryCell>
         </TableCell>
       )}

@@ -2,7 +2,7 @@
 
 import { ResultFeedbackScope } from './result-feedback'
 import { ReadButton } from '@/components/read-button'
-import { DetailLink } from './detail-link'
+import { SubmittedJobIndicator, useSubmittedJob } from './job-indicator'
 import {
   Fragment,
   useDeferredValue,
@@ -758,6 +758,7 @@ function CollectionContent({
       void client.invalidateQueries({ queryKey: ['job-activity'] })
     },
   })
+  const scanReceipt = useSubmittedJob(scan.data?.jobId)
   const providers = scanProviders.data?.providers ?? []
   usePlaceholderCrumb({ title: summary ? '' : (placeholder?.name ?? '') })
   const library = useCatalogLibraryAddition({
@@ -1517,7 +1518,9 @@ function CollectionContent({
               key={id}
               type="button"
               size="sm"
-              disabled={scan.isPending}
+              disabled={
+                scan.isPending || (scan.variables === id && scanReceipt.active)
+              }
               onClick={() => scan.mutate(id)}
               feedback={
                 scan.isPending && scan.variables === id
@@ -1533,17 +1536,7 @@ function CollectionContent({
               {errorMessage(scan.error, 'Could not queue collection scan.')}
             </Notice>
           )}
-          {scan.data && (
-            <Notice
-              action={
-                <DetailLink kind="job" id={scan.data.jobId}>
-                  Open job
-                </DetailLink>
-              }
-            >
-              Collection scan queued.
-            </Notice>
-          )}
+          <SubmittedJobIndicator receipt={scanReceipt} name="Collection scan" />
           {scanProviders.isError && (
             <Notice
               tone="danger"

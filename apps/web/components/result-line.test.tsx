@@ -1,12 +1,39 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import React from 'react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
   ResultLineBar,
   ResultLineProvider,
   ResultLineSlot,
 } from './result-line'
+
+test('a playlist addition keeps its exact job on the result line after the picker closes', () => {
+  const client = new QueryClient()
+  try {
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <ResultLineBar
+          text="One track for a playlist"
+          undone={false}
+          follow={{
+            label: 'Add to playlist',
+            job: { jobId: 'addition-1', status: 'queued' },
+          }}
+          onDismiss={unexpected}
+        />
+      </QueryClientProvider>,
+    )
+    assert.match(
+      html,
+      /aria-label="Queued\. Open job: Add to playlist" href="\/jobs\/addition-1"/,
+    )
+    assert.match(html, /aria-label="Dismiss"/)
+  } finally {
+    client.clear()
+  }
+})
 
 function unexpected() {
   throw new Error('Rendering does not run result actions')

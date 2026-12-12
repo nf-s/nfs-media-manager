@@ -1,6 +1,6 @@
 'use client'
 
-import Link from 'next/link'
+import { JobBatchReceipt } from './job-bulk-actions'
 import { useRef } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import {
@@ -11,7 +11,7 @@ import { EnrichmentResultSchema } from '@repo/schemas/job'
 import { Notice } from '@repo/ui/components/ds/feedback'
 import { formatCount, formatItemCount } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
-import { scopedHref } from '@/utils/media-scope'
+import { useJobBatch } from './job-button-feedback'
 import { ConfirmAction } from './confirm-action'
 import { errorMessage } from './lastfm-sync'
 import { SelectionBar, type RowSelection } from './merge-bar'
@@ -67,6 +67,10 @@ export function CollectionSpotifyLookup({
       void client.invalidateQueries({ queryKey: ['job-activity'] })
     },
   })
+  const batch = useJobBatch(
+    apiBaseUrl,
+    queue.data?.queued ? queue.data.batchId : undefined,
+  )
   return (
     <>
       <SelectionBar
@@ -81,7 +85,7 @@ export function CollectionSpotifyLookup({
             details="Each selected album can queue one Spotify job. Provider rate limits apply."
             confirmLabel="Queue lookups"
             onConfirm={() => queue.mutate(key)}
-            disabled={queue.isPending}
+            disabled={queue.isPending || batch?.active}
             feedback={
               queue.isPending
                 ? { phase: 'pending', label: 'Queueing lookups…' }
@@ -100,20 +104,14 @@ export function CollectionSpotifyLookup({
       {queue.data && (
         <Notice
           action={
-            queue.data.queued > 0 && (
-              <Link
-                href={scopedHref(
-                  `/jobs?batchId=${encodeURIComponent(queue.data.batchId)}`,
-                  'album',
-                )}
-              >
-                View lookup jobs
-              </Link>
-            )
+            <JobBatchReceipt
+              mediaType="album"
+              batch={batch}
+              name="Spotify album lookups"
+            />
           }
         >
-          Spotify album lookups: {formatCount(queue.data.queued)} queued ·{' '}
-          {formatCount(queue.data.skipped)} skipped.
+          Spotify album lookups · {formatCount(queue.data.skipped)} skipped.
           {queue.data.warnings.map((warning) => (
             <span className="block" key={warning}>
               {warning}

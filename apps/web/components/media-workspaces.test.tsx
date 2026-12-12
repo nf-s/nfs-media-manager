@@ -346,7 +346,7 @@ test('failed metadata attempts show the error and scoped job link instead of Nev
     ],
   )
   assert.match(html, /href="\/jobs\/failed%2Fjob"/)
-  assert.match(html, /data-status="failed">Failed<\/span><\/a>/)
+  assert.match(html, /data-status="failed" aria-hidden="true">Failed<\/span>/)
   assert.match(html, /data-layout="fixed"/)
   assert.ok(html.includes(`title="${error}"`))
   assert.match(
@@ -434,15 +434,11 @@ test('latest failed, running and cancelled attempts take precedence over success
             : status === 'running'
               ? 'Running'
               : 'Cancelled'
-        assert.ok(html.includes(`>${label}</span></a>`))
+        assert.ok(html.includes(`aria-label="${label}. Open job: Refresh `))
         assert.doesNotMatch(html, /data-status="never"/)
         if (lastScrapedAt) {
           assert.match(html, /Last successful [^"]+ scrape: 2026-01-01 /)
-          assert.ok(
-            html.includes(
-              `<time dateTime="${lastScrapedAt}" class="ds-cell-sub">`,
-            ),
-          )
+          assert.ok(html.includes(`<time dateTime="${lastScrapedAt}">`))
         } else assert.match(html, /No successful [^"]+ scrape/)
         if (status === 'failed')
           assert.match(
@@ -493,7 +489,7 @@ test('failed attempts without an error still show a job link and do not claim Ne
       jobId: 'failed',
     },
   })) {
-    assert.match(html, />Failed<\/span><\/a>/)
+    assert.match(html, /aria-label="Failed\. Open job: Refresh /)
     assert.match(html, /Needs ID/)
     assert.doesNotMatch(html, /data-status="never"|title="null"/)
   }

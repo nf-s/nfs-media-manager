@@ -1,7 +1,7 @@
 'use client'
 
 import { ReadButton } from '@/components/read-button'
-import { DetailLink } from './detail-link'
+import { JobStatusIndicator } from './job-indicator'
 import Link from 'next/link'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
@@ -30,7 +30,6 @@ import {
   type ButtonFeedback,
 } from '@repo/ui/components/ui/button'
 import { Notice, Skeleton } from '@repo/ui/components/ds/feedback'
-import { Status, type StatusState } from '@repo/ui/components/ds/status'
 import { formatCount, formatDateTime } from '@repo/ui/lib/format'
 import { useConfig } from './providers'
 import { errorMessage, invalidateScrobbleLinks } from './lastfm-sync'
@@ -54,7 +53,6 @@ import {
 
 type Addition = { playlistId: string; job: SpotifyPlaylistJob }
 type PlaylistMediaType = 'album' | 'track'
-type AdditionReceipt = { jobId: string; label: string }
 export type SpotifyDestination = Pick<PlaylistSummary, 'id' | 'name'>
 
 type SpotifyPlaylistActions = {
@@ -86,21 +84,6 @@ type SpotifyPlaylistControl = {
 
 const PICKER_PAGE_SIZE = 25
 const RELATED_PLAYLIST_BATCH_SIZE = 100
-
-const additionLabels: Record<SpotifyPlaylistJob['status'], string> = {
-  queued: 'Queued',
-  running: 'Adding',
-  succeeded: 'Added',
-  failed: 'Failed',
-  cancelled: 'Cancelled',
-}
-const additionStates: Record<SpotifyPlaylistJob['status'], StatusState> = {
-  queued: 'queued',
-  running: 'running',
-  succeeded: 'done',
-  failed: 'failed',
-  cancelled: 'cancelled',
-}
 
 /** Playlists re-imported after an item was added to them, while that import runs. */
 function followOnImports(
@@ -288,30 +271,21 @@ export function usePlaylistAdditions(
 export function AdditionState({
   addition,
   name,
-  receipt,
 }: {
   addition: Addition
   name: string
-  receipt?: AdditionReceipt
 }) {
   const { job } = addition
   const progress = playlistJobActivityLabel(job)
-  const onButton = receipt?.jobId === job.jobId
   return (
     <li className="dtl-addition">
       <span>{name}</span>
-      <DetailLink kind="job" id={job.jobId} title="Open job">
-        {onButton ? (
-          'Open addition job'
-        ) : (
-          <Status state={additionStates[job.status]}>
-            {additionLabels[job.status]}
-          </Status>
-        )}
-      </DetailLink>
-      {progress && (!onButton || progress !== receipt.label) && (
-        <span className="ds-muted">{progress}</span>
-      )}
+      <JobStatusIndicator
+        provider="spotify"
+        job={job}
+        name={`Add to ${name}`}
+      />
+      {progress && <span className="ds-muted">{progress}</span>}
       {job.status === 'succeeded' && job.finishedAt && (
         <time className="ds-muted" dateTime={job.finishedAt}>
           {formatDateTime(job.finishedAt)}

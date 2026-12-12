@@ -12,7 +12,11 @@ import {
 import { LASTFM_SCROBBLE_SYNC_TASK } from '@repo/schemas/lastfm'
 import { SPOTIFY_PODCAST_SYNC_TASK } from '@repo/schemas/subscriptions'
 import { YOUTUBE_SYNC_TASK } from '@repo/schemas/youtube'
-import JobBulkActions, { JobEntryIndicator } from './job-bulk-actions'
+import JobBulkActions, {
+  JobBatchReceipt,
+  JobEntryIndicator,
+} from './job-bulk-actions'
+import { useSelectionBatch } from './job-button-feedback'
 import { JobLogEntry } from './job-log-entry'
 
 const network = mock.method(globalThis, 'fetch', async () => {
@@ -65,6 +69,39 @@ function renderControl(children: ReactNode) {
     assert.equal(network.mock.callCount(), 0)
   }
 }
+test('an interrupted selection without accepted jobs keeps its check link without a batch read', () => {
+  const client = new QueryClient()
+  function InterruptedSelection() {
+    const batch = useSelectionBatch('', 'interrupted-id', {
+      queued: 0,
+      interrupted: true,
+    })
+    assert.equal(batch?.active, false)
+    return (
+      <JobBatchReceipt batch={batch} name="Check jobs" mediaType="artist" />
+    )
+  }
+  try {
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <InterruptedSelection />
+      </QueryClientProvider>,
+    )
+    assert.match(
+      html,
+      /href="\/jobs\?batchId=interrupted-id&amp;mediaType=artist"/,
+    )
+    assert.equal(
+      client.getQueryCache().find({
+        queryKey: ['jobs', 'button-batch', 'interrupted-id'],
+      }),
+      undefined,
+    )
+  } finally {
+    client.clear()
+  }
+})
+
 function button(html: string, text: string) {
   const value = [...html.matchAll(/<button\b[^>]*>.*?<\/button>/g)].find(
     ([markup]) => markup.includes(text),
@@ -466,6 +503,10 @@ test('queued retry jobs show one indicator: batch progress, or the job itself', 
   )
   assert.match(running, /href="\/jobs\?batchId=retry-batch"/)
   assert.match(running, /aria-label="Running, 1 of 3\. Open batch: Retry jobs"/)
+  const scoped = renderControl(
+    <JobEntryIndicator entry={batch} name="Search albums" mediaType="album" />,
+  )
+  assert.match(scoped, /href="\/jobs\?batchId=retry-batch&amp;mediaType=album"/)
   const finished = renderControl(
     <JobEntryIndicator
       entry={{ ...batch, queued: 0, running: 0, succeeded: 1, failed: 2 }}

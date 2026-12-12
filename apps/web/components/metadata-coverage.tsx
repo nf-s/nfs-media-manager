@@ -30,17 +30,16 @@ import {
 } from '@repo/ui/components/ui/button'
 import { formatCount, formatItemCount } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
-import { queueReceipt, useJobBatchFeedback } from './job-button-feedback'
+import { useSelectionBatch } from './job-button-feedback'
+import { JobBatchReceipt } from './job-bulk-actions'
 import { dispatchArtistSelection } from '@/utils/artist-selection'
 import {
-  ARTIST_JOBS_HREF,
   artistCoverageKey,
   artistCoveragePath,
   artistCoverageQueueRequest,
   artistGapHref,
 } from '@/utils/coverage-entries'
 import { dispatchFilmSelection } from '@/utils/film-selection'
-import { scopedHref } from '@/utils/media-scope'
 import {
   BROAD_RUN_JOBS,
   coverageGapIds,
@@ -303,15 +302,8 @@ export function useCoverageQueue(
       ])
     },
   })
-  const batch = useJobBatchFeedback(
-    apiBaseUrl,
-    queue.data?.queued ? batchId : undefined,
-  )
-  const terminal =
-    batch?.phase === 'done' ||
-    batch?.phase === 'failed' ||
-    batch?.phase === 'cancelled' ||
-    batch?.phase === 'partial'
+  const batch = useSelectionBatch(apiBaseUrl, batchId, queue.data)
+  const terminal = Boolean(batch?.entry && !batch.active)
   useEffect(() => {
     if (terminal)
       void client.invalidateQueries({ queryKey: coverageKey(kind, id) })
@@ -325,22 +317,12 @@ export function useCoverageQueue(
       }
     : queue.isError
       ? { phase: 'unconfirmed', label: 'Queue result unconfirmed' }
-      : queue.data?.interrupted
-        ? {
-            phase: 'partial',
-            label: `${formatCount(queue.data.queued)} queued · remainder unconfirmed`,
-          }
-        : queue.data
-          ? (batch ?? queueReceipt(queue.data.queued, queue.data.skipped))
-          : undefined
+      : undefined
   return {
     queue,
     review,
     feedback,
-    receiptSkips:
-      queue.data && (batch || queue.data.interrupted || !queue.data.queued)
-        ? queue.data.skipped
-        : 0,
+    receiptSkips: queue.data?.skipped ?? 0,
     feedbackFor(provider: string, gap: CoverageGap) {
       return !review &&
         queue.variables?.provider.provider === provider &&
@@ -350,14 +332,7 @@ export function useCoverageQueue(
     },
     subject,
     storedData: kind === 'playlist' && subject === 'albums',
-    progressHref: batchId
-      ? scopedHref(
-          `/jobs?batchId=${encodeURIComponent(batchId)}`,
-          subject === 'artists' ? 'artist' : 'album',
-        )
-      : subject === 'artists'
-        ? ARTIST_JOBS_HREF
-        : '',
+    batch,
     olderThanDays,
     open(request: CoverageRequest) {
       queue.reset()
@@ -377,7 +352,7 @@ export function CoverageQueueStatus({
   state: ReturnType<typeof useCoverageQueue>
   feedbackOnControl: boolean
 }) {
-  const { queue, review, progressHref } = state
+  const { queue, review, batch } = state
   const fallbackFeedback = feedbackOnControl ? undefined : state.feedback
   return (
     <>
@@ -401,17 +376,17 @@ export function CoverageQueueStatus({
       )}
       {queue.data &&
         (fallbackFeedback ||
-          progressHref ||
+          batch ||
           state.receiptSkips > 0 ||
           queue.data.warnings.length > 0) && (
           <Notice
             tone={queue.data.interrupted ? 'danger' : undefined}
             action={
-              progressHref ? (
-                <Button size="xs" asChild>
-                  <Link href={progressHref}>View progress</Link>
-                </Button>
-              ) : undefined
+              <JobBatchReceipt
+                mediaType={state.subject === 'artists' ? 'artist' : 'album'}
+                batch={batch}
+                name="Metadata jobs"
+              />
             }
           >
             {fallbackFeedback && (
@@ -419,6 +394,7 @@ export function CoverageQueueStatus({
                 <ButtonFeedbackLabel feedback={fallbackFeedback} />
               </span>
             )}
+            {queue.data.interrupted && 'Submission unconfirmed. '}
             {state.receiptSkips > 0 &&
               `${formatCount(state.receiptSkips)} skipped.`}
             {queue.data.warnings.map((warning) => (
@@ -569,7 +545,9 @@ function CoverageSection({
                               {show('missing', provider.missing)}
                               <Button
                                 size="xs"
-                                disabled={queue.isPending}
+                                disabled={
+                                  queue.isPending || state.batch?.active
+                                }
                                 feedback={state.feedbackFor(
                                   provider.provider,
                                   'missing',
@@ -597,7 +575,9 @@ function CoverageSection({
                               <Button
                                 size="xs"
                                 variant="ghost"
-                                disabled={queue.isPending}
+                                disabled={
+                                  queue.isPending || state.batch?.active
+                                }
                                 feedback={state.feedbackFor(
                                   provider.provider,
                                   'stale',

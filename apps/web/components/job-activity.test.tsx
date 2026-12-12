@@ -135,11 +135,7 @@ test('a waiting batch names its provider, progress and when it resumes', () => {
     },
   }
   const html = renderToStaticMarkup(
-    <ActivityEntry
-      entry={batch}
-      providers={undefined}
-      now={new Date('2026-01-02T14:00:00.000Z')}
-    />,
+    <ActivityEntry entry={batch} providers={undefined} />,
   )
   assert.match(
     html,
@@ -149,7 +145,7 @@ test('a waiting batch names its provider, progress and when it resumes', () => {
   assert.match(html, /aria-valuenow="4"/)
   assert.match(
     html,
-    /data-status="waiting" title="Cooling down">Waiting until /,
+    /title="Cooling down\nOpen batch: Library import · 10 albums" aria-label="Until [^"]+, 4 of 10\. Open batch: Library import · 10 albums"/,
   )
 })
 
@@ -175,6 +171,10 @@ test('a running task job links to its page and shows its pages read', () => {
   )
   assert.match(html, /href="\/jobs\/job-1"[^>]*>Scrobble sync</)
   assert.match(html, /aria-valuenow="3"/)
+  assert.match(
+    html,
+    /aria-label="Running\. Open job: Scrobble sync" href="\/jobs\/job-1"/,
+  )
   assert.doesNotMatch(html, /Waiting/)
   const saving = renderToStaticMarkup(
     <ActivityEntry

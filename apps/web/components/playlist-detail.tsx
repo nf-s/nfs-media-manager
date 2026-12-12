@@ -41,7 +41,6 @@ import {
 import { Notice } from '@repo/ui/components/ds/feedback'
 import { Progress } from '@repo/ui/components/ds/meter'
 import { PlayHeaderButtons, PlayPair } from '@repo/ui/components/ds/play'
-import { Status } from '@repo/ui/components/ds/status'
 import { Select } from '@repo/ui/components/ds/toolbar'
 import {
   Button,
@@ -105,14 +104,13 @@ import {
   spotifyPlaylistId,
 } from '@/utils/playlist-sync'
 import { createPlaylistPlaybackSource } from '@/utils/playback-source'
-import { runStatusLabel, runStatusStates } from '@/utils/run-status'
 import type { PlayableItem } from '@/utils/playback'
 import { youtubeScheduleLabels } from '@/utils/youtube'
 import { errorMessage } from './lastfm-sync'
 import { usePlayback, usePlaybackControls } from './playback-provider'
 import { queueButtonRequest, usePlaybackPair } from './playback-button-feedback'
 import { useDetailInspector, useDetailView } from './detail-inspector-context'
-import { DetailLink } from './detail-link'
+import { JobStatusIndicator } from './job-indicator'
 import { CreatorDetailState } from './creator-detail-state'
 import { DetailArt, DetailTabs } from './detail-frame'
 import { DetailMore, type DetailMenuItem } from './detail-more'
@@ -141,7 +139,8 @@ import type { SoundchartsPlaylist } from '@repo/schemas/soundcharts'
 import { soundchartsPlatformLabels } from '@repo/schemas/soundcharts'
 import { Pill, Pills } from '@repo/ui/components/ds/pill'
 import { CatalogDiscoveries, useCatalogLibraryAddition } from './catalog-detail'
-import { jobButtonFeedback, useJobBatchFeedback } from './job-button-feedback'
+import { useJobBatch } from './job-button-feedback'
+import { JobBatchReceipt } from './job-bulk-actions'
 import { useNestedMediaView } from './nested-media-view'
 
 const ENTRY_PAGE_SIZE = 100
@@ -803,17 +802,7 @@ function usePlaylistType(playlist: PlaylistSummary): {
   }
 }
 
-/** A sync request's feedback label once its job is done. */
-type SyncRequest = NonNullable<ReturnType<typeof playlistSyncRequest>> & {
-  done: string
-}
-
-const activeFeedback = new Set<ButtonFeedback['phase']>([
-  'pending',
-  'queued',
-  'running',
-  'waiting',
-])
+type SyncRequest = NonNullable<ReturnType<typeof playlistSyncRequest>>
 
 /**
  * Sync in Sources. An imported Spotify playlist or Liked Songs has its
@@ -874,7 +863,7 @@ function PlaylistSyncPanel({
       ])
     },
   })
-  const batch = useJobBatchFeedback(
+  const batch = useJobBatch(
     apiBaseUrl,
     queue.data?.queued ? queue.data.batchId : undefined,
   )
@@ -907,7 +896,6 @@ function PlaylistSyncPanel({
     : refused
       ? queue.data?.warnings.join(' ')
       : undefined
-  const done = queue.variables?.done ?? 'Synced'
   const syncFeedback: ButtonFeedback | undefined = queue.isPending
     ? {
         phase: 'pending',
@@ -920,26 +908,12 @@ function PlaylistSyncPanel({
             ? 'Sync request failed · retry'
             : 'Import request failed · retry',
         }
-      : receiptJob
-        ? jobButtonFeedback(receiptJob, done)
-        : queue.isSuccess
-          ? batch?.phase === 'done'
-            ? { phase: 'done', label: done }
-            : (batch ?? {
-                phase: 'queued',
-                label: imported ? 'Sync queued' : 'Import queued',
-              })
-          : undefined
-  const syncBusy = Boolean(
-    syncFeedback && activeFeedback.has(syncFeedback.phase),
-  )
-  // One phase at a time: a read the sync started shows on Sync now alone.
+      : undefined
+  const syncBusy = queue.isPending || batch?.active || active
   const refreshFeedback: ButtonFeedback | undefined =
-    !control?.reading || syncBusy || active
-      ? undefined
-      : control.reading === 'pending'
-        ? { phase: 'pending', label: 'Requesting refresh…' }
-        : jobButtonFeedback({ status: control.reading }, 'Refreshed')
+    control?.reading === 'pending' && !syncBusy
+      ? { phase: 'pending', label: 'Requesting refresh…' }
+      : undefined
   const eligible =
     !isPublic ||
     Boolean(
@@ -989,7 +963,7 @@ function PlaylistSyncPanel({
       {isPublic && (
         <Button
           type="button"
-          disabled={!control?.canRefresh || syncBusy || active}
+          disabled={!control?.canRefresh || syncBusy}
           feedback={refreshFeedback}
           aria-label="Refresh"
           onClick={() => control?.refresh()}
@@ -997,14 +971,20 @@ function PlaylistSyncPanel({
           Refresh
         </Button>
       )}
+      {isPublic &&
+        control?.reading &&
+        control.reading !== 'pending' &&
+        publicSource?.data?.job &&
+        publicSource.data.job.jobId !== job?.jobId && (
+          <JobStatusIndicator
+            job={publicSource.data.job}
+            name="Refresh playlist"
+          />
+        )}
       <Button
         type="button"
         disabled={
-          !request ||
-          !eligible ||
-          Boolean(control?.writing) ||
-          active ||
-          queue.isPending
+          !request || !eligible || Boolean(control?.writing) || syncBusy
         }
         feedback={syncFeedback}
         aria-label={syncLabel}
@@ -1016,10 +996,7 @@ function PlaylistSyncPanel({
         onClick={() => {
           if (!request) return
           priorJob.current = job?.jobId
-          queue.mutate({
-            ...request,
-            done: imported ? 'Synced' : 'Playlist imported',
-          })
+          queue.mutate(request)
         }}
       >
         {syncLabel}
@@ -1066,22 +1043,14 @@ function PlaylistSyncPanel({
             : []),
           {
             label: 'Latest import',
-            value: job ? (
-              <DetailLink kind="job" id={job.jobId} title="View job">
-                {receiptJob &&
-                syncFeedback?.phase !== 'pending' &&
-                !queue.isError &&
-                !refused ? (
-                  'Open import job'
-                ) : (
-                  <Status state={runStatusStates[job.status]}>
-                    {runStatusLabel(job.status)}
-                  </Status>
-                )}
-              </DetailLink>
-            ) : (
-              'No import job.'
-            ),
+            value:
+              batch && !receiptJob ? (
+                <JobBatchReceipt batch={batch} name="Import playlist" />
+              ) : job ? (
+                <JobStatusIndicator job={job} name="Import playlist" />
+              ) : (
+                'No import job.'
+              ),
           },
           ...(job?.finishedAt
             ? [{ label: 'Finished', value: formatDateTime(job.finishedAt) }]

@@ -165,7 +165,12 @@ export function GapSelection({
         {active && (
           <Button
             variant="primary"
-            disabled={!provider || Boolean(reason) || state.queue.isPending}
+            disabled={
+              !provider ||
+              Boolean(reason) ||
+              state.queue.isPending ||
+              state.batch?.active
+            }
             feedback={feedback}
             title={reason ? coverageUnavailableLabels[reason] : undefined}
             onClick={() =>

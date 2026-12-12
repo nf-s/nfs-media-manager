@@ -1,10 +1,10 @@
 'use client'
 
+import { JobStatusIndicator } from './job-indicator'
 import { ResultButton, ResultSection, useResultAction } from './result-feedback'
 
 import { ReadButton } from '@/components/read-button'
 import { DetailLink } from './detail-link'
-import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
@@ -36,11 +36,8 @@ import {
   type StatusState,
 } from '@repo/ui/components/ds/status'
 import { Button } from '@repo/ui/components/ui/button'
-import {
-  queueReceipt,
-  submissionFeedback,
-  useJobBatchFeedback,
-} from './job-button-feedback'
+import { useSelectionBatch } from './job-button-feedback'
+import { JobBatchReceipt } from './job-bulk-actions'
 import {
   TableCell,
   TableHead,
@@ -114,6 +111,7 @@ export function selectionFieldWidth(field: BrowseField) {
  * colours so the gaps stand out.
  */
 export function FreshnessState({
+  provider,
   label,
   lastSuccess,
   attempt,
@@ -123,6 +121,7 @@ export function FreshnessState({
   needsId = false,
   now = new Date(),
 }: {
+  provider?: string
   label: string
   lastSuccess: string | null | undefined
   attempt?: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | null
@@ -163,14 +162,14 @@ export function FreshnessState({
     .join('. ')
   return (
     <span className="ds-cell-id" title={title}>
-      {status ? (
-        active && jobId ? (
-          <DetailLink kind="job" id={jobId}>
-            <Status state={status.state}>{status.text}</Status>
-          </DetailLink>
-        ) : (
-          <Status state={status.state}>{status.text}</Status>
-        )
+      {jobId && attempt ? (
+        <JobStatusIndicator
+          provider={provider}
+          job={{ jobId, status: attempt, errorMessage: error }}
+          name={`Refresh ${label}`}
+        />
+      ) : status ? (
+        <Status state={status.state}>{status.text}</Status>
       ) : (
         lastSuccess && (
           <time dateTime={lastSuccess} className="ds-muted">
@@ -178,10 +177,16 @@ export function FreshnessState({
           </time>
         )
       )}
-      {active && lastSuccess && (
-        <time dateTime={lastSuccess} className="ds-cell-sub">
-          {formatAge(lastSuccess, now)}
-        </time>
+      {(active || (jobId && attempt)) && lastSuccess && (
+        <span className="ds-cell-sub">
+          {stale ? (
+            <Status state="attention">
+              <time dateTime={lastSuccess}>{formatAge(lastSuccess, now)}</time>
+            </Status>
+          ) : (
+            <time dateTime={lastSuccess}>{formatAge(lastSuccess, now)}</time>
+          )}
+        </span>
       )}
       {active?.state === 'failed' && error && (
         <span className="ds-cell-sub ops-danger" title={error}>
@@ -422,15 +427,7 @@ function SelectionTable({
       ])
     },
   })
-  const batchFeedback = useJobBatchFeedback(
-    apiBaseUrl,
-    queue.data?.queued ? batchId : undefined,
-  )
-  const queueFeedback =
-    batchFeedback ??
-    (queue.data
-      ? queueReceipt(queue.data.queued, queue.data.skipped)
-      : undefined)
+  const batch = useSelectionBatch(apiBaseUrl, batchId, queue.data)
   useEffect(() => {
     if (all.current) all.current.indeterminate = partiallyChecked
   }, [partiallyChecked])
@@ -868,6 +865,7 @@ function SelectionTable({
                         return (
                           <TableCell key={`scraped-${source.id}`}>
                             <FreshnessState
+                              provider={source.id}
                               label={source.displayName}
                               lastSuccess={state?.lastScrapedAt}
                               attempt={attempt?.status}
@@ -930,6 +928,7 @@ function SelectionTable({
                   type="button"
                   disabled={
                     queue.isPending ||
+                    batch?.active ||
                     !selected.length ||
                     !launchProviders.length
                   }
@@ -959,7 +958,7 @@ function SelectionTable({
                   <Button
                     variant="primary"
                     type="button"
-                    disabled={queue.isPending}
+                    disabled={queue.isPending || batch?.active}
                     feedback={
                       queue.isPending
                         ? {
@@ -983,21 +982,7 @@ function SelectionTable({
                 </span>
               </span>
             )}
-            {!queue.isPending &&
-              (queue.isError || queue.data?.interrupted || queueFeedback) && (
-                <Button
-                  disabled
-                  feedback={
-                    queue.isError || queue.data?.interrupted
-                      ? submissionFeedback(
-                          queue.data?.queued ? queueFeedback : undefined,
-                        )
-                      : queueFeedback
-                  }
-                >
-                  Metadata jobs
-                </Button>
-              )}
+            <JobBatchReceipt batch={batch} name="Metadata jobs" />
           </span>
           <details className="ops-rules">
             <summary>Scrape rules</summary>
@@ -1017,26 +1002,26 @@ function SelectionTable({
           {queue.isError && (
             <Notice tone="danger">Check progress before retrying.</Notice>
           )}
-          {queue.data && (
-            <Notice
-              action={
-                <Button asChild size="xs">
-                  <Link href={`/jobs?batchId=${encodeURIComponent(batchId)}`}>
-                    View progress
-                  </Link>
-                </Button>
-              }
-            >
-              {queue.data.skipped > 0 &&
-                (batchFeedback || !queue.data.queued) &&
-                `${formatCount(queue.data.skipped)} skipped.`}
-              {queue.data.warnings.map((warning) => (
-                <span className="block" key={warning}>
-                  {warning}
-                </span>
-              ))}
-            </Notice>
-          )}
+          {queue.data &&
+            (queue.data.interrupted ||
+              queue.data.skipped > 0 ||
+              queue.data.warnings.length > 0 ||
+              !queue.data.queued) && (
+              <Notice tone={queue.data.interrupted ? 'danger' : undefined}>
+                {queue.data.interrupted
+                  ? 'Submission unconfirmed. '
+                  : !queue.data.queued && !queue.data.skipped
+                    ? 'No jobs queued.'
+                    : ''}
+                {queue.data.skipped > 0 &&
+                  `${formatCount(queue.data.skipped)} skipped.`}
+                {queue.data.warnings.map((warning) => (
+                  <span className="block" key={warning}>
+                    {warning}
+                  </span>
+                ))}
+              </Notice>
+            )}
         </div>
       )}
     </ResultSection>

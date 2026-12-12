@@ -165,7 +165,10 @@ function SourcePickerBody({
         0,
       )
       selection.complete({
-        message: `Queued ${formatItemCount(queuedRequests, { one: 'source request', other: 'source requests' })} for ${formatItemCount(touched.size, noun)}`,
+        batchId: receipt.sources.some((source) => source.jobIds.length)
+          ? receipt.batchId
+          : undefined,
+        message: `${formatItemCount(queuedRequests, { one: 'source request', other: 'source requests' })} for ${formatItemCount(touched.size, noun)}`,
         ids: preview.ids.filter((id) => touched.has(id)),
         titles: preview.titles,
         table: picker.evidenceTable,

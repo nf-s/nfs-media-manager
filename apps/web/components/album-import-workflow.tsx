@@ -22,6 +22,7 @@ import {
   formatDate,
   formatItemCount,
 } from '@repo/ui/lib/format'
+import { SubmittedBatchIndicator } from './job-bulk-actions'
 import { useConfig } from './providers'
 import { useImportsWorkspace } from './imports-workspace'
 import {
@@ -402,14 +403,23 @@ export default function AlbumImportWorkflow() {
                 {jobs > 0 && (
                   <>
                     {' · '}
-                    <Link
-                      href={scopedHref(
-                        `/jobs?batchId=${preview.data.id}`,
-                        'album',
-                      )}
-                    >
-                      View metadata jobs
-                    </Link>
+                    {currentRun.result?.jobBatchId &&
+                    currentRun.result.queuedJobs ? (
+                      <SubmittedBatchIndicator
+                        mediaType="album"
+                        batchId={currentRun.result.jobBatchId}
+                        name="Album metadata jobs"
+                      />
+                    ) : (
+                      <Link
+                        href={scopedHref(
+                          `/jobs?batchId=${preview.data.id}`,
+                          'album',
+                        )}
+                      >
+                        Metadata jobs
+                      </Link>
+                    )}
                   </>
                 )}
               </Notice>

@@ -35,11 +35,11 @@ import ServiceIconLinks from './service-icon-links'
 import {
   isActiveSonovaultLookup,
   LookupTime,
-  sonovaultLookupStatusOnButton,
   SonovaultLookupJobStatus,
 } from './sonovault-track-lookup'
 import { invalidateSpotifySearchJobs } from './spotify-track-search'
-import { useJobBatchFeedback } from './job-button-feedback'
+import { useJobBatch } from './job-button-feedback'
+import { JobBatchReceipt } from './job-bulk-actions'
 import { LASTFM_SYNC_POLL_MS } from '@/utils/lastfm-sync'
 
 const albumLookupPath = '/api/v1/sonovault/albums/lookup'
@@ -323,7 +323,7 @@ export function AlbumSonovaultSource({ item }: { item: AlbumDetail }) {
   const queue = useQueueSonovaultAlbumLookup(item.id)
   const state = lookup.data
   const due = sonovaultAlbumLookupDue(state)
-  const batch = useJobBatchFeedback(
+  const batch = useJobBatch(
     apiBaseUrl,
     queue.data?.queued ? queue.data.batchId : undefined,
   )
@@ -331,11 +331,8 @@ export function AlbumSonovaultSource({ item }: { item: AlbumDetail }) {
     ? { phase: 'pending', label: 'Requesting lookup…' }
     : queue.isError
       ? { phase: 'failed', label: 'Could not queue lookup' }
-      : queue.data
-        ? (batch ?? {
-            phase: queue.data.queued ? 'queued' : 'done',
-            label: queue.data.queued ? 'Lookup queued' : 'Lookup skipped',
-          })
+      : queue.data && !queue.data.queued
+        ? { phase: 'done', label: 'Lookup skipped' }
         : undefined
   const job = state?.job
   const time = state?.lookup?.lookedUpAt ?? job?.finishedAt ?? job?.createdAt
@@ -368,33 +365,18 @@ export function AlbumSonovaultSource({ item }: { item: AlbumDetail }) {
         identifier={state?.lookup?.releaseId ?? undefined}
         when={time && <LookupTime time={time} />}
         state={
-          job && (
-            <SonovaultLookupJobStatus
-              job={job}
-              showStatus={
-                !sonovaultLookupStatusOnButton(
-                  job,
-                  feedback,
-                  queue.data?.queued,
-                )
-              }
-            />
+          batch && (batch.active || !job) ? (
+            <JobBatchReceipt batch={batch} name="Sonovault lookup" />
+          ) : (
+            job && <SonovaultLookupJobStatus job={job} />
           )
         }
         actions={
-          (due || feedback) && (
+          (due || feedback || batch) && (
             <Button
               size="xs"
               disabled={
-                !due ||
-                queue.isPending ||
-                lookup.isPending ||
-                (queue.data?.queued !== undefined &&
-                  queue.data.queued > 0 &&
-                  (!batch ||
-                    batch.phase === 'queued' ||
-                    batch.phase === 'running' ||
-                    batch.phase === 'waiting'))
+                !due || queue.isPending || lookup.isPending || batch?.active
               }
               feedback={feedback}
               onClick={() => queue.mutate()}
