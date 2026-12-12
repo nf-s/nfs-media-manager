@@ -61,6 +61,7 @@ export function DiscogsListImport({
       close()
       onQueued(jobId)
       void client.invalidateQueries({ queryKey: ['album-collections'] })
+      void client.invalidateQueries({ queryKey: ['playlists'] })
       void client.invalidateQueries({
         queryKey: ['album-collection', collectionId],
       })

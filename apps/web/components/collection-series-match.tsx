@@ -74,6 +74,7 @@ export function UndoSeriesMatch({
     onSuccess: () =>
       Promise.all([
         client.invalidateQueries({ queryKey: seriesMembersKey(seriesId) }),
+        client.invalidateQueries({ queryKey: ['playlists', 'collection'] }),
         client.invalidateQueries({
           queryKey: ['musicbrainz-series-album', seriesId],
         }),

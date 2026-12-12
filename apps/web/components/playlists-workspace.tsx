@@ -269,7 +269,11 @@ export default function PlaylistsWorkspace() {
     query,
     presentation,
   )
-  const sorting = { sortBy, direction, onSort: sort }
+  const sorting = { sortBy, direction, onSort: sort } satisfies {
+    sortBy: PlaylistBrowseSort
+    direction: 'asc' | 'desc'
+    onSort: typeof sort
+  }
   const shown = columns.order(
     playlistColumns.filter((column) => columns.visible(column.key)),
   )
@@ -282,7 +286,6 @@ export default function PlaylistsWorkspace() {
   function rowActions(playlist: PlaylistSummary) {
     return (
       <>
-        {' '}
         {playlist.origin === 'library' && (
           <PlaylistRowMenu
             row={playlist}

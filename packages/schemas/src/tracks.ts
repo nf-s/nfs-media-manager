@@ -633,7 +633,13 @@ export const PlaylistDirectoryFilterSchema = BrowseFilterSchema.extend({
     'seriesType',
   ]),
   value: z.string().trim().min(1).max(200),
-}).strict()
+})
+  .strict()
+  .refine(
+    (filter) =>
+      filter.field !== 'type' ||
+      PlaylistDirectoryTypeSchema.safeParse(filter.value).success,
+  )
 export type PlaylistDirectoryFilter = z.infer<
   typeof PlaylistDirectoryFilterSchema
 >

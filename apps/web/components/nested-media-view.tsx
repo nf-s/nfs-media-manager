@@ -77,6 +77,7 @@ function artworkKind(
   kind: DetailTarget['kind'],
   mediaType: ArtworkType,
 ): ArtworkKind {
+  if (kind === 'collection' || kind === 'library-playlist') return 'playlist'
   if (mediaType === 'subscription' || kind === 'subscription') return 'video'
   if (mediaType === 'film' || kind === 'film') return 'film'
   switch (kind) {

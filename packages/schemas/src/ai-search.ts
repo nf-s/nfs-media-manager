@@ -12,7 +12,6 @@ import {
   PlaylistBrowseSortSchema,
   PlaylistColumnRangesSchema,
   PlaylistDirectoryFilterSchema,
-  PlaylistDirectoryTypeSchema,
 } from './tracks'
 import { ListeningFilterSchema, ListeningPeriodSchema } from './listening'
 import { TrackPlayabilitySchema } from './match-diagnostics'
@@ -98,15 +97,7 @@ export type AiSearchResponse = z.infer<typeof AiSearchResponseSchema>
 export const AiPlaylistPlanSchema = z
   .object({
     q: z.string().max(200),
-    filters: z
-      .array(
-        PlaylistDirectoryFilterSchema.refine(
-          (filter) =>
-            filter.field !== 'type' ||
-            PlaylistDirectoryTypeSchema.safeParse(filter.value).success,
-        ),
-      )
-      .max(20),
+    filters: z.array(PlaylistDirectoryFilterSchema).max(20),
     columnRanges: PlaylistColumnRangesSchema.pick({
       count: true,
       added: true,

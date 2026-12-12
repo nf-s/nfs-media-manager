@@ -39,6 +39,8 @@ export function listeningSeriesPath(kind: ListeningSeriesKind, id: string) {
  * matches an artist's chart by this key's shape.
  */
 export function listeningSeriesKey(kind: ListeningSeriesKind, id: string) {
+  if (kind === 'library-playlist' || kind === 'collection')
+    return ['playlists', kind, id, 'listening-series']
   return [kind, id, 'listening-series']
 }
 

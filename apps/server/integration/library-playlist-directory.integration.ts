@@ -31,6 +31,9 @@ beforeAll(async () => {
       ('film-1', 'film-1', 'film', 'Synthetic film 1'),
       ('film-2', 'film-2', 'film', 'Synthetic film 2');
     insert into film (media_item_id) values ('film-1'), ('film-2');
+    insert into lastfm_scrobble (id, username, listened_at, artist_name, track_name, artist_key, track_key, album_media_item_id) values
+      ('fixture-listen-a','listener','2026-01-01','One','First','one','first','album-1'),
+      ('fixture-listen-b','listener','2026-01-02','Two','Second','two','second','album-2');
     insert into musicbrainz_series (id, name, type, type_id, entity_type, ordering, disambiguation, aliases, revision, snapshot_date)
       values ('11111111-1111-4111-8111-111111111111','Chamber series','Release group series','fixture','release_group','automatic','','{}','1','2026-01-01'),
         ('22222222-2222-4222-8222-222222222222','Unlinked series','Artist series','fixture','artist','automatic','','{}','1','2026-01-01');
@@ -143,6 +146,36 @@ const byName = (left: string, right: string) =>
   left.toLowerCase() < right.toLowerCase() ? -1 : 1
 
 describe('Playlists directory of a library', () => {
+  it('counts music for the selected library playlist or collection only', async () => {
+    const { getPlaylistListeningSeries } =
+      await import('@/services/listening-series')
+    const library = await directory({ library: 'albums', name: 'Album list' })
+    const playlist = library.items[0]
+    if (!playlist) throw new Error('Missing fixture playlist')
+    const now = new Date('2026-01-10T00:00:00Z')
+    const own = await getPlaylistListeningSeries(
+      playlist.id,
+      now,
+      undefined,
+      'library',
+    )
+    const collection = await getPlaylistListeningSeries(
+      'album-collection',
+      now,
+      undefined,
+      'collection',
+    )
+    expect(own.total).toBe(1)
+    expect(collection.total).toBe(2)
+    expect(collection.days.map((day) => day.date)).toEqual([
+      '2026-01-01',
+      '2026-01-02',
+    ])
+    await expect(
+      getPlaylistListeningSeries(playlist.id, now, undefined, 'collection'),
+    ).rejects.toMatchObject({ response: { statusCode: 404 } })
+  })
+
   it('orders collections, series and playlists together before pagination and range selection', async () => {
     const query = {
       library: 'albums',
