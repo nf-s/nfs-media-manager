@@ -87,7 +87,10 @@ test('saved collection sources and series types work across the directory and de
   await search.press('Enter')
   await expect(live).toBeVisible()
   await expect(core).toHaveCount(0)
-  await expect(page.getByText('1 playlist', { exact: true })).toBeVisible()
+  await expect(
+    table.getByRole('link', { name: 'Harbour Pressings' }),
+  ).toBeVisible()
+  await expect(page.getByText('2 playlists', { exact: true })).toBeVisible()
   await page.reload()
   await expect(page.getByText('Search · MusicBrainz live')).toBeVisible()
   await expect(live).toBeVisible()
@@ -368,7 +371,9 @@ test('album series open their roster and a series without a collection opens in 
     members.getByRole('link', { name: lastSeriesTitle }),
   ).toBeVisible()
   await expect(
-    page.getByRole('button', { name: 'Select all matching' }),
+    page
+      .getByRole('complementary', { name: 'Album collection details' })
+      .getByRole('button', { name: 'Select all matching' }),
   ).toHaveCount(0)
 })
 

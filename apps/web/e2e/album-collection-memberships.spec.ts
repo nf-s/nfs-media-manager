@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { ItemAppearancePageSchema } from '@repo/schemas/appearances'
 import {
   AlbumCollectionMembershipPageSchema,
   SeriesAlbumMemberDetailSchema,
@@ -23,32 +24,49 @@ function response<T>(data: T) {
   return { statusCode: 200, message: 'OK', data }
 }
 
-test('album badges retain collection links and open stored series membership evidence', async ({
+test('album appearances retain collection links and open stored series membership evidence', async ({
   page,
 }) => {
   const requestedPages = new Set<number>()
   const requestedSourcePages = new Set<string>()
-  await page.route(
-    new RegExp(`/api/v1/albums/${albumId}(?:\\?|$)`),
-    async (route) => {
-      const original = await route.fetch()
-      const { data } = await original.json()
-      await route.fulfill({
-        response: original,
-        json: response({
-          ...data,
-          playlists: [
-            ...data.playlists,
-            {
-              kind: 'collection',
-              id: ordinaryId,
-              name: ordinaryName,
-              position: 3,
-            },
-          ],
-        }),
-      })
-    },
+  const appearances = ItemAppearancePageSchema.parse({
+    page: 1,
+    size: 100,
+    pageCount: 1,
+    totalCount: 3,
+    scopeCounts: { library: 3, outside: 0 },
+    items: [
+      { id: seriesId, name: seriesName },
+      { id: ordinaryId, name: ordinaryName },
+      { id: secondSeriesId, name: secondSeriesName },
+    ].map(({ id, name }) => ({
+      id,
+      name,
+      inLibrary: true,
+      entity: id === ordinaryId ? 'collection' : 'musicbrainz-series',
+      appearanceType: id === ordinaryId ? 'collection' : 'series',
+      seriesId: id === ordinaryId ? null : id,
+      source: null,
+      ownerName: null,
+      description: null,
+      artworkUrl: null,
+      spotifyUrl: null,
+      importedAt: null,
+      trackCount: 0,
+      linkedTrackCount: 0,
+      albumCount: 1,
+      durationSec: 0,
+      itemTrackCount: 0,
+      itemAlbumCount: 1,
+      playlistTrackCount: null,
+      subscriberCount: null,
+      position: null,
+      enteredAt: null,
+      positionAt: null,
+    })),
+  })
+  await page.route(`**/api/v1/albums/${albumId}/appearances?**`, (route) =>
+    route.fulfill({ json: response(appearances) }),
   )
   await page.route(
     `**/api/v1/albums/${albumId}/collection-memberships?**`,
@@ -187,7 +205,8 @@ test('album badges retain collection links and open stored series membership evi
   await expect(
     page.getByRole('heading', { name: 'Harbour Lights' }),
   ).toBeVisible()
-  const badges = page.getByRole('group', { name: 'Collections' })
+  await page.getByRole('tab', { name: 'Appears in' }).click()
+  const badges = page.getByRole('table', { name: 'Appears in' })
   const ordinary = badges.getByRole('link', { name: ordinaryName })
   await expect(ordinary).toBeVisible()
   const series = badges.getByRole('link', { name: seriesName })
@@ -195,14 +214,22 @@ test('album badges retain collection links and open stored series membership evi
     'data-workspace-href',
     `/playlists/collections/${encodeURIComponent(`musicbrainz-series:${seriesId}`)}?mediaType=album`,
   )
-  const more = page.getByRole('button', { name: 'More collections' })
-  await expect(more).toBeVisible()
-  expect([...requestedPages]).toEqual([1])
-  await more.click()
   await expect(
     badges.getByRole('link', { name: secondSeriesName }),
   ).toBeVisible()
+  await badges
+    .getByRole('button', { name: `Sources for ${secondSeriesName}` })
+    .click()
+  const other = page.getByRole('region', { name: secondSeriesName })
+  const more = other.getByRole('button', { name: 'More collections' })
+  await expect(more).toBeVisible()
+  expect([...requestedPages]).toEqual([1])
+  await more.click()
+  await expect(other.getByText('7', { exact: true })).toBeVisible()
   await expect(more).toHaveCount(0)
+  await other
+    .getByRole('button', { name: `Close sources for ${secondSeriesName}` })
+    .click()
   await expect(ordinary).toBeVisible()
   await expect(series).toBeVisible()
   expect([...requestedPages]).toEqual([1, 2])
@@ -242,7 +269,7 @@ test('album badges retain collection links and open stored series membership evi
   await expect(page.getByRole('heading', { name: sourceTitle })).toBeVisible()
   expect([...requestedSourcePages]).toEqual([String(sourcePage)])
 
-  await page.goto(`/albums/${albumId}`)
+  await page.goto(`/albums/${albumId}?tab=appearances`)
   await ordinary.click()
   await expect(page.getByRole('heading', { name: ordinaryName })).toBeVisible()
 })

@@ -40,7 +40,8 @@ test('playlist rows appear while the exact count is still loading', async ({
 test('Albums playlist headers and Filters share a query that survives reload', async ({
   page,
 }) => {
-  await page.goto('/playlists?mediaType=album')
+  // Keep the ordinary playlist inside the first virtual window alongside collections.
+  await page.goto('/playlists?mediaType=album&sortBy=name&direction=desc')
   const table = page.getByRole('table', { name: 'Playlists' })
   const smart = table.getByRole('link', { name: 'Dream Pop, Newest First' })
   const ordinary = table.getByRole('link', { name: 'Rainy Sundays' })
@@ -78,7 +79,7 @@ test('Albums playlist headers and Filters share a query that survives reload', a
 test('hidden columns can narrow the directory alongside an album count range', async ({
   page,
 }) => {
-  await page.goto('/playlists?mediaType=album')
+  await page.goto('/playlists?mediaType=album&sortBy=name&direction=desc')
   const table = page.getByRole('table', { name: 'Playlists' })
   await expect(
     table.getByRole('link', { name: 'Morning Commute', exact: true }),
