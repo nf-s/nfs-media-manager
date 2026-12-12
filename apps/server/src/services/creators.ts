@@ -168,7 +168,9 @@ export async function getArtist(
 ) {
   const id = await currentArtistId(db, requestedId)
   const artistId = sql`${id}`
-  const credits = db.$with('artist_detail_credits').as(artistCreditItems(id))
+  const credits = db
+    .$with('artist_detail_credits', {})
+    .as(artistCreditItems(id))
   const creditType = sql`artist_detail_credits.media_type`
   const creditInLibrary = sql`artist_detail_credits.in_library`
   const [summary] = await db
