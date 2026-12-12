@@ -26,9 +26,11 @@ export type PlaybackSource = {
   startIndex: number
   /**
    * An album starts in order whatever the remembered shuffle setting is;
-   * a list of tracks or a playlist starts with that setting.
+   * a list of tracks or a playlist normally starts with that setting.
    */
   kind: 'album' | 'list'
+  /** Start a list in the order shown without changing the shuffle preference. */
+  startInOrder?: boolean
   /** One track row, or an album expanded to its playable tracks. */
   load: (index: number) => Promise<PlayableItem[]>
   /**

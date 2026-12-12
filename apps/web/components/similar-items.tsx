@@ -92,6 +92,7 @@ import { LASTFM_SYNC_POLL_MS } from '@/utils/lastfm-sync'
 import { invalidateManualMediaAddition } from '@/utils/manual-media-add'
 import { clientCacheStaleTime } from '@/utils/query-cache'
 import { libraryTrackPlayable, type PlayableItem } from '@/utils/playback'
+import { createSimilarTracksPlaybackSource } from '@/utils/playback-source'
 import { trackAlbumReference } from '@/utils/track-album-notices'
 import { spotifyTrackSearchUrl, trackServiceLinks } from '@/utils/track-links'
 import { providerLabel } from '@/utils/field-provenance'
@@ -837,6 +838,7 @@ const lookupNotes = {
 export function SimilarTrack({
   seedId,
   row,
+  exploreFromHere,
   maxScrobbles,
   gridMeter,
   view,
@@ -961,6 +963,16 @@ export function SimilarTrack({
       />
     ))
   const menuItems: DetailMenuItem[] = []
+  if (exploreFromHere && detailId)
+    menuItems.push({
+      label: 'Explore from here',
+      detail: {
+        kind: 'track',
+        id: detailId,
+        tab: 'similar',
+        view: { [SIMILAR_SOURCE_PARAM]: 'explore' },
+      },
+    })
   if (lookup && (lookupState === 'ready' || lookupState === 'failed'))
     menuItems.push({ label: 'Match on Spotify', onSelect: lookup.onLookup })
   // A playlist entry names its library track in `track`.
@@ -2300,11 +2312,13 @@ function ExploreDepthLine({
   depth,
   onDepthChange,
   read,
+  radio,
 }: {
   hops?: SimilarHops
   depth: ExploreDepth
   onDepthChange: (depth: ExploreDepth) => void
   read?: ExploreRead
+  radio: ReactNode
 }) {
   const missing = hops ? exploreHopRequests(hops) : null
   const reading = Boolean(
@@ -2343,7 +2357,54 @@ function ExploreDepthLine({
           Read lists
         </Button>
       )}
+      {radio}
     </FilterLine>
+  )
+}
+
+/** Start the playable rows in the current Browse order, without matching. */
+function ExploreRadio({
+  seedId,
+  tracks,
+  params,
+}: {
+  seedId: string
+  tracks: readonly PlayableItem[]
+  params: URLSearchParams
+}) {
+  const view = usePlaybackForPlayButton()
+  const controls = usePlaybackControls()
+  const playback = usePlaybackPair(`explore-radio:${seedId}`)
+  const first = tracks[0]
+  function play() {
+    if (!first || !view.enabled) return
+    const target = new URLSearchParams(params)
+    target.set('tab', 'similar')
+    target.set(SIMILAR_SOURCE_PARAM, 'explore')
+    const source = createSimilarTracksPlaybackSource(seedId, tracks, 0, {
+      name: 'Explore',
+      href: detailPageHref({ kind: 'track', id: seedId }, target),
+    })
+    playback.start(first, false, () =>
+      controls.play(first, { ...source, startInOrder: true }),
+    )
+  }
+  return (
+    <Button
+      size="xs"
+      disabled={!first || !view.enabled || playback.play.pending}
+      feedback={playback.play.feedback}
+      title={
+        !first
+          ? 'No playable tracks are shown.'
+          : !view.enabled
+            ? unavailableReason(true, view)
+            : undefined
+      }
+      onClick={play}
+    >
+      Play as radio
+    </Button>
   )
 }
 
@@ -2696,18 +2757,26 @@ export function ExploreSimilarBody({
             />
           ))
         }
-        line={
+        line={(tracks, params) =>
           onDepthChange && (
             <ExploreDepthLine
               hops={hops}
               depth={depth}
               onDepthChange={onDepthChange}
               read={readHops}
+              radio={
+                <ExploreRadio
+                  seedId={tidal.itemId}
+                  tracks={tracks}
+                  params={params}
+                />
+              }
             />
           )
         }
       >
-        {(options) => {
+        {(rowOptions) => {
+          const options = { ...rowOptions, exploreFromHere: true }
           const { item } = options.row
           // A track only a first result's list names offers what is free:
           // its library entry and its provider link (SIMILAR-23).

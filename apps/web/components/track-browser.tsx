@@ -390,6 +390,8 @@ export function EmbeddedTrackBrowser({
 
 export type SimilarTrackRowOptions = {
   row: SimilarBrowseRow
+  /** Track Explore can open the row as a new seed (SIMILAR-28). */
+  exploreFromHere?: boolean
   maxScrobbles?: number
   gridMeter?: ReactNode
   view: BrowseView
@@ -420,7 +422,9 @@ type TrackRecommendations = {
   count: (visible: number) => ReactNode
   end: ReactNode
   /** A line under the count line, such as Explore's depth (SIMILAR-23). */
-  line?: ReactNode
+  line?:
+    | ReactNode
+    | ((tracks: readonly PlayableItem[], params: URLSearchParams) => ReactNode)
   /**
    * Actions on the selected rows, before Add to playlist. With them every
    * row can be selected, including one with no track in the app
@@ -553,7 +557,7 @@ export function SimilarTrackBrowser({
   seedId: string
   count: TrackRecommendations['count']
   end: ReactNode
-  line?: ReactNode
+  line?: TrackRecommendations['line']
   selectionActions?: TrackRecommendations['selectionActions']
   children: TrackRecommendations['renderRow']
 }) {
@@ -2024,7 +2028,14 @@ function TrackBrowse({
               : undefined
           }
         />
-        {recommendations?.line}
+        {typeof recommendations?.line === 'function'
+          ? recommendations.line(
+              state.hasTotal
+                ? (similarPlayback ?? []).filter((item) => item !== null)
+                : [],
+              searchParams,
+            )
+          : recommendations?.line}
         {(filterPills || smart?.open) && !embedded && (
           <PlacedFilters
             railSlot={railSlot}

@@ -1692,7 +1692,10 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
       starting: true,
       startAccepted: false,
       failure: null,
-      shuffle: definition.kind === 'album' ? false : preferredShuffle,
+      shuffle:
+        definition.kind === 'album' || definition.startInOrder
+          ? false
+          : preferredShuffle,
       source: { label: definition.label, href: definition.href },
       upcoming: [],
       sourceLoading: true,

@@ -1704,6 +1704,91 @@ test('Explore never reads by itself and offers each read not made', () => {
   assert.doesNotMatch(unmatched, />Read from TIDAL</)
 })
 
+test('Explore from here opens a stored recommendation as the new seed', () => {
+  const tidal = tidalTrackList({
+    items: [
+      suggestion('100011', 'library', 'Saved'),
+      suggestion('100012', 'spotify', 'No track entry'),
+    ],
+  })
+  const html = trackTab(tidal, lastfmSimilar(), 'explore')
+  assert.equal(html.match(/>Explore from here</g)?.length, 2)
+  for (const id of ['library-100011', 'mapped'])
+    assert.ok(
+      html.includes(
+        `href="/tracks/${id}?tab=similar&amp;similarSource=explore"`,
+      ),
+    )
+  assert.doesNotMatch(
+    trackTab(tidal, lastfmSimilar(), 'tidal'),
+    /Explore from here/,
+  )
+})
+
+test('the radio action receives only playable tracks in filtered Browse order', async () => {
+  const { SimilarTrackBrowser } = await import('./track-browser')
+  const active: DetailEntry = {
+    kind: 'track',
+    id: 'example-track',
+    view: 'tab=similar&similarSource=explore&q=song&sortBy=title&direction=asc',
+  }
+  const items = [
+    suggestion('100011', 'spotify', 'Third song'),
+    suggestion('100012', 'unsearched', 'Second song'),
+    suggestion('100013', 'spotify', 'Excluded'),
+    ...lastfmSimilar().items,
+  ]
+  const html = render(
+    <InspectorEntryContext.Provider value={{ active, replaceView: () => {} }}>
+      <SimilarTrackBrowser
+        source="explore"
+        seedId={active.id}
+        items={items}
+        readAt={null}
+        count={(visible) => `${visible} rows`}
+        end={null}
+        line={(tracks) => tracks.map(({ title }) => title).join(' → ')}
+      >
+        {() => null}
+      </SimilarTrackBrowser>
+    </InspectorEntryContext.Provider>,
+  )
+  assert.match(html, /4 rows/)
+  assert.match(html, />Mapped song → Third song</)
+})
+
+test('Play as radio needs playback and a playable Explore row', () => {
+  const connected = {
+    ...idlePlaybackState,
+    enabled: true,
+    connection: 'connected',
+  } satisfies React.ContextType<typeof PlaybackViewContext>
+  const button = (html: string) =>
+    html.match(/<button[^>]*>Play as radio<\/button>/)?.[0]
+  const enabled = button(
+    trackTab(tidalTrackList(), lastfmSimilar(), 'explore', connected),
+  )
+  assert.ok(enabled)
+  assert.doesNotMatch(enabled, /disabled/)
+  const unavailable = button(
+    trackTab(tidalTrackList(), neverReadLastfm, 'explore', connected),
+  )
+  assert.ok(unavailable)
+  assert.match(unavailable, /disabled/)
+  assert.match(unavailable, /No playable tracks are shown/)
+  const disconnected = button(
+    trackTab(tidalTrackList(), lastfmSimilar(), 'explore'),
+  )
+  assert.ok(disconnected)
+  assert.match(disconnected, /disabled/)
+  const providers: TrackSimilarSource[] = ['tidal', 'lastfm']
+  for (const provider of providers)
+    assert.equal(
+      button(trackTab(tidalTrackList(), lastfmSimilar(), provider, connected)),
+      undefined,
+    )
+})
+
 test('Explore lists the one list read and offers the other source’s read', () => {
   const html = trackTab(tidalTrackList(), neverReadLastfm, 'explore')
   assert.match(html, /2 from Explore/)

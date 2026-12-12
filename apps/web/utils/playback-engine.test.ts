@@ -2993,6 +2993,22 @@ test('the sent tracks running out ends playback instead of stepping back to the 
   setup.engine.dispose()
 })
 
+test('radio starts in displayed order without changing shuffle for other lists', async () => {
+  const setup = harness(() => 0.99, undefined, { initialShuffle: true })
+  try {
+    await playSource(setup, { ...fixtureSource(4), startInOrder: true })
+    assert.deepEqual(
+      setup.engine.getState().upcoming.map(({ item }) => item.uri),
+      [1, 2, 3].map((index) => sourceTrack(index).uri),
+    )
+    setup.engine.play(sourceTrack(0), fixtureSource(4))
+    await settle()
+    assert.equal(setup.engine.getState().shuffle, true)
+  } finally {
+    setup.engine.dispose()
+  }
+})
+
 test('shuffle is remembered for lists and an album starts in order', async () => {
   const saved: boolean[] = []
   const setup = harness(() => 0.99, undefined, {
