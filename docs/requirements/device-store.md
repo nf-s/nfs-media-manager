@@ -17,7 +17,7 @@ The contract is `packages/schemas/src/device.ts` (row shapes, feed requests and 
 | `film`             | media item ID        | `FilmListItem` and its projection                                                                                                                 |
 | `artist`           | artist ID            | `ArtistSummary` without `listeningScrobbles`, `listeningMonths` and `links`, and its projection                                                   |
 | `playlist`         | playlist ID          | `PlaylistSummary` without `sync.job`, with `sync.nextScheduledAt` as it is with no job, and its projection                                        |
-| `playlist_job`     | sync group key       | the latest Spotify import job of the group (`SpotifyPlaylistJob`)                                                                                 |
+| `playlist_job`     | sync group key       | the latest Spotify import job of the group, including imports from saved public snapshots, without the provider used for live waits               |
 | `tag`              | tag ID               | name, key, library, kind, hidden, alias target, identity keys, and whether some library track holds it in Browse from Sonovault, published or not |
 | `tag_key`          | `<library>:<key>`    | the ancestor keys of one normalised name, from `tag_ancestor`; a key without ancestors has no row                                                 |
 | `scrobble_name`    | hash of the name key | play times of one scrobbled name (listener, artist key, track key), as epoch seconds                                                              |

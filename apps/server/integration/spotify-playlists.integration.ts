@@ -115,6 +115,8 @@ import {
   queueSpotifyPlaylistImports,
 } from '@/services/spotify-playlists'
 import { listCloudQueuedJobIds } from '@/services/cloud-job-store'
+import { listPlaylistJobIds } from '@/services/device-rows/playlists'
+import { playlistGroupKey } from '@/services/spotify-playlist-state'
 import {
   choosePlaylistProvider,
   publicPlaylistSource,
@@ -1758,6 +1760,13 @@ describe('Spotify playlist imports', () => {
         },
       },
     })
+    const group = playlistGroupKey(FOLLOWED)
+    expect.soft(await listPlaylistJobIds(null, 200)).toContain(group)
+    const marks = await databaseClient
+      .select({ entity: schema.deviceDirty.entity })
+      .from(schema.deviceDirty)
+      .where(eq(schema.deviceDirty.id, group))
+    expect.soft(marks).toContainEqual({ entity: 'playlist_job' })
     expect(await listCloudQueuedJobIds(LIBRARY_JOB_PROVIDER, [], 5)).toEqual([])
     expect(await queuePublicSpotifyPlaylistImport(USER_ID, id)).toMatchObject({
       queued: 0,
@@ -1848,7 +1857,11 @@ describe('Spotify playlist imports', () => {
       sync: {
         syncable: false,
         publicImport: true,
-        job: { jobId: importJob?.id, status: 'queued' },
+        job: {
+          jobId: importJob?.id,
+          status: 'queued',
+          provider: LIBRARY_JOB_PROVIDER,
+        },
       },
     })
     expect(await listCloudQueuedJobIds(LIBRARY_JOB_PROVIDER, [], 5)).toEqual([
@@ -2898,9 +2911,10 @@ describe('Spotify playlist imports', () => {
       done,
     )
     const morning = await playlistId('Morning')
-    expect(
-      (await getPlaylistDetail(morning, detailQuery())).sync.job?.progress,
-    ).toEqual(done)
+    const completedJob = (await getPlaylistDetail(morning, detailQuery())).sync
+      .job
+    expect(completedJob?.progress).toEqual(done)
+    expect(completedJob).not.toHaveProperty('provider')
   })
 
   describe('pending playlist sync', () => {

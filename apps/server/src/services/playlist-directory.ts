@@ -87,7 +87,7 @@ const PlaylistRowsSchema = z.array(
     sync_schedule: z.string(),
     spotify_editable: z.boolean(),
     duplicate_policy: z.string(),
-    pending_additions: z.number().int(),
+    pending_additions: z.number().int().nullable(),
     last_pending_at: z.string().nullable(),
     track_count: z.number().int(),
     linked_track_count: z.number().int(),
@@ -427,10 +427,18 @@ function playlistDirectoryFilter(query: PlaylistBrowseQuery) {
 async function readPlaylistSummaries(
   ids: string[],
   knownJobs?: Awaited<ReturnType<typeof latestSpotifyJobs>>,
-  includePublic = false,
+  view: 'list' | 'snapshot' | 'detail' = 'list',
   userId?: string,
 ) {
   if (!ids.length) return []
+  const includePublic = view !== 'list'
+  // Browse and the device feed share the same sync block. Only the detail
+  // and settings responses need the pending count and duplicate policy.
+  const pendingAdditions =
+    view === 'detail'
+      ? sql`(select count(*)::int from playlist_pending_addition pending
+        where pending.playlist_id = p.id and pending.state = 'pending')`
+      : sql`null::int`
   const counts = includePublic
     ? sql`coalesce(snapshot_stats.track_count, stats.track_count) as track_count,
         coalesce(snapshot_stats.linked_track_count, stats.linked_track_count) as linked_track_count,
@@ -454,8 +462,7 @@ async function readPlaylistSummaries(
           ${isoTimestamp(playlistAdded)} as created_at,
           ${isoTimestamp(sql`p.checked_at`)} as checked_at,
           p.sync_schedule, p.spotify_editable, p.duplicate_policy,
-          (select count(*)::int from playlist_pending_addition pending
-            where pending.playlist_id = p.id and pending.state = 'pending') as pending_additions,
+          ${pendingAdditions} as pending_additions,
           ${isoTimestamp(lastPendingAt)} as last_pending_at,
           ${counts},
           coalesce(p.presentation_override, ${automaticPlaylistPresentation}) as presentation,
@@ -509,8 +516,10 @@ async function readPlaylistSummaries(
           spotifyId: row.spotify_id,
           snapshotId: row.snapshot_id,
           syncSchedule: row.sync_schedule,
-          duplicatePolicy: row.duplicate_policy,
-          pendingAdditions: row.pending_additions,
+          ...(row.pending_additions !== null && {
+            duplicatePolicy: row.duplicate_policy,
+            pendingAdditions: row.pending_additions,
+          }),
           lastPendingAt: optionalDate(row.last_pending_at),
           checkedAt: optionalDate(row.checked_at),
           importedAt: optionalDate(row.imported_at),
@@ -548,7 +557,7 @@ export async function loadPlaylistSummaries(
 export async function loadPlaylistSummariesWithSnapshots(
   ids: string[],
 ): Promise<PlaylistSummary[]> {
-  return (await readPlaylistSummaries(ids, undefined, true)).map(
+  return (await readPlaylistSummaries(ids, undefined, 'snapshot')).map(
     ({ summary }) => summary,
   )
 }
@@ -1122,7 +1131,12 @@ export async function getPlaylistSummary(id: string) {
 }
 
 export async function getPlaylistMembership(id: string, userId?: string) {
-  const [stored] = await readPlaylistSummaries([id], undefined, true, userId)
+  const [stored] = await readPlaylistSummaries(
+    [id],
+    undefined,
+    'detail',
+    userId,
+  )
   if (stored) return stored
   const result = await db.execute(sql`
     select target_id as id from catalog_observation
@@ -1132,7 +1146,7 @@ export async function getPlaylistMembership(id: string, userId?: string) {
   const [resolved] = await readPlaylistSummaries(
     alias ? [alias.id] : [],
     undefined,
-    true,
+    'detail',
     userId,
   )
   if (!resolved)

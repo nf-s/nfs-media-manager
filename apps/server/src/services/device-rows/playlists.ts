@@ -1,5 +1,6 @@
 import { sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
+import { LIBRARY_JOB_PROVIDER } from '@repo/schemas/job'
 import { SPOTIFY_PLAYLIST_IMPORT_TASK } from '@repo/schemas/tracks'
 import { db } from '@/lib/db'
 import {
@@ -88,7 +89,7 @@ export async function renderPlaylists(
 }
 
 const playlistImportJobs = sql`scrape_job j
-  where j.provider = 'spotify' and j.options->>'task' = ${SPOTIFY_PLAYLIST_IMPORT_TASK}
+  where j.provider in ('spotify', ${LIBRARY_JOB_PROVIDER}) and j.options->>'task' = ${SPOTIFY_PLAYLIST_IMPORT_TASK}
     and j.options->>'groupKey' is not null`
 
 export async function listPlaylistJobIds(

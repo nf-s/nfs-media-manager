@@ -69,7 +69,7 @@ export const PlaylistSyncSettingsSchema = z
 /** The latest job of a playlist task, with its stored stage and page progress. */
 export const SpotifyPlaylistJobSchema = z.object({
   jobId: z.string(),
-  /** Imports from saved public snapshots run locally. Older receipts omit the provider. */
+  /** Queued imports use the provider to show waits. Public snapshot imports run locally. */
   provider: z.enum(['spotify', LIBRARY_JOB_PROVIDER]).optional(),
   status: JobStatusSchema,
   errorMessage: z.string().nullable(),
@@ -107,9 +107,9 @@ export const PlaylistSyncSchema = z.object({
   nextScheduledAt: z.string().datetime().nullable(),
   /** The latest import job, whatever its status. */
   job: SpotifyPlaylistJobSchema.nullable(),
-  /** The playlist's Duplicates setting; set for every stored playlist. */
+  /** The stored playlist's Duplicates setting on detail and settings reads. */
   duplicatePolicy: PlaylistDuplicatePolicySchema.optional(),
-  /** Additions waiting for the playlist's next sync. */
+  /** Additions waiting for the next sync on detail and settings reads. */
   pendingAdditions: z.number().int().nonnegative().optional(),
 })
 export type PlaylistSync = z.infer<typeof PlaylistSyncSchema>

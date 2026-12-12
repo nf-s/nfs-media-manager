@@ -190,9 +190,10 @@ export async function latestSpotifyJobs(
       latest.set(key.data, {
         job: SpotifyPlaylistJobSchema.parse({
           jobId: job.id,
-          ...(task === SPOTIFY_PLAYLIST_IMPORT_TASK && {
-            provider: job.provider,
-          }),
+          ...(task === SPOTIFY_PLAYLIST_IMPORT_TASK &&
+            job.status === 'queued' && {
+              provider: job.provider,
+            }),
           status: job.status,
           errorMessage: job.errorMessage,
           finishedAt: job.finishedAt?.toISOString() ?? null,

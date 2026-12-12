@@ -713,7 +713,9 @@ export type DevicePlaylistRow = z.infer<typeof DevicePlaylistRowSchema>
  * change it; the device does not serve a page that holds a playlist whose
  * job is in that state.
  */
-export const DevicePlaylistJobRowSchema = SpotifyPlaylistJobSchema
+export const DevicePlaylistJobRowSchema = SpotifyPlaylistJobSchema.omit({
+  provider: true,
+})
 export type DevicePlaylistJobRow = z.infer<typeof DevicePlaylistJobRowSchema>
 
 // Shared rows

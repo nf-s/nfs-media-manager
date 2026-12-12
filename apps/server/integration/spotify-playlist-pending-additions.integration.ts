@@ -15,7 +15,10 @@ import {
   vi,
 } from 'vitest'
 import { z } from 'zod'
-import { SPOTIFY_PLAYLIST_ITEM_LIMIT } from '@repo/schemas/tracks'
+import {
+  PlaylistBrowseQuerySchema,
+  SPOTIFY_PLAYLIST_ITEM_LIMIT,
+} from '@repo/schemas/tracks'
 import { env } from '@/env'
 import * as schema from '@/schemas/db'
 
@@ -67,6 +70,7 @@ vi.mock('@/services/spotify-oauth', async (importOriginal) => {
 })
 
 import { ServerError } from '@/lib/error'
+import { listPlaylistBrowsePage } from '@/services/playlist-directory'
 import { storedSpotifyPlaylistEntries } from '@/services/playlist-members'
 import {
   addPendingAdditions,
@@ -376,6 +380,47 @@ describe('pending additions to a Spotify playlist', () => {
       expect(rows[0]?.spotifyAlbumId).toEqual(expect.any(String))
       expect(await members(playlistId)).toHaveLength(0)
     }
+  })
+
+  it('marks the device playlist when a repeat changes the next sync without a membership edit', async () => {
+    const playlistId = await seedPlaylist()
+    const trackId = await seedTrack('Repeat')
+    await seedHeld(playlistId, trackId)
+    const marks = () =>
+      databaseClient
+        .delete(schema.deviceDirty)
+        .where(eq(schema.deviceDirty.id, playlistId))
+        .returning({ entity: schema.deviceDirty.entity })
+    const nextSync = async () =>
+      (
+        await listPlaylistBrowsePage(
+          PlaylistBrowseQuerySchema.parse({ ids: [playlistId] }),
+        )
+      ).items[0]?.sync.nextScheduledAt
+    await marks()
+    expect(await nextSync()).toBeNull()
+    const addition = await addTracks(playlistId, [trackId], 'again')
+    if (addition.outcome !== 'added') throw new Error('Expected an addition')
+    expect(await nextSync()).toBeTruthy()
+    expect(await marks()).toContainEqual({ entity: 'playlist' })
+    await undoPendingAddition(playlistId, addition.batchId)
+    expect(await nextSync()).toBeNull()
+    expect(await marks()).toContainEqual({ entity: 'playlist' })
+    expect(await members(playlistId)).toHaveLength(1)
+
+    await addTracks(playlistId, [trackId, trackId], 'again')
+    await marks()
+    await databaseClient
+      .update(schema.playlistPendingAddition)
+      .set({ attemptedAt: new Date() })
+      .where(eq(schema.playlistPendingAddition.playlistId, playlistId))
+    expect(await marks()).toEqual([])
+    await databaseClient
+      .update(schema.playlistPendingAddition)
+      .set({ state: 'sent' })
+      .where(eq(schema.playlistPendingAddition.playlistId, playlistId))
+    expect(await nextSync()).toBeNull()
+    expect(await marks()).toEqual([{ entity: 'playlist' }])
   })
 
   it('skips a track the stored copy holds, or adds it again, by choice', async () => {
@@ -743,6 +788,14 @@ describe('PUT /api/v1/playlists/:id/duplicate-policy', () => {
       duplicatePolicy: 'again',
       pendingAdditions: 1,
     })
+    const page = await listPlaylistBrowsePage(
+      PlaylistBrowseQuerySchema.parse({ q: playlistId }),
+    )
+    const item = page.items.find((row) => row.id === playlistId)
+    expect(item).toBeDefined()
+    expect(item?.sync).not.toHaveProperty('duplicatePolicy')
+    expect(item?.sync).not.toHaveProperty('pendingAdditions')
+    expect(item?.sync.nextScheduledAt).toBeTruthy()
     expect(await getPlaylistDuplicatePolicy(playlistId)).toBe('again')
   })
 
