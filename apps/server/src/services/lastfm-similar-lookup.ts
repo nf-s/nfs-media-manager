@@ -33,6 +33,11 @@ import { createStableId } from '@/lib/media-utils'
 import { libraryTrack, mediaItem, tidalSimilar } from '@/schemas/db'
 import { createTaskJob, type TaskJobContext, type TaskJobResult } from './jobs'
 import {
+  PlaylistMatchScopeSchema,
+  type PlaylistMatchScope,
+} from '@repo/schemas/playlist-explore'
+import { claimPlaylistMatch } from './playlist-match-jobs'
+import {
   prepareSpotifyCatalogTrackSearch,
   runSpotifyCatalogSearches,
 } from './manual-add'
@@ -125,6 +130,7 @@ type LookupFlavour = z.infer<typeof LookupFlavourSchema>
 
 const LastfmSpotifyLookupParamsSchema = z
   .object({
+    playlistMatch: PlaylistMatchScopeSchema.optional(),
     similarProvider: LookupFlavourSchema,
     kind: z.literal('track'),
     itemId,
@@ -148,6 +154,7 @@ const LastfmSpotifyLookupOptionsSchema = LastfmSpotifyLookupParamsSchema.and(
 )
 
 const LastfmSonovaultLookupParamsSchema = z.object({
+  playlistMatch: PlaylistMatchScopeSchema.optional(),
   similarProvider: LookupFlavourSchema,
   kind: z.literal('track'),
   itemId,
@@ -491,7 +498,7 @@ export async function prepareLastfmSpotifyLookup(
   input: Record<string, unknown>,
 ) {
   const params = LastfmSpotifyLookupParamsSchema.parse(input)
-  await requireSeedTrack(params.itemId)
+  if (!params.playlistMatch) await requireSeedTrack(params.itemId)
   await prepareSpotifyCatalogTrackSearch(userId)
   return {
     ...params,
@@ -513,7 +520,7 @@ export async function prepareLastfmSonovaultLookup(
   input: Record<string, unknown>,
 ) {
   const params = LastfmSonovaultLookupParamsSchema.parse(input)
-  await requireSeedTrack(params.itemId)
+  if (!params.playlistMatch) await requireSeedTrack(params.itemId)
   return {
     ...params,
     groupKey: createStableId(
@@ -534,6 +541,7 @@ async function queueSpotifyLookup(
   userId: string | null,
   input: {
     similarProvider: LookupFlavour
+    playlistMatch?: PlaylistMatchScope
     itemId: string
     originJobId: string
     codes: readonly string[]
@@ -546,6 +554,7 @@ async function queueSpotifyLookup(
     await createTaskJob(SPOTIFY_SIMILAR_LOOKUP_TASK, userId, {
       taskOptions: {
         similarProvider: input.similarProvider,
+        ...(input.playlistMatch && { playlistMatch: input.playlistMatch }),
         kind: 'track',
         itemId: input.itemId,
         originJobId: input.originJobId,
@@ -913,6 +922,8 @@ export async function runLastfmSpotifyLookup(
 ): Promise<TaskJobResult> {
   try {
     const options = LastfmSpotifyLookupOptionsSchema.parse(input)
+    if (options.playlistMatch)
+      await claimPlaylistMatch(context.jobId, options.playlistMatch)
     const now = new Date()
     await context.assertActive()
     const retried = new Map<string, LastfmMusicBrainzOutcome>()
@@ -1004,7 +1015,7 @@ export async function runLastfmSpotifyLookup(
             if ('code' in step) {
               const match = await searchSimilarCode(context, search, {
                 kind: 'track',
-                itemId: options.itemId,
+                itemId: options.playlistMatch ? null : options.itemId,
                 key: step.code,
                 code: step.code,
               })
@@ -1080,6 +1091,8 @@ export async function runLastfmSonovaultLookup(
 ): Promise<TaskJobResult> {
   try {
     const options = LastfmSonovaultLookupOptionsSchema.parse(input)
+    if (options.playlistMatch)
+      await claimPlaylistMatch(context.jobId, options.playlistMatch)
     await context.assertActive()
     await context.activity(SONOVAULT_SIMILAR_STAGE, {
       total: options.tracks.length,
@@ -1088,10 +1101,12 @@ export async function runLastfmSonovaultLookup(
     const mapping = await mapSimilarTracksThroughSonovault(context, {
       userId: context.requestedByUserId,
       itemId: options.itemId,
+      playlist: Boolean(options.playlistMatch),
       tracks: options.tracks,
       queueSpotify: (codes) =>
         queueSpotifyLookup(context.requestedByUserId, {
           similarProvider: options.similarProvider,
+          playlistMatch: options.playlistMatch,
           itemId: options.itemId,
           originJobId: context.jobId,
           codes,

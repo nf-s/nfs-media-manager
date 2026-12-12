@@ -321,7 +321,7 @@ export async function lookUpSimilarRows(
 }
 
 /** The ISRCs, in their stored form, and Last.fm paths a lookup job holds. */
-function lookupJobKeys(options: unknown) {
+export function lookupJobKeys(options: unknown) {
   const keys = LookupJobKeysSchema.safeParse(options).data
   if (!keys) return null
   return {
@@ -334,7 +334,7 @@ function lookupJobKeys(options: unknown) {
   }
 }
 
-const lookupTasks = sql`${scrapeJob.options}->>'task' in (${SPOTIFY_SIMILAR_LOOKUP_TASK}, ${SONOVAULT_SIMILAR_LOOKUP_TASK})`
+export const lookupTasks = sql`${scrapeJob.options}->>'task' in (${SPOTIFY_SIMILAR_LOOKUP_TASK}, ${SONOVAULT_SIMILAR_LOOKUP_TASK})`
 /** A Match click's job, as opposed to a TIDAL or Last.fm read's. */
 const ExploreJobSchema = z.object({ similarProvider: z.literal('explore') })
 

@@ -28,6 +28,7 @@ import {
 } from '@repo/schemas/similar-explore'
 import {
   LASTFM_HOP_MIN_LISTS,
+  SIMILAR_LOOKUP_ROW_LIMIT,
   similarNameKey,
   type LastfmSuggestion,
   type SimilarProvider,
@@ -45,6 +46,7 @@ import {
 } from '@/schemas/db'
 import { createTaskJob, type TaskJobContext, type TaskJobResult } from './jobs'
 import { lastfmTrackPath } from './lastfm-similar'
+import { playlistMatchJobs } from './playlist-match-jobs'
 import { readLastfmTrackTargets } from './lastfm-track-facts'
 import { getPlaylistMembership } from './playlist-directory'
 import { publicPlaylistEntries } from './playlist-members'
@@ -218,6 +220,7 @@ async function playlistEntries(id: string, userId: string | null) {
     return {
       id: summary.id,
       title: summary.name,
+      version: publicVersion,
       entries: publicVersion
         ? await publicEntries(summary.id, publicVersion)
         : [],
@@ -376,6 +379,8 @@ async function explorePlan(
   return {
     id: playlist.id,
     title: playlist.title,
+    version: 'version' in playlist ? playlist.version : null,
+    entries: playlist.entries,
     tracks,
     tidalLists,
     lastfmLists,
@@ -769,20 +774,71 @@ async function presentRows(
   })
 }
 
+/** Rank and slice before mapping. Removing a mapped playlist member cannot admit rank 101. */
+export async function playlistMatchPage(
+  params: z.input<typeof PlaylistExploreParamsSchema>,
+  userId: string,
+) {
+  const { kind, id } = PlaylistExploreParamsSchema.parse(params)
+  const plan = await explorePlan(kind, id, userId)
+  const [identity, tidal, lastfm] = await Promise.all([
+    playlistIdentity(plan),
+    latestExploreJob('tidal', kind, plan.id),
+    latestExploreJob('lastfm', kind, plan.id),
+  ])
+  if (
+    [tidal, lastfm].some(
+      ({ job }) => job?.status === 'queued' || job?.status === 'running',
+    )
+  )
+    throw new ServerError({
+      statusCode: 409,
+      message:
+        'Wait for the playlist lists to finish reading, then check the cost again.',
+    })
+  const page = rankSuggestions(plan, identity).slice(
+    0,
+    SIMILAR_LOOKUP_ROW_LIMIT,
+  )
+  return {
+    kind,
+    id: plan.id,
+    title: plan.title,
+    version: plan.version,
+    // Reading deduplicates tracks. Confirmation must also bind repeated
+    // positions in the actual playlist, even when the ranks are unchanged.
+    entries: plan.entries.map(({ position, trackId }) => [position, trackId]),
+    seeds: plan.tracks.map((track) => [
+      track.position,
+      track.trackId,
+      track.tidalKey,
+      track.lastfmRequest?.key,
+      track.isrc,
+    ]),
+    ranks: page.map(({ tidal, lastfm }) => [
+      tidal?.tidalId,
+      lastfm?.lastfmPath,
+    ]),
+    rows: await presentRows(page, identity, false),
+  }
+}
+
 async function answer(
   kind: PlaylistExploreKind,
   plan: Plan,
   query: Partial<PlaylistExploreQuery>,
+  userId: string | null,
 ): Promise<PlaylistExplore> {
   const { page, size, browse } = {
     ...PlaylistExploreQuerySchema.parse({}),
     ...query,
   }
-  const [tidalJob, lastfmJob, budget, identity] = await Promise.all([
+  const [tidalJob, lastfmJob, budget, identity, matchJobs] = await Promise.all([
     latestExploreJob('tidal', kind, plan.id),
     latestExploreJob('lastfm', kind, plan.id),
     lastfmBudget(),
     playlistIdentity(plan),
+    userId ? playlistMatchJobs({ kind, id: plan.id }, userId) : [],
   ])
   const ranked = rankSuggestions(plan, identity)
   const rows = await presentRows(
@@ -793,6 +849,7 @@ async function answer(
   return PlaylistExploreSchema.parse({
     kind,
     playlistId: plan.id,
+    ...(matchJobs.length ? { matchJobs } : {}),
     tracks: plan.tracks.map(
       ({ trackId, title, artists, position, tidal, lastfm }) => ({
         trackId,
@@ -822,7 +879,7 @@ export async function getPlaylistExplore(
   userId: string | null = null,
 ): Promise<PlaylistExplore> {
   const { kind, id } = PlaylistExploreParamsSchema.parse(params)
-  return answer(kind, await explorePlan(kind, id, userId), query)
+  return answer(kind, await explorePlan(kind, id, userId), query, userId)
 }
 
 /**
@@ -847,5 +904,5 @@ export async function readPlaylistExplore(
       taskOptions: { playlistKind: kind, playlistId: plan.id },
     }).catch((error: unknown) => refused.push(error))
   if (refused.length) throw refused[0]
-  return answer(kind, plan, {})
+  return answer(kind, plan, {}, userId)
 }

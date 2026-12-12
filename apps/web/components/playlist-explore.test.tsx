@@ -137,6 +137,54 @@ test('Evidence counts distinct playlist tracks and lists both provider positions
   assert.doesNotMatch(html, /Duo – First/)
 })
 
+test('Playlist Explore quotes show eligible rows, skipped reasons and the fallback ceiling', () => {
+  const quote = {
+    rows: 3,
+    skipped: 7,
+    sonovault: 2,
+    spotify: 1,
+    spotifyMax: 3,
+    catalogueMax: 4,
+    issuedAt: 1,
+    signature: 'a'.repeat(64),
+    skips: {
+      matched: 1,
+      pending: 1,
+      core: 1,
+      recent: 1,
+      ambiguous: 1,
+      unavailable: 1,
+      duplicate: 1,
+    },
+  }
+  const html = renderToStaticMarkup(<explore.PlaylistMatchCost quote={quote} />)
+  assert.match(html, /3 unplayable suggestions in ranks 1–100/)
+  assert.match(
+    html,
+    /1 already matched .*1 in Core.*1 pending.*1 recent miss.*1 ambiguous library match.*1 without search details.*1 duplicate/,
+  )
+  assert.match(html, /Sonovault 2 credits · Spotify 1 to 3 searches/)
+  assert.match(
+    html,
+    /Up to 4 catalogue requests including Spotify fallback, plus authentication/,
+  )
+  assert.doesNotMatch(html, /aaaaa/)
+  const empty = renderToStaticMarkup(
+    <explore.PlaylistMatchCost
+      quote={{
+        ...quote,
+        rows: 0,
+        sonovault: 0,
+        spotify: 0,
+        spotifyMax: 0,
+        catalogueMax: 0,
+      }}
+    />,
+  )
+  assert.match(empty, /Nothing to look up/)
+  assert.doesNotMatch(empty, /catalogue requests/)
+})
+
 test('Playlist Explore validates ranked page numbers independently of Browse', () => {
   for (const value of ['0', 'NaN', '1.5', '1001'])
     assert.equal(

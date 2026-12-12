@@ -2,6 +2,9 @@ import { z } from 'zod'
 import { ProviderRequestBudgetSchema } from './provider'
 import {
   LastfmSimilarItemSchema,
+  SimilarLookupPlanSchema,
+  SIMILAR_LOOKUP_ROW_LIMIT,
+  TIDAL_SIMILAR_LIMIT,
   TidalSimilarItemSchema,
   TidalSimilarJobSchema,
   TidalSimilarQuerySchema,
@@ -38,6 +41,13 @@ export const PlaylistExploreParamsSchema = z.object({
   id: z.string().trim().min(1).max(200),
 })
 export type PlaylistExploreParams = z.infer<typeof PlaylistExploreParamsSchema>
+
+/** Identifies one confirmed match and its batches, without storing the quote. */
+export const PlaylistMatchScopeSchema = PlaylistExploreParamsSchema.extend({
+  receipt: z.string().regex(/^[a-f0-9]{64}$/),
+  title: z.string().max(500),
+})
+export type PlaylistMatchScope = z.infer<typeof PlaylistMatchScopeSchema>
 
 export const PlaylistExploreQuerySchema = TidalSimilarQuerySchema.extend({
   page: z.coerce.number().int().min(1).max(1000).default(1),
@@ -124,6 +134,39 @@ export const PlaylistExploreRowSchema = z.object({
 })
 export type PlaylistExploreRow = z.infer<typeof PlaylistExploreRowSchema>
 
+/** One confirmation covers at most one lookup per ranked suggestion, including fallback. */
+export const PLAYLIST_MATCH_REQUEST_LIMIT =
+  SIMILAR_LOOKUP_ROW_LIMIT +
+  Math.ceil(SIMILAR_LOOKUP_ROW_LIMIT / TIDAL_SIMILAR_LIMIT)
+
+export const PlaylistMatchQuoteSchema = SimilarLookupPlanSchema.extend({
+  rows: count.max(SIMILAR_LOOKUP_ROW_LIMIT),
+  skipped: count.max(SIMILAR_LOOKUP_ROW_LIMIT),
+  sonovault: count.max(SIMILAR_LOOKUP_ROW_LIMIT),
+  spotify: count.max(SIMILAR_LOOKUP_ROW_LIMIT),
+  spotifyMax: count.max(SIMILAR_LOOKUP_ROW_LIMIT),
+  skips: z.strictObject({
+    matched: count,
+    pending: count,
+    core: count,
+    recent: count,
+    ambiguous: count,
+    unavailable: count,
+    duplicate: count,
+  }),
+  catalogueMax: count.max(PLAYLIST_MATCH_REQUEST_LIMIT),
+  issuedAt: count,
+  signature: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict()
+export type PlaylistMatchQuote = z.infer<typeof PlaylistMatchQuoteSchema>
+
+export const PlaylistMatchJobSchema = TidalSimilarJobSchema.extend({
+  provider: z.enum(['sonovault', 'spotify']),
+  progress: PlaylistExploreSourceSchema.shape.progress,
+})
+export const PlaylistMatchJobsSchema = z.array(PlaylistMatchJobSchema)
+export type PlaylistMatchJob = z.infer<typeof PlaylistMatchJobSchema>
+
 /**
  * A playlist's Explore (`GET /playlist-explore/{kind}/{id}`), from stored
  * lists only: the playlist's tracks, each provider's lists and latest read,
@@ -132,6 +175,7 @@ export type PlaylistExploreRow = z.infer<typeof PlaylistExploreRowSchema>
 export const PlaylistExploreSchema = z.object({
   kind: PlaylistExploreKindSchema,
   playlistId: z.string(),
+  matchJobs: PlaylistMatchJobsSchema.optional(),
   tracks: z.array(PlaylistExploreTrackSchema),
   tidal: PlaylistExploreSourceSchema,
   lastfm: PlaylistExploreSourceSchema.extend({

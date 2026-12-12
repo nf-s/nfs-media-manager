@@ -3,6 +3,8 @@ import {
   PlaylistExploreParamsSchema,
   PlaylistExploreQuerySchema,
   PlaylistExploreSchema,
+  PlaylistMatchQuoteSchema,
+  PlaylistMatchJobsSchema,
 } from '@repo/schemas/playlist-explore'
 import {
   createOpenAPIApp,
@@ -19,6 +21,10 @@ import {
   getPlaylistExplore,
   readPlaylistExplore,
 } from '@/services/playlist-explore'
+import {
+  matchPlaylistExplore,
+  quotePlaylistExplore,
+} from '@/services/playlist-explore-match'
 
 const app = createOpenAPIApp()
 
@@ -85,6 +91,76 @@ app.openapi(
     generateJsonResponse(
       c,
       await readPlaylistExplore(c.req.valid('param'), requireOwnerUser(c).id),
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'post',
+    path: '/{kind}/{id}/lookup/plan',
+    middleware: [authMiddleware(), mutationOriginMiddleware()],
+    request: { params: PlaylistExploreParamsSchema },
+    responses: {
+      200: {
+        description:
+          'The exact cost of matching eligible suggestions in ranks 1–100. No jobs or provider requests.',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(PlaylistMatchQuoteSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      404: jsonErrorResponse('Playlist not found'),
+      409: jsonErrorResponse('A read is in progress'),
+      422: jsonErrorResponse('Unsupported playlist'),
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await quotePlaylistExplore(c.req.valid('param'), requireOwnerUser(c).id),
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'post',
+    path: '/{kind}/{id}/lookup',
+    middleware: [authMiddleware(), mutationOriginMiddleware()],
+    request: {
+      params: PlaylistExploreParamsSchema,
+      body: {
+        required: true,
+        content: { 'application/json': { schema: PlaylistMatchQuoteSchema } },
+      },
+    },
+    responses: {
+      200: {
+        description: 'Lookup jobs admitted for the confirmed quote',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(PlaylistMatchJobsSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      404: jsonErrorResponse('Playlist not found'),
+      409: jsonErrorResponse('Check the cost again'),
+      422: jsonErrorResponse('Unsupported playlist'),
+      429: jsonErrorResponse('Provider requests are paused'),
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await matchPlaylistExplore(
+        c.req.valid('param'),
+        requireOwnerUser(c).id,
+        c.req.valid('json'),
+      ),
       200,
     ),
 )

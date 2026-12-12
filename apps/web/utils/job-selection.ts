@@ -13,6 +13,7 @@ import {
 import {
   LASTFM_PLAYLIST_EXPLORE_TASK,
   TIDAL_PLAYLIST_EXPLORE_TASK,
+  PlaylistMatchScopeSchema,
 } from '@repo/schemas/playlist-explore'
 import {
   SPOTIFY_PLAYLIST_ADD_ALBUM_TASK,
@@ -309,6 +310,11 @@ export function jobTaskTitle(
     task === SONOVAULT_SIMILAR_LOOKUP_TASK
   ) {
     const spotify = task === SPOTIFY_SIMILAR_LOOKUP_TASK
+    const scope = PlaylistMatchScopeSchema.safeParse(
+      job.options.playlistMatch,
+    ).data
+    if (scope)
+      return named(spotify ? 'Spotify search' : 'Sonovault lookup', scope.title)
     const count = listLength(spotify ? job.options.codes : job.options.tracks)
     const noun = similarNoun(spotify ? job.options.kind : 'track')
     const subject = subjectName(job, null)
@@ -400,6 +406,7 @@ export function unfinishedJobItems(job: Job): number {
 export function canRetryJob(job: Job): boolean {
   return (
     isRetryableJobStatus(job.status) &&
+    !job.options.playlistMatch &&
     !isPlaylistAdditionJob(job) &&
     typeof job.options.retryJobId !== 'string' &&
     (unfinishedJobItems(job) > 0 ||

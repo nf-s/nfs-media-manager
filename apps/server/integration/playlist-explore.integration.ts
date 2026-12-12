@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
+import { z } from 'zod'
 import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
@@ -21,6 +22,14 @@ import { lastfmPlugin } from '@/plugins/builtin/lastfm'
 import { sonovaultPlugin } from '@/plugins/builtin/sonovault'
 import { spotifyPlugin } from '@/plugins/builtin/spotify'
 import { tidalPlugin } from '@/plugins/builtin/tidal'
+import {
+  sonovaultBulkFixture,
+  sonovaultLinksFixture,
+  sonovaultMatchedLine,
+  sonovaultMissLine,
+  sonovaultTrackFixture,
+} from '@/plugins/builtin/__tests__/fixtures/sonovault'
+import { spotifyTokenFixture } from '@/plugins/builtin/__tests__/fixtures/spotify'
 import * as schema from '@/schemas/db'
 
 const database = `playlist_explore_${randomUUID().replaceAll('-', '')}`
@@ -39,8 +48,7 @@ vi.mock('@/lib/db', () => ({
     return fixture
   },
 }))
-// Spotify and Sonovault are loaded, so a paid lookup could be sent; the
-// tests show that none is.
+// All four providers are loaded, with every request intercepted below.
 vi.mock('@/plugins/registry', () => ({
   getScrapePlugin: async (id: string) =>
     id === 'tidal'
@@ -85,8 +93,13 @@ vi.mock('@/services/musicbrainz-local/lookup', () => ({
   }),
 }))
 
-import { processQueuedJobById } from '@/services/jobs'
+import { processQueuedJobById, retryJob } from '@/services/jobs'
+import {
+  matchPlaylistExplore,
+  quotePlaylistExplore,
+} from '@/services/playlist-explore-match'
 import { playlistChoiceId } from '@/services/public-playlist-source'
+import { lookUpSimilarRows } from '@/services/similar-lookup'
 import { lastfmTrackPath } from '@/services/lastfm-similar'
 import {
   getPlaylistExplore,
@@ -369,6 +382,8 @@ const hosts = () => [...new Set(urls().map(({ hostname }) => hostname))].sort()
 
 let tidalMinTimeMs = 0
 let lastfmMinTimeMs = 0
+const sonovaultMinTimeMs = sonovaultPlugin.manifest.rateLimit.minTimeMs
+const spotifyMinTimeMs = spotifyPlugin.manifest.rateLimit.minTimeMs
 beforeAll(async () => {
   vi.stubGlobal('fetch', request)
   // Request spacing has its own tests.
@@ -376,6 +391,8 @@ beforeAll(async () => {
   lastfmMinTimeMs = lastfmPlugin.manifest.rateLimit.minTimeMs
   tidalPlugin.manifest.rateLimit.minTimeMs = 0
   lastfmPlugin.manifest.rateLimit.minTimeMs = 0
+  sonovaultPlugin.manifest.rateLimit.minTimeMs = 0
+  spotifyPlugin.manifest.rateLimit.minTimeMs = 0
   await admin.connect()
   await admin.query(`create database ${database}`)
   await migrate(fixture, { migrationsFolder: './drizzle' })
@@ -387,6 +404,8 @@ beforeAll(async () => {
 afterAll(async () => {
   tidalPlugin.manifest.rateLimit.minTimeMs = tidalMinTimeMs
   lastfmPlugin.manifest.rateLimit.minTimeMs = lastfmMinTimeMs
+  sonovaultPlugin.manifest.rateLimit.minTimeMs = sonovaultMinTimeMs
+  spotifyPlugin.manifest.rateLimit.minTimeMs = spotifyMinTimeMs
   await pool.end()
   await admin.query(`drop database if exists ${database}`)
   await admin.end()
@@ -402,6 +421,8 @@ beforeEach(async () => {
   await fixture.delete(schema.similarBranchList)
   await fixture.delete(schema.tidalSimilar)
   await fixture.delete(schema.scrapeJob)
+  await fixture.delete(schema.spotifyCodeLookup)
+  await fixture.delete(schema.providerResponse)
   await fixture.delete(schema.libraryPlaylist)
   await fixture.delete(schema.catalogObservation)
   await fixture.delete(schema.playlist)
@@ -412,6 +433,446 @@ beforeEach(async () => {
 })
 
 const appParams = (id: string) => ({ kind: 'library-playlist' as const, id })
+
+const matchParams = appParams('match')
+const candidate = (n: number) =>
+  tidalItem(suggestionId(n), `Candidate ${n}`, {
+    code: `QZFX2${String(n).padStart(7, '0')}`,
+  })
+
+async function matchingList(items: TidalSuggestion[]) {
+  await playlistTrack(1)
+  await appPlaylist(matchParams.id, ['track-1'])
+  await storeBranch('tidal', tidalOf(1), items)
+}
+
+it('quotes do not queue, and changing owner, scope, price, identity or rank requires another confirmation', async () => {
+  await matchingList([candidate(1), candidate(2)])
+  await appPlaylist('other', ['track-1'])
+  const quote = await quotePlaylistExplore(matchParams, userId)
+  expect(quote).toMatchObject({
+    rows: 2,
+    sonovault: 2,
+    spotify: 0,
+    spotifyMax: 2,
+    catalogueMax: 3,
+  })
+  const stale = { response: { statusCode: 409 } }
+  await expect(
+    matchPlaylistExplore(matchParams, 'another-owner', quote),
+  ).rejects.toMatchObject(stale)
+  await expect(
+    matchPlaylistExplore(appParams('other'), userId, quote),
+  ).rejects.toMatchObject(stale)
+  await expect(
+    matchPlaylistExplore(matchParams, userId, { ...quote, sonovault: 1 }),
+  ).rejects.toMatchObject(stale)
+  await expect(
+    matchPlaylistExplore(matchParams, userId, { ...quote, catalogueMax: 4 }),
+  ).rejects.toMatchObject(stale)
+  await expect(
+    matchPlaylistExplore(matchParams, userId, {
+      ...quote,
+      issuedAt: Date.now() - 301000,
+    }),
+  ).rejects.toMatchObject(stale)
+  await expect(
+    matchPlaylistExplore(matchParams, userId, {
+      ...quote,
+      signature: '0'.repeat(64),
+    }),
+  ).rejects.toMatchObject(stale)
+  for (const order of [
+    [2, 1],
+    [1, 3],
+    [1, 2, 3],
+  ]) {
+    await fixture.delete(schema.similarBranchList)
+    await storeBranch('tidal', tidalOf(1), order.map(candidate))
+    await expect(
+      matchPlaylistExplore(matchParams, userId, quote),
+    ).rejects.toMatchObject(stale)
+  }
+  expect(await jobs()).toEqual([])
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('skips an earlier Track Explore job and its pending Spotify fallback on another seed', async () => {
+  const item = candidate(1)
+  await matchingList([item])
+  await playlistTrack(2)
+  await storeList('track-2', 'tidal', [item])
+  const quote = await quotePlaylistExplore(matchParams, userId)
+  const { batches, searches } = matchRequests()
+  const track = await lookUpSimilarRows(userId, {
+    id: 'track-2',
+    rows: [{ provider: 'tidal', key: item.tidalId }],
+  })
+  const [job] = track.jobs
+  if (!job) throw new Error('Expected a track job')
+  const pending = { rows: 0, skips: { pending: 1 } }
+  expect(await quotePlaylistExplore(matchParams, userId)).toMatchObject(pending)
+  await expect(
+    matchPlaylistExplore(matchParams, userId, quote),
+  ).rejects.toMatchObject({ response: { statusCode: 409 } })
+  await run(job.jobId, 'sonovault')
+  expect(await quotePlaylistExplore(matchParams, userId)).toMatchObject(pending)
+  expect(batches).toEqual([[item.code]])
+  expect(searches).toEqual([])
+  expect((await jobs()).map((job) => job.provider)).toEqual([
+    'sonovault',
+    'spotify',
+  ])
+})
+
+it('does not admit replayed or simultaneous overlapping confirmations', async () => {
+  await matchingList([candidate(1)])
+  const first = await quotePlaylistExplore(matchParams, userId)
+  const other = await quotePlaylistExplore(matchParams, userId)
+  await appPlaylist('shared', ['track-1'])
+  const shared = await quotePlaylistExplore(appParams('shared'), userId)
+  const attempts = await Promise.allSettled(
+    [first, first, other].map((quote) =>
+      matchPlaylistExplore(matchParams, userId, quote),
+    ),
+  )
+  expect(attempts.filter(({ status }) => status === 'fulfilled')).toHaveLength(
+    1,
+  )
+  expect(await jobs()).toHaveLength(1)
+  expect(await quotePlaylistExplore(matchParams, userId)).toMatchObject({
+    rows: 0,
+    skips: { pending: 1 },
+  })
+  await expect(
+    matchPlaylistExplore(appParams('shared'), userId, shared),
+  ).rejects.toMatchObject({ response: { statusCode: 409 } })
+  expect(await quotePlaylistExplore(appParams('shared'), userId)).toMatchObject(
+    { rows: 0, skips: { pending: 1 } },
+  )
+  await expect(
+    matchPlaylistExplore(matchParams, userId, first),
+  ).rejects.toMatchObject({ response: { statusCode: 409 } })
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('fails closed during admission contention and refuses the old quote after a playlist edit', async () => {
+  await matchingList([candidate(1)])
+  const quote = await quotePlaylistExplore(matchParams, userId)
+  await playlistTrack(2)
+  await fixture.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(614104)`)
+    await tx.insert(schema.libraryPlaylistEntry).values({
+      id: 'added',
+      playlistId: matchParams.id,
+      position: 2,
+      mediaItemId: 'track-2',
+      batchId: 'fixture-batch',
+    })
+    await expect(
+      matchPlaylistExplore(matchParams, userId, quote),
+    ).rejects.toMatchObject({ response: { statusCode: 409 } })
+  })
+  await expect(
+    matchPlaylistExplore(matchParams, userId, quote),
+  ).rejects.toMatchObject({ response: { statusCode: 409 } })
+  expect(await jobs()).toEqual([])
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('invalidates a quote when an existing track is repeated without changing the ranks', async () => {
+  await matchingList([candidate(1)])
+  const quote = await quotePlaylistExplore(matchParams, userId)
+  await fixture.insert(schema.libraryPlaylistEntry).values({
+    id: 'repeat',
+    playlistId: matchParams.id,
+    position: 2,
+    mediaItemId: 'track-1',
+    batchId: 'repeat-batch',
+  })
+  expect(await quotePlaylistExplore(matchParams, userId)).toMatchObject({
+    rows: 1,
+    sonovault: 1,
+  })
+  await expect(
+    matchPlaylistExplore(matchParams, userId, quote),
+  ).rejects.toMatchObject({ response: { statusCode: 409 } })
+  expect(await jobs()).toEqual([])
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('does not call an ambiguous library ISRC a recent miss when no search has run', async () => {
+  await matchingList([candidate(1)])
+  for (const id of ['copy-one', 'copy-two']) {
+    await track(id, 'Candidate 1', 'Branch Band')
+    await reference(id, 'spotify', 'isrc', 'QZFX20000001')
+  }
+  expect(await quotePlaylistExplore(matchParams, userId)).toMatchObject({
+    rows: 0,
+    skips: { recent: 0, ambiguous: 1 },
+  })
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('follows the owner’s latest confirmation, even when an earlier fallback starts later', async () => {
+  await matchingList([candidate(1)])
+  matchRequests()
+  const confirm = async () =>
+    matchPlaylistExplore(
+      matchParams,
+      userId,
+      await quotePlaylistExplore(matchParams, userId),
+    )
+  const [first] = await confirm()
+  if (!first) throw new Error('Expected a queued match')
+  await fixture.delete(schema.similarBranchList)
+  await storeBranch('tidal', tidalOf(1), [candidate(1), candidate(2)])
+  const latest = await confirm()
+  await run(first.jobId, first.provider)
+  expect(
+    (await jobs()).filter((job) => job.provider === 'spotify'),
+  ).toHaveLength(1)
+  expect((await getPlaylistExplore(matchParams, {}, userId)).matchJobs).toEqual(
+    latest,
+  )
+  expect(
+    (await getPlaylistExplore(matchParams, {}, 'other')).matchJobs,
+  ).toBeUndefined()
+})
+
+async function fullPage(extra = false) {
+  const seeds = range(1, extra ? 6 : 5)
+  for (const n of seeds) {
+    await playlistTrack(n)
+    const items =
+      n === 6 ? [candidate(101)] : range(20 * n - 19, 20 * n).map(candidate)
+    if (extra && n === 1) items[0] = { ...candidate(1), code: null }
+    await storeBranch('tidal', tidalOf(n), items)
+  }
+  await appPlaylist(
+    matchParams.id,
+    seeds.map((n) => 'track-' + n),
+  )
+}
+
+const matchRequests = (outcome?: 'rate' | 'disconnect' | 'hit') => {
+  const batches: string[][] = []
+  const searches: string[] = []
+  request.mockImplementation(async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input))
+    if (
+      url.hostname === 'api.sonovault.now' &&
+      url.pathname === '/v1/tracks/resolve'
+    ) {
+      const { items } = z
+        .object({ items: z.array(z.string()) })
+        .parse(JSON.parse(String(init?.body)))
+      batches.push(items)
+      if (outcome === 'rate') return rateLimited()
+      return Response.json(
+        sonovaultBulkFixture(
+          items.map((code) =>
+            outcome === 'hit'
+              ? sonovaultMatchedLine(
+                  code,
+                  sonovaultTrackFixture(1, {
+                    title: 'Candidate 1',
+                    duration: 200,
+                    isrc: code,
+                  }),
+                  sonovaultLinksFixture(1, 'fixturespotify00000001'),
+                )
+              : sonovaultMissLine(code),
+          ),
+          31000,
+        ),
+      )
+    }
+    if (url.hostname === 'accounts.spotify.com')
+      return Response.json(spotifyTokenFixture)
+    if (url.hostname === 'api.spotify.com' && url.pathname === '/v1/search') {
+      searches.push(url.searchParams.get('q') ?? '')
+      if (outcome === 'disconnect') throw new Error('Offline test interrupted')
+      return Response.json({ tracks: { items: [], offset: 0, total: 0 } })
+    }
+    throw new Error('Unexpected request during matching')
+  })
+  return { batches, searches }
+}
+
+async function finishMatches() {
+  for (const provider of ['sonovault', 'spotify']) {
+    for (const job of await jobs()) {
+      if (job.provider === provider && job.status === 'queued')
+        await run(job.id, provider)
+    }
+  }
+}
+
+it('keeps a saved library track out of the batch, shows a hit and never searches it again', async () => {
+  await matchingList([candidate(1), candidate(2)])
+  await track('owned', 'Candidate 2', 'Branch Band')
+  await reference('owned', 'tidal', 'track', suggestionId(2))
+  const { batches, searches } = matchRequests('hit')
+  const quote = await quotePlaylistExplore(matchParams, userId)
+  expect(quote).toMatchObject({ rows: 1, sonovault: 1, catalogueMax: 2 })
+  await matchPlaylistExplore(matchParams, userId, quote)
+  await finishMatches()
+  const answer = await getPlaylistExplore(matchParams, { browse: true }, userId)
+  expect(answer.rows[0]?.tidal?.spotify?.spotifyId).toBe(
+    'fixturespotify00000001',
+  )
+  expect(answer.rows[0]?.evidence.tidal).toEqual([{ track: 0, position: 1 }])
+  const done = await quotePlaylistExplore(matchParams, userId)
+  expect(done).toMatchObject({ rows: 0, skipped: 2 })
+  await expect(
+    matchPlaylistExplore(matchParams, userId, done),
+  ).rejects.toMatchObject({ response: { statusCode: 409 } })
+  expect(batches).toEqual([[candidate(1).code]])
+  expect(searches).toEqual([])
+})
+
+it('bounds every fallback at the quoted price through the real job runners', async () => {
+  await fullPage()
+  const { batches, searches } = matchRequests()
+  const quote = await quotePlaylistExplore(matchParams, userId)
+  expect(quote).toMatchObject({
+    rows: 100,
+    sonovault: 100,
+    spotify: 0,
+    spotifyMax: 100,
+    catalogueMax: 105,
+  })
+  const queued = await matchPlaylistExplore(matchParams, userId, quote)
+  expect(queued).toHaveLength(5)
+  expect(request).not.toHaveBeenCalled()
+  await finishMatches()
+  expect(batches.map((items) => items.length)).toEqual([20, 20, 20, 20, 20])
+  expect(new Set(batches.flat()).size).toBe(100)
+  expect(searches.sort()).toEqual(
+    batches
+      .flat()
+      .map((code) => 'isrc:' + code)
+      .sort(),
+  )
+  expect(batches.length + searches.length).toBe(quote.catalogueMax)
+  const answer = await getPlaylistExplore(matchParams, {}, userId)
+  expect(answer.matchJobs).toHaveLength(10)
+  expect(await quotePlaylistExplore(matchParams, userId)).toMatchObject({
+    rows: 0,
+    skips: { recent: 100 },
+  })
+}, 60000)
+
+it('prices Spotify directly when Sonovault is paused and refuses a changed provider split', async () => {
+  await matchingList([candidate(1)])
+  const first = await quotePlaylistExplore(matchParams, userId)
+  await fixture
+    .insert(schema.providerRequestState)
+    .values({ provider: 'sonovault', halted: true })
+  await expect(
+    matchPlaylistExplore(matchParams, userId, first),
+  ).rejects.toMatchObject({ response: { statusCode: 409 } })
+  const direct = await quotePlaylistExplore(matchParams, userId)
+  expect(direct).toMatchObject({
+    rows: 1,
+    sonovault: 0,
+    spotify: 1,
+    spotifyMax: 1,
+    catalogueMax: 1,
+  })
+  const { batches, searches } = matchRequests()
+  await matchPlaylistExplore(matchParams, userId, direct)
+  await finishMatches()
+  expect(batches).toEqual([])
+  expect(searches).toEqual(['isrc:' + candidate(1).code])
+})
+
+it('leaves a skipped rank empty even when rank 101 has a usable code', async () => {
+  await fullPage(true)
+  const last = await getPlaylistExplore(matchParams, { page: 2, size: 100 })
+  expect(last.rows).toHaveLength(1)
+  const quote = await quotePlaylistExplore(matchParams, userId)
+  expect(quote).toMatchObject({
+    rows: 99,
+    sonovault: 99,
+    skips: { unavailable: 1 },
+  })
+  await matchPlaylistExplore(matchParams, userId, quote)
+  const held = await fixture
+    .select({ options: schema.scrapeJob.options })
+    .from(schema.scrapeJob)
+  expect(
+    held.flatMap((job) =>
+      z
+        .array(z.object({ code: z.string() }))
+        .parse(job.options.tracks)
+        .map((track) => track.code),
+    ),
+  ).not.toContain(last.rows[0]?.tidal?.code)
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('deduplicates recording identities and includes direct name searches in the same approval', async () => {
+  const name = lastfmItem('Test Band', 'Direct')
+  for (const n of [1, 2, 3]) {
+    await playlistTrack(n)
+    await storeBranch('lastfm', lastfmKey(n), [name])
+    await storeBranch('tidal', tidalOf(n), [
+      candidate(1),
+      { ...candidate(1), tidalId: suggestionId(4) },
+    ])
+  }
+  await appPlaylist(matchParams.id, ['track-1', 'track-2', 'track-3'])
+  const { batches, searches } = matchRequests()
+  const quote = await quotePlaylistExplore(matchParams, userId)
+  expect(quote).toMatchObject({
+    rows: 2,
+    sonovault: 1,
+    spotify: 1,
+    spotifyMax: 2,
+    catalogueMax: 3,
+  })
+  await matchPlaylistExplore(matchParams, userId, quote)
+  expect(await quotePlaylistExplore(matchParams, userId)).toMatchObject({
+    rows: 0,
+    skips: { pending: 2 },
+  })
+  await finishMatches()
+  expect(batches).toEqual([[candidate(1).code]])
+  expect(searches).toHaveLength(2)
+})
+
+it.each<'rate' | 'disconnect'>(['rate', 'disconnect'])(
+  'does not repeat a paid batch after %s, job retry or worker recovery',
+  async (failure) => {
+    await matchingList([candidate(1)])
+    const { batches, searches } = matchRequests(failure)
+    const quote = await quotePlaylistExplore(matchParams, userId)
+    await matchPlaylistExplore(matchParams, userId, quote)
+    await finishMatches()
+    expect(batches).toHaveLength(1)
+    expect(searches.length).toBeLessThanOrEqual(1)
+    if (failure === 'disconnect') expect(searches).toHaveLength(1)
+    const count = request.mock.calls.length
+    const previous = await jobs()
+    for (const job of previous) {
+      await expect(retryJob(job.id, userId, false)).rejects.toMatchObject({
+        response: { statusCode: 409 },
+      })
+      await fixture
+        .update(schema.scrapeJob)
+        .set({ status: 'queued' })
+        .where(eq(schema.scrapeJob.id, job.id))
+      await run(job.id, job.provider)
+    }
+    await expect(
+      matchPlaylistExplore(matchParams, userId, quote),
+    ).rejects.toMatchObject({ response: { statusCode: 409 } })
+    expect(await jobs()).toHaveLength(previous.length)
+    expect(request).toHaveBeenCalledTimes(count)
+  },
+)
 
 it('opens without a provider request or a job and counts each list as missing or skipped', async () => {
   await playlistTrack(1)
@@ -772,6 +1233,11 @@ it('reads an imported playlist the same way', async () => {
   const after = await getPlaylistExplore(params)
   expect(after.tidal).toMatchObject({ read: 1, missing: 0, skipped: 1 })
   expect(after.lastfm).toMatchObject({ read: 2, missing: 0 })
+  const count = request.mock.calls.length
+  const quote = await quotePlaylistExplore(params, userId)
+  expect(quote).toMatchObject({ rows: 2, sonovault: 2 })
+  expect(await matchPlaylistExplore(params, userId, quote)).toHaveLength(1)
+  expect(request).toHaveBeenCalledTimes(count)
 })
 
 it('reads a public playlist, asking Last.fm for an entry outside the library by its snapshot names', async () => {
@@ -858,6 +1324,26 @@ it('reads a public playlist, asking Last.fm for an entry outside the library by 
     ['read', 'read'],
     ['skipped', 'read'],
   ])
+  const count = request.mock.calls.length
+  const quote = await quotePlaylistExplore(params, userId)
+  expect(quote).toMatchObject({ rows: 2, sonovault: 2 })
+  await fixture
+    .update(schema.catalogObservation)
+    .set({
+      details: sql`jsonb_set(${schema.catalogObservation.details},'{version}','"next-version"')`,
+    })
+    .where(eq(schema.catalogObservation.subjectId, 'public-1'))
+  await expect(
+    matchPlaylistExplore(params, userId, quote),
+  ).rejects.toMatchObject({ response: { statusCode: 409 } })
+  expect(
+    await matchPlaylistExplore(
+      params,
+      userId,
+      await quotePlaylistExplore(params, userId),
+    ),
+  ).toHaveLength(1)
+  expect(request).toHaveBeenCalledTimes(count)
 })
 
 it("reads the snapshot of the owner's chosen provider, not the newest one", async () => {
@@ -960,6 +1446,18 @@ it('refuses a smart playlist with 422', async () => {
   })
   await expect(
     readPlaylistExplore(appParams('smart-1'), userId),
+  ).rejects.toMatchObject({ response: { statusCode: 422 } })
+  await expect(
+    quotePlaylistExplore(appParams('smart-1'), userId),
+  ).rejects.toMatchObject({ response: { statusCode: 422 } })
+  await fixture.insert(schema.libraryPlaylist).values({
+    id: 'albums',
+    type: 'playlist',
+    library: 'albums',
+    name: 'Album list',
+  })
+  await expect(
+    quotePlaylistExplore(appParams('albums'), userId),
   ).rejects.toMatchObject({ response: { statusCode: 422 } })
   expect(await jobs()).toEqual([])
 })

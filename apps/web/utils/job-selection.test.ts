@@ -535,6 +535,28 @@ test('station mix syncs are titled task jobs that resume on retry', () => {
   )
 })
 
+test('Playlist Explore lookup jobs name the playlist and cannot retry a confirmation', () => {
+  const playlistMatch = {
+    kind: 'playlist',
+    id: 'fixture',
+    title: 'Fixture list',
+    receipt: 'a'.repeat(64),
+  }
+  for (const task of [
+    SPOTIFY_SIMILAR_LOOKUP_TASK,
+    SONOVAULT_SIMILAR_LOOKUP_TASK,
+  ]) {
+    const job = { ...failedJob, options: { task, playlistMatch } }
+    assert.equal(canRetryJob(job), false)
+    assert.equal(
+      jobTaskTitle(job),
+      task === SPOTIFY_SIMILAR_LOOKUP_TASK
+        ? 'Spotify search · Fixture list'
+        : 'Sonovault lookup · Fixture list',
+    )
+  }
+})
+
 test('Sonovault and TIDAL task jobs name their action and subject', () => {
   const subject = { title: 'Fixture Song', artists: 'Fixture Band' }
   const trackIds = Array.from({ length: 100 }, (_, index) => `track-${index}`)

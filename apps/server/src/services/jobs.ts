@@ -2480,6 +2480,7 @@ function taskJobRow(
     options.task === MUSICBRAINZ_ID_PASS_TASK ? options.kind : undefined
   // These tasks have no album or film media item scope.
   const nonMediaTask =
+    Boolean(options.playlistMatch) ||
     idPassKind === 'artist' ||
     options.task === SPOTIFY_PLAYLIST_RECONCILIATION_TASK ||
     (options.task === SPOTIFY_PLAYLIST_IMPORT_TASK &&
@@ -2503,8 +2504,9 @@ function taskJobRow(
     options.task === LASTFM_SIMILAR_TASK ||
     options.task === TIDAL_SIMILAR_HOPS_TASK ||
     options.task === LASTFM_SIMILAR_HOPS_TASK ||
-    options.task === SPOTIFY_SIMILAR_LOOKUP_TASK ||
-    options.task === SONOVAULT_SIMILAR_LOOKUP_TASK
+    (!options.playlistMatch &&
+      (options.task === SPOTIFY_SIMILAR_LOOKUP_TASK ||
+        options.task === SONOVAULT_SIMILAR_LOOKUP_TASK))
       ? SimilarScopeSchema.parse(options)
       : null
   const albumLookup =
@@ -2718,6 +2720,11 @@ export async function createTaskJob(
       message: 'Playlist links are queued when the playlist is saved.',
     })
   const input = { ...scheduling.taskOptions }
+  if (scheduling.retryOf && input.playlistMatch)
+    throw new ServerError({
+      statusCode: 409,
+      message: 'Check the cost again in Playlist Explore before matching.',
+    })
   delete input.activity
   delete input.providerReplaySteps
   if (task === SPOTIFY_SAVED_ALBUM_TASK && scheduling.retryOf) {

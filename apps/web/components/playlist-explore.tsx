@@ -4,14 +4,17 @@ import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   PlaylistExploreSchema,
+  PlaylistMatchJobsSchema,
+  PlaylistMatchQuoteSchema,
   type PlaylistExplore,
   type PlaylistExploreSource,
+  type PlaylistMatchQuote,
 } from '@repo/schemas/playlist-explore'
-import { similarItemKey } from '@repo/schemas/tidal'
+import { similarItemKey, SIMILAR_LOOKUP_ROW_LIMIT } from '@repo/schemas/tidal'
 import { Notice, Skeleton, State } from '@repo/ui/components/ds/feedback'
 import { FilterLine } from '@repo/ui/components/ds/toolbar'
 import { Button } from '@repo/ui/components/ui/button'
-import { formatCount } from '@repo/ui/lib/format'
+import { formatCount, formatItemCount } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
 import { detailNetwork, detailRequestSignal } from '@/utils/detail-request'
 import {
@@ -21,7 +24,10 @@ import {
   playlistExploreSize,
 } from '@/utils/playlist-explore'
 import { PLAYLIST_SYNC_POLL_MS } from '@/utils/playlist-sync'
-import type { ExploreEvidence } from '@/utils/similar-explore'
+import {
+  exploreLookupCost,
+  type ExploreEvidence,
+} from '@/utils/similar-explore'
 import { BrowseSelectionDialog } from './browse-selection-dialog'
 import { LibraryAdditionFailures } from './catalog-detail'
 import { useDetailView } from './detail-inspector-context'
@@ -54,6 +60,10 @@ function reading(data: PlaylistExplore | undefined) {
   return (
     isActiveSimilarJob(data?.tidal.job) || isActiveSimilarJob(data?.lastfm.job)
   )
+}
+
+function matching(data: PlaylistExplore | undefined) {
+  return data?.matchJobs?.some(isActiveSimilarJob) ?? false
 }
 
 function ReadStatus({
@@ -123,7 +133,184 @@ export function PlaylistExploreControls({
   )
 }
 
-/** Like Two hops, opening Explore only reads saved results. Only Read lists posts. */
+export function PlaylistMatchCost({ quote }: { quote: PlaylistMatchQuote }) {
+  const { skips } = quote
+  const reasons = [
+    skips.matched &&
+      `${formatCount(skips.matched)} already matched or in the playlist`,
+    skips.core && `${formatCount(skips.core)} in Core`,
+    skips.pending && `${formatCount(skips.pending)} pending`,
+    skips.recent &&
+      formatItemCount(skips.recent, {
+        one: 'recent miss',
+        other: 'recent misses',
+      }),
+    skips.ambiguous &&
+      formatItemCount(skips.ambiguous, {
+        one: 'ambiguous library match',
+        other: 'ambiguous library matches',
+      }),
+    skips.unavailable &&
+      `${formatCount(skips.unavailable)} without search details`,
+    skips.duplicate &&
+      formatItemCount(skips.duplicate, {
+        one: 'duplicate',
+        other: 'duplicates',
+      }),
+  ].filter(Boolean)
+  return (
+    <>
+      <p>
+        {formatItemCount(quote.rows, {
+          one: 'unplayable suggestion',
+          other: 'unplayable suggestions',
+        })}{' '}
+        in ranks 1–{formatCount(SIMILAR_LOOKUP_ROW_LIMIT)}, before filters and
+        sorting.
+      </p>
+      {reasons.length > 0 && (
+        <p className="ds-help">Skipped {reasons.join(' · ')}</p>
+      )}
+      <p>{exploreLookupCost(quote)}</p>
+      {quote.rows > 0 && (
+        <p className="ds-help">
+          Up to{' '}
+          {formatItemCount(quote.catalogueMax, {
+            one: 'catalogue request',
+            other: 'catalogue requests',
+          })}
+          {quote.sonovault > 0 ? ' including Spotify fallback' : ''}, plus
+          authentication. Quote valid for five minutes.
+        </p>
+      )}
+    </>
+  )
+}
+
+function PlaylistMatchAction({
+  data,
+  busy,
+  path,
+  queryKey,
+}: {
+  data: PlaylistExplore
+  busy: boolean
+  path: string
+  queryKey: readonly string[]
+}) {
+  const { apiBaseUrl } = useConfig()
+  const client = useQueryClient()
+  const plan = useMutation({
+    mutationFn: () =>
+      fetchApiData(
+        apiBaseUrl,
+        `${path}/lookup/plan`,
+        PlaylistMatchQuoteSchema,
+        { method: 'POST' },
+      ),
+    retry: false,
+  })
+  const confirm = useMutation({
+    mutationFn: (quote: PlaylistMatchQuote) =>
+      fetchApiData(apiBaseUrl, `${path}/lookup`, PlaylistMatchJobsSchema, {
+        method: 'POST',
+        body: JSON.stringify(quote),
+      }),
+    retry: false,
+    onSuccess: (matchJobs) => {
+      client.setQueriesData<PlaylistExplore>(
+        { queryKey },
+        (saved) => saved && { ...saved, matchJobs },
+      )
+    },
+    onSettled: () => {
+      plan.reset()
+      return client.invalidateQueries({ queryKey })
+    },
+  })
+  const quote = plan.data
+  const disabled =
+    busy ||
+    reading(data) ||
+    matching(data) ||
+    confirm.isPending ||
+    plan.isPending
+  const jobs = data.matchJobs ?? []
+  const failed = jobs.find((job) => job.status === 'failed')
+  if (!data.total && !jobs.length) return null
+  return (
+    <>
+      <FilterLine>
+        <Button
+          size="xs"
+          disabled={disabled || !data.total}
+          onClick={() => {
+            confirm.reset()
+            plan.mutate()
+          }}
+        >
+          {plan.isPending
+            ? 'Checking cost…'
+            : confirm.isError || plan.isError
+              ? 'Check cost again'
+              : 'Match on Spotify'}
+        </Button>
+        {jobs.map(({ progress, ...job }) => {
+          const provider = job.provider === 'spotify' ? 'Spotify' : 'Sonovault'
+          return (
+            <span key={job.jobId} className="ds-actions">
+              {provider}
+              <JobStatusIndicator
+                name={`${provider} playlist match`}
+                job={job}
+                count={
+                  progress
+                    ? `${formatCount(progress.done)} of ${formatCount(progress.total)}`
+                    : undefined
+                }
+              />
+            </span>
+          )
+        })}
+      </FilterLine>
+      {failed && (
+        <Notice tone="danger">
+          {failed.errorMessage ?? 'A match job failed.'} Check the cost again
+          before matching.
+        </Notice>
+      )}
+      {(confirm.error || plan.error) && (
+        <Notice tone="danger">
+          {errorMessage(
+            confirm.error ?? plan.error,
+            'Could not check the match. Check the cost again.',
+          )}
+        </Notice>
+      )}
+      {quote && (
+        <BrowseSelectionDialog
+          title="Match on Spotify"
+          pending={confirm.isPending}
+          onClose={() => plan.reset()}
+        >
+          <PlaylistMatchCost quote={quote} />
+          <FilterLine>
+            <Button disabled={confirm.isPending} onClick={() => plan.reset()}>
+              Cancel
+            </Button>
+            {quote.rows > 0 && (
+              <Button disabled={disabled} onClick={() => confirm.mutate(quote)}>
+                Confirm match
+              </Button>
+            )}
+          </FilterLine>
+        </BrowseSelectionDialog>
+      )}
+    </>
+  )
+}
+
+/** Opening Explore only reads saved results. Reads, quotes and matches need separate clicks. */
 export default function PlaylistExploreView({
   target,
   name,
@@ -154,7 +341,9 @@ export default function PlaylistExploreView({
       ),
     retry: false,
     refetchInterval: ({ state }) =>
-      reading(state.data) ? PLAYLIST_SYNC_POLL_MS : false,
+      reading(state.data) || matching(state.data)
+        ? PLAYLIST_SYNC_POLL_MS
+        : false,
   })
   const read = useMutation({
     mutationFn: () =>
@@ -205,8 +394,15 @@ export default function PlaylistExploreView({
     <>
       <PlaylistExploreControls
         data={data}
-        busy={read.isPending || query.isRefetchError}
+        busy={read.isPending || query.isRefetchError || matching(data)}
         onRead={() => read.mutate()}
+      />
+      <PlaylistMatchAction
+        key={`${path}:${page}`}
+        data={data}
+        busy={read.isPending || query.isRefetchError}
+        path={path}
+        queryKey={key}
       />
       {query.isRefetchError && (
         <Notice tone="danger" action={retry}>

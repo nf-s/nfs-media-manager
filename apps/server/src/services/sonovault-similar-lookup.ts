@@ -400,6 +400,8 @@ export async function mapSimilarTracksThroughSonovault(
   input: {
     userId: string | null
     itemId: string
+    /** Playlist matches have no seed track for a catalogue observation. */
+    playlist?: boolean
     tracks: readonly SimilarTrackCheck[]
     /** Existing Spotify matches and recent misses do not need remapping. */
     spotifyCodes?: ReadonlySet<string>
@@ -410,7 +412,7 @@ export async function mapSimilarTracksThroughSonovault(
   const lookup = await lookupSimilarTracksOnSonovault(
     context,
     input.tracks,
-    input.itemId,
+    input.playlist ? undefined : input.itemId,
   )
   const needsSpotify = (isrc: string) => input.spotifyCodes?.has(isrc) ?? true
   const queueSpotify =

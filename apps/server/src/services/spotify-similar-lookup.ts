@@ -203,7 +203,8 @@ export async function searchSimilarCode(
   search: CatalogSearch,
   input: {
     kind: TidalSimilarKind
-    itemId: string
+    /** Null for a playlist lookup with no seed track. */
+    itemId: string | null
     key: string
     code: string
   },
@@ -216,7 +217,7 @@ export async function searchSimilarCode(
     token,
     args,
     async (candidates) => {
-      if (!candidates.length) return
+      if (!itemId || !candidates.length) return
       await context.assertActive()
       await db.transaction(async (tx) => {
         const responseId = await latestCatalogResponseId(
@@ -340,7 +341,7 @@ export async function searchSimilarCode(
   await context.assertActive()
   await storeSpotifyCodeLookup({
     kind,
-    itemId,
+    ...(itemId && { itemId }),
     key,
     match,
     jobId: context.jobId,
