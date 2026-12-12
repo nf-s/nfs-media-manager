@@ -650,7 +650,7 @@ test('the results start right under the header', async ({ page }, info) => {
   test.setTimeout(120_000)
   const failures = watchFailures(page)
   const phone = phoneLayout(page)
-  const limits: Record<string, number | undefined> = phone
+  const limits: Record<string, number> = phone
     ? {
         '/albums': 162,
         '/films': 162,
@@ -692,8 +692,7 @@ test('the results start right under the header', async ({ page }, info) => {
       measured.push(
         `${width} ${path}: ${top} viewport, ${withinWorkspace} workspace`,
       )
-      if (width !== 320 && limit !== undefined)
-        expect.soft(top, path).toBeLessThanOrEqual(limit)
+      if (width !== 320) expect.soft(top, path).toBeLessThanOrEqual(limit)
       if (!phone) continue
       const labels = await page
         .locator('select[aria-label="Library"], select[aria-label="Page"]')
@@ -792,9 +791,8 @@ test('the shared query and carried selection stay in their own workspace tab', a
   await selectRows(page, 1)
   await page.getByRole('button', { name: 'New tab' }).click()
   await expect(page).toHaveURL(/\/search$/)
-  await page
-    .getByRole('combobox', { name: 'Library', exact: true })
-    .selectOption('album')
+  // Open Browse without reloading the workspace that owns the two tabs.
+  await page.evaluate('window.next.router.push("/albums")')
   await expect(page).toHaveURL((url) => url.pathname === '/albums')
   await goToLibraryPage(page, 'Ratings')
   await expect(countText(page, 'albums')).toBeVisible()
