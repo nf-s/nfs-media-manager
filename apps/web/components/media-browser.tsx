@@ -152,6 +152,7 @@ import { aiSearchParams, mediaAiSearchTarget } from '@/utils/ai-search'
 import {
   MediaCard,
   MediaListRow,
+  mediaPlayGroup,
   MediaTableTitle,
   MediaThumbLink,
   MediaTitleLink,
@@ -1824,12 +1825,14 @@ function MediaBrowse({
                   examples={slots
                     .flatMap(({ item }) => (item ? [item] : []))
                     .slice(0, 3)
-                    .map((item) => ({
-                      id: item.id,
-                      title: item.title,
-                      artworkUrl: item.artworkUrl,
-                      by: creators(item),
-                    }))}
+                    .map((item) => (
+                      <MediaListRow
+                        key={item.id}
+                        item={mediaIdentity(item)}
+                        by={creators(item)}
+                        play={mediaPlayGroup(item, 'row')}
+                      />
+                    ))}
                   onFilterChange={changeListening}
                   onSortPeriodChange={(period) =>
                     setParams({ listeningSort: JSON.stringify(period) })

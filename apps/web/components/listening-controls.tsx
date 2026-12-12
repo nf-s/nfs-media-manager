@@ -1,7 +1,7 @@
 'use client'
 
 import { openReadFeedback, ReadButton } from '@/components/read-button'
-import { useState, type ReactNode } from 'react'
+import { useState, type ReactElement } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Headphones, Plus, X } from 'lucide-react'
 import { Button } from '@repo/ui/components/ui/button'
@@ -9,7 +9,7 @@ import { Condition, ConditionLine } from '@repo/ui/components/ds/condition'
 import { Section } from '@repo/ui/components/ds/facts'
 import { Notice } from '@repo/ui/components/ds/feedback'
 import { Histogram } from '@repo/ui/components/ds/histogram'
-import { List, ListRow, RowTitle } from '@repo/ui/components/ds/list-row'
+import { List } from '@repo/ui/components/ds/list-row'
 import { Segmented } from '@repo/ui/components/ds/segmented'
 import { Select } from '@repo/ui/components/ds/toolbar'
 import { formatCount } from '@repo/ui/lib/format'
@@ -55,15 +55,6 @@ import {
   FilterPanelSection,
   useFilterPanelVisible,
 } from './browse-filter-panel'
-import { DetailLink } from './detail-link'
-import { MediaThumb } from './media-artwork'
-
-export type ListeningExample = {
-  id: string
-  title: string
-  by?: ReactNode
-  artworkUrl?: string | null
-}
 
 type ListeningControlsProps = {
   apiBaseUrl: string
@@ -74,7 +65,8 @@ type ListeningControlsProps = {
   sortPeriod: ListeningPeriod | undefined
   /** How many items the browse query returns, listening filter included. */
   total: number | undefined
-  examples: readonly ListeningExample[]
+  /** The first matching items, using their library's Browse rows. */
+  examples: readonly ReactElement[]
   /** Plays per result before listening filters, for a list already in memory. */
   getLocalCounts?: (period: ListeningPeriod) => readonly number[]
   onFilterChange: (filter: ListeningFilter | undefined) => void
@@ -826,26 +818,7 @@ export function ListeningControls({
             <Notice icon={false}>{formatListeningFilter(current, noun)}</Notice>
             {examples.length > 0 ? (
               <List compact aria-label={`Matching ${item.other}`}>
-                {examples.map((example) => (
-                  <ListRow
-                    key={example.id}
-                    thumb={
-                      <MediaThumb
-                        kind={library}
-                        src={example.artworkUrl}
-                        size={40}
-                      />
-                    }
-                    title={
-                      <RowTitle>
-                        <DetailLink kind={library} id={example.id}>
-                          {example.title}
-                        </DetailLink>
-                      </RowTitle>
-                    }
-                    by={example.by}
-                  />
-                ))}
+                {examples}
               </List>
             ) : (
               total === 0 && (

@@ -837,15 +837,17 @@ export default function ArtistBrowser() {
                 examples={slots
                   .flatMap(({ item }) => (item ? [item] : []))
                   .slice(0, 3)
-                  .map((item) => ({
-                    id: item.id,
-                    title: item.name,
-                    artworkUrl: item.artworkUrl,
-                    by: formatItemCount(item.albumCount, {
-                      one: 'album',
-                      other: 'albums',
-                    }),
-                  }))}
+                  .map((item) => (
+                    <ArtistListRow
+                      key={item.id}
+                      artist={item}
+                      play={providerLinks(item, 'row')}
+                      by={formatItemCount(item.albumCount, {
+                        one: 'album',
+                        other: 'albums',
+                      })}
+                    />
+                  ))}
                 onFilterChange={changeListening}
                 onSortPeriodChange={(period) =>
                   setParams({ listeningSort: JSON.stringify(period) })

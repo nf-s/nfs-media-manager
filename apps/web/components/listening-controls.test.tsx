@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ListeningFilter } from '@repo/schemas/listening'
 import { ListeningControls, ListeningFilterPills } from './listening-controls'
+import { TrackListRow } from './track-browse-views'
 
 const unchanged = () =>
   assert.fail('Rendering must not change the browse query')
@@ -103,7 +104,15 @@ test('matching items are listed and each library names its own plays', () => {
     examples: [
       { id: 'one', title: 'Harbour Lights', by: 'Mira Kestrel' },
       { id: 'two', title: 'Sodium Glow' },
-    ],
+    ].map((item) => (
+      <TrackListRow
+        key={item.id}
+        track={{ ...item, artworkUrl: null, durationSec: null }}
+        by={item.by}
+        tags={null}
+        play={null}
+      />
+    )),
   })
   assert.match(html, /<h3>Show tracks with<\/h3>/)
   assert.match(html, /aria-label="Number of plays"/)
@@ -111,6 +120,8 @@ test('matching items are listed and each library names its own plays', () => {
   assert.match(html, /Harbour Lights/)
   assert.match(html, /Mira Kestrel/)
   assert.match(html, /Sodium Glow/)
+  assert.match(html, /class="bi-thumb-link"/)
+  assert.match(html, /href="\/tracks\/one"/)
   assert.doesNotMatch(html, /No example tracks match/)
   assert.match(html, /Plays are the synced Last\.fm scrobbles of each track/)
   // One condition needs no Match.

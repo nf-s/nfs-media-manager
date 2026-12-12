@@ -81,6 +81,7 @@ import {
   providerFreshnessValue,
 } from './film-selection-table'
 import { ListeningControls } from './listening-controls'
+import { ArtistListRow } from './artist-browse-views'
 import { useConfig } from './providers'
 import { useSourceAvailability, useSourceCatalog } from './provider-sources'
 import AiSearch from './ai-search'
@@ -698,15 +699,16 @@ export default function ArtistMetadataTable({
           filter={query.listening}
           sortPeriod={query.listeningSort}
           total={artists.hasTotal ? artists.total : undefined}
-          examples={artists.loadedSlots.slice(0, 3).map(({ item }) => ({
-            id: item.id,
-            title: item.name,
-            artworkUrl: item.artworkUrl,
-            by: formatItemCount(item.albumCount, {
-              one: 'album',
-              other: 'albums',
-            }),
-          }))}
+          examples={artists.loadedSlots.slice(0, 3).map(({ item }) => (
+            <ArtistListRow
+              key={item.id}
+              artist={item}
+              by={formatItemCount(item.albumCount, {
+                one: 'album',
+                other: 'albums',
+              })}
+            />
+          ))}
           onFilterChange={(listening) =>
             setParams({
               listening: listening ? JSON.stringify(listening) : null,

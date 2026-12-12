@@ -9,7 +9,11 @@ import {
   mediaColumnLabel,
   mediaColumnWidth,
 } from './media-browse-cells'
-import { MediaTableTitle, mediaPlayGroup } from './media-browse-views'
+import {
+  MediaListRow,
+  MediaTableTitle,
+  mediaPlayGroup,
+} from './media-browse-views'
 import { useRouter } from 'next/navigation'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
@@ -593,11 +597,19 @@ function SelectionTable({
             filter={listening}
             sortPeriod={listeningSort}
             total={films.firstPage?.totalCount}
-            examples={films.loadedSlots.slice(0, 3).map(({ item }) => ({
-              id: item.id,
-              title: item.title,
-              artworkUrl: item.artworkUrl,
-            }))}
+            examples={films.loadedSlots.slice(0, 3).map(({ item }) => (
+              <MediaListRow
+                key={item.id}
+                item={{
+                  kind: item.mediaType,
+                  id: item.id,
+                  title: item.title,
+                  artworkUrl: item.artworkUrl,
+                }}
+                by={null}
+                play={mediaPlayGroup(item, 'row')}
+              />
+            ))}
             onFilterChange={(listening) =>
               changeFilters({ ...browseFilters, listening })
             }

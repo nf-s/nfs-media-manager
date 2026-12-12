@@ -1946,12 +1946,20 @@ function TrackBrowse({
                   ) ?? slots.flatMap(({ item }) => (item ? [item] : []))
                 )
                   .slice(0, 3)
-                  .map((item) => ({
-                    id: item.id,
-                    title: item.title,
-                    artworkUrl: item.artworkUrl,
-                    by: <TrackArtistLinks track={item} />,
-                  }))}
+                  .map((item) => (
+                    <TrackListRow
+                      key={item.id}
+                      track={item}
+                      by={<TrackArtistLinks track={item} />}
+                      tags={null}
+                      play={
+                        <LibraryTrackPlayButton
+                          track={item}
+                          {...trackBrowseActions(item, providers, phone)}
+                        />
+                      }
+                    />
+                  ))}
                 onFilterChange={changeListening}
                 onSortPeriodChange={(period) =>
                   setParams({ listeningSort: JSON.stringify(period) })

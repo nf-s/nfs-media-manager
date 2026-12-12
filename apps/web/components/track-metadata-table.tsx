@@ -69,6 +69,9 @@ import {
   updateProviderFreshness,
 } from './film-selection-table'
 import { ListeningControls } from './listening-controls'
+import { TrackListRow } from './track-browse-views'
+import { LibraryTrackPlayButton } from './play-controls'
+import { libraryItemMore } from './item-more'
 import MetadataSelectionToolbar from './metadata-selection-toolbar'
 import {
   clearLibraryScope,
@@ -509,12 +512,20 @@ export default function TrackMetadataTable({
           examples={tracks.slots
             .flatMap(({ item }) => (item?.track ? [item.track] : []))
             .slice(0, 3)
-            .map((track) => ({
-              id: track.id,
-              title: track.title,
-              artworkUrl: track.artworkUrl,
-              by: track.artists.join(', '),
-            }))}
+            .map((track) => (
+              <TrackListRow
+                key={track.id}
+                track={track}
+                by={track.artists.join(', ')}
+                tags={null}
+                play={
+                  <LibraryTrackPlayButton
+                    track={track}
+                    more={libraryItemMore('tracks', track)}
+                  />
+                }
+              />
+            ))}
           onFilterChange={(next) =>
             setParams({ listening: next ? JSON.stringify(next) : null })
           }
