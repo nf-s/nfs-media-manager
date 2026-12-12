@@ -197,7 +197,7 @@ test('the header links scrobbles to Listening and the playlist count to Appears 
   assert.deepEqual(figures, [
     '– scrobbles',
     'Last played –',
-    'Added 2026-01-01',
+    'Added 1 Jan 2026',
     '1 playlist',
   ])
   assert.match(

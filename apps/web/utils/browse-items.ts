@@ -233,7 +233,7 @@ export function nextSortDirection(
   return initialSortDirection(fields.find((field) => field.key === key))
 }
 
-/** The sorted field's value for a card's meta line, such as `Added 2026-11-16`. */
+/** The sorted field's value for a card's meta line, such as `Added 16 Nov 2026`. */
 export function sortedValueLabel(
   field: BrowseField | undefined,
   value: BrowseValues[string] | undefined,

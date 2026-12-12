@@ -215,7 +215,7 @@ test('a playlistâ€™s header facts, Filter action and section are in its libraryâ
       entryCount: 52,
       updatedAt: '2026-11-28T09:30:00.000Z',
     }),
-    ['52 tracks', 'Updated 2026-11-28', 'Library'],
+    ['52 tracks', 'Updated 28 Nov 2026', 'Library'],
   )
   assert.equal(
     libraryPlaylistFacts({

@@ -754,7 +754,7 @@ export function filterItemsLabel(library: LibraryPlaylistLibrary) {
   return `Filter ${libraryPlaylistNouns[library].other}`
 }
 
-/** A playlist's header facts: "52 tracks · Updated 2026-11-28 · Library". */
+/** A playlist's header facts: "52 tracks · Updated 28 Nov 2026 · Library". */
 export function libraryPlaylistFacts(playlist: {
   library: LibraryPlaylistLibrary
   entryCount: number | null
