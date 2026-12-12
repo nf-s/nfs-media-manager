@@ -691,11 +691,11 @@ test('the results start right under the header', async ({ page }, info) => {
       const label = await page
         .getByRole('combobox', { name: 'Library', exact: true })
         .evaluate((element) => {
+          const style = getComputedStyle(element)
           if (!(element instanceof HTMLSelectElement))
             throw new Error('Library select missing')
           const context = document.createElement('canvas').getContext('2d')
           if (!context) throw new Error('Canvas unavailable')
-          const style = getComputedStyle(element)
           context.font = style.font
           const available =
             element.clientWidth -
@@ -711,6 +711,9 @@ test('the results start right under the header', async ({ page }, info) => {
           }
         })
       expect.soft(label.overflow, path).toBeLessThanOrEqual(0)
+      expect
+        .soft(label.available, `${path} library label`)
+        .toBeGreaterThanOrEqual(label.needed)
       measured.push(
         `${width} ${path} library label: ${label.available}px available, ${label.needed}px needed`,
       )
