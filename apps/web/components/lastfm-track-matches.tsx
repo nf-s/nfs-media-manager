@@ -618,7 +618,7 @@ export default function LastfmTrackMatches() {
               ),
             },
             {
-              label: 'No Spotify match',
+              label: 'no Spotify match',
               value: (
                 <Link href={missingSpotifyHref}>
                   {formatCount(counts.data.withoutSpotify)}

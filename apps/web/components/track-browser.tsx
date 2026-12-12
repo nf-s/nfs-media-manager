@@ -287,7 +287,7 @@ function versionMark(item: TrackListItem) {
 }
 
 /**
- * More for a track row; outside the library it offers Add to Library. Spotify
+ * More for a track row; outside the library it offers Add to library. Spotify
  * playlists receive the recording the row's Play uses.
  */
 function trackBrowseMore(track: TrackListItem) {
@@ -1729,7 +1729,7 @@ function TrackBrowse({
         />
         {multipleMatches && (
           <BrowseFilterPill
-            removeLabel="Remove Multiple matches filter"
+            removeLabel="Remove “Multiple matches” filter"
             onRemove={() => setParams({ multipleMatches: null })}
           >
             Multiple matches

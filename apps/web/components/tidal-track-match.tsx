@@ -953,7 +953,7 @@ export function TrackTidalSource({ item }: { item: TrackDetail }) {
           )}
         </SourceBlock>
         {Boolean(review.data?.similarEditions?.length) && (
-          <SourceBlock title="Other TIDAL editions from Similar Tracks">
+          <SourceBlock title="Other TIDAL editions from similar tracks">
             <List compact aria-label="Other TIDAL editions">
               {review.data?.similarEditions?.map((edition) => (
                 <ListRow

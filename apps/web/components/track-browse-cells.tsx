@@ -9,6 +9,7 @@ import { getTrackBrowseValues, type TrackListItem } from '@repo/schemas/tracks'
 import { EmptyValue, Pill, PillLabel, Pills } from '@repo/ui/components/ds/pill'
 import { formatPartialDate } from '@repo/ui/lib/format'
 import {
+  browseFilterTitle,
   formatFieldValue,
   textValues,
   type BrowseFilterHref,
@@ -199,7 +200,7 @@ export function TrackBrowseValue({
                   )
                 : undefined)}
               type="button"
-              title={`Filter ${field.label}: ${shown(value)}`}
+              title={browseFilterTitle(field, shown(value))}
               onClick={() => onFilter({ field: field.key, value })}
             >
               <PillLabel>{shown(value)}</PillLabel>

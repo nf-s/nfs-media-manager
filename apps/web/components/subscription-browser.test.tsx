@@ -155,8 +155,8 @@ test('the table view uses the one table with a pinned title, right-aligned numbe
     html,
     /<td data-sticky="edge" style="--ds-sticky-left:36px" title="Bread basics"><span class="ds-cell-id">/,
   )
-  assert.match(html, /title="Filter Type: YouTube"/)
-  assert.match(html, /title="Filter Type: Podcast"/)
+  assert.match(html, /title="Filter type: YouTube"/)
+  assert.match(html, /title="Filter type: Podcast"/)
   assert.match(
     html,
     new RegExp(`href="/channels/${showId}">Example Science Hour</a>`),
@@ -637,13 +637,13 @@ test('Mixes uses its own cache and its table defaults to Title, Show, Station, A
     html,
     new RegExp(`href="/mixes/shows/${mixShowId}">Example Breakfast</a>`),
   )
-  assert.match(html, /title="Filter Station: Rinse FM"/)
+  assert.match(html, /title="Filter station: Rinse FM"/)
   assert.match(
     html,
     /<a[^>]*href="\/artists\/artist-1"><span class="ds-pill-label">Library Artist<\/span><\/a>/,
   )
   assert.match(html, /<span class="ds-pill" title="Guest Selector">/)
-  assert.doesNotMatch(html, /Filter Artist:|href="\/artists\/artist-[23]"/)
+  assert.doesNotMatch(html, /Filter artist:|href="\/artists\/artist-[23]"/)
   assert.match(html, /<td title="1 Jun 2026">1 Jun 2026<\/td>/)
   assert.match(html, /<td data-align="end" title="1:00:00">1:00:00<\/td>/)
   assert.match(html, /aria-label="Open details for Example Breakfast/)
@@ -795,9 +795,9 @@ test('mix details lead with Listened and link to library artists, the show, the 
     html,
     /<span class="ds-pill" data-size="md" title="Guest Selector">/,
   )
-  assert.doesNotMatch(html, /Filter Artist:|href="\/artists\/artist-[23]"/)
+  assert.doesNotMatch(html, /Filter artist:|href="\/artists\/artist-[23]"/)
   assert.match(html, /<h3>Track tags<\/h3>/)
-  assert.match(html, /title="Filter Tags: garage"/)
+  assert.match(html, /title="Filter tags: garage"/)
   assert.match(html, /role="menuitem"[^>]*>Refresh station metadata<\/button>/)
   assert.match(
     html,
@@ -1307,11 +1307,11 @@ test('item and mix details offer Add to playlist and list the playlists that hol
       `${path}/${item.id}`,
     )
     // Outside the library: no header button or Playlists section; More offers
-    // Add to Library, then Add to playlist…, which adds the item first.
+    // Add to library, then Add to playlist…, which adds the item first.
     assert.doesNotMatch(outside, /Add to playlist<svg|<h3>Playlists<\/h3>/)
     assert.match(
       outside,
-      /role="menuitem"[^>]*>(?:(?!<\/button>).)*Add to Library<\/button><button[^>]*role="menuitem"[^>]*>(?:(?!<\/button>).)*Add to playlist…</,
+      /role="menuitem"[^>]*>(?:(?!<\/button>).)*Add to library<\/button><button[^>]*role="menuitem"[^>]*>(?:(?!<\/button>).)*Add to playlist…</,
     )
   }
 })

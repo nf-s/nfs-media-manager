@@ -89,6 +89,7 @@ import {
   browseSearchHref,
   columnOrderParam,
   hasCustomColumnOrder,
+  browseFilterTitle,
   formatFieldValue,
   itemGridGeometry,
   nextSortDirection,
@@ -598,7 +599,7 @@ export default function ArtistBrowser() {
                   shown(value),
                 )}
                 type="button"
-                title={`Filter ${field.label}: ${shown(value)}`}
+                title={browseFilterTitle(field, shown(value))}
                 onClick={() => addFilter({ field: field.key, value })}
               >
                 <PillLabel>{shown(value)}</PillLabel>

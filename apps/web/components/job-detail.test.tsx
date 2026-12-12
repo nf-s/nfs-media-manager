@@ -187,20 +187,20 @@ test('job overview exposes status, timings, item and actions without mounting st
   assert.match(html, /aria-label="Job details"/)
   assert.doesNotMatch(
     html,
-    /Synthetic log message|Loading stored JSON|<summary>Stored JSON/,
+    /Synthetic log message|class="ops-data"|<summary>Stored JSON/,
   )
   assert.equal(dataQueries, 0)
 })
 
 test('Stored JSON tab mounts only the saved-data reader and Logs exposes existing error review', () => {
   const data = render({ tab: 'data' })
-  assert.match(data.html, /Loading stored JSON/)
+  assert.match(data.html, /class="ops-data"[^>]*>[\s\S]*?class="ds-skel"/)
   assert.equal(data.dataQueries, 1)
   assert.doesNotMatch(data.html, /Synthetic log message/)
   const logs = render({ tab: 'logs' })
   assert.match(logs.html, /Synthetic log message/)
   assert.match(logs.html, /Mark benign/)
-  assert.doesNotMatch(logs.html, /Loading stored JSON/)
+  assert.doesNotMatch(logs.html, /class="ops-data"/)
   assert.equal(logs.dataQueries, 0)
 })
 

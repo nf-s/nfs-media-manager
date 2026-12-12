@@ -247,7 +247,7 @@ export function TrackDuplicateGroupRow({
           >
             Keep separate
           </Button>
-          <SecondaryCellDetails label="What Merge does">
+          <SecondaryCellDetails label="What merge does">
             {describeTrackDuplicateDetails(group).map((line) => (
               <div key={line}>{line}</div>
             ))}

@@ -1628,7 +1628,7 @@ test('the artist Mixes table has the Mixes Browse columns, widths and cells, sor
   )
   assert.match(
     table,
-    /<td title="Example Morning Show"><a href="\/mixes\/shows\/lotradio\.example-morning-show">Example Morning Show<\/a><\/td><td title="The Lot Radio"><span class="ds-pills" role="group" aria-label="Station"><button data-workspace-href="\/mixes\?filters=[^"]*"[^>]*title="Filter Station: The Lot Radio"/,
+    /<td title="Example Morning Show"><a href="\/mixes\/shows\/lotradio\.example-morning-show">Example Morning Show<\/a><\/td><td title="The Lot Radio"><span class="ds-pills" role="group" aria-label="Station"><button data-workspace-href="\/mixes\?filters=[^"]*"[^>]*title="Filter station: The Lot Radio"/,
   )
   assert.match(
     table,

@@ -77,7 +77,7 @@ test('More follows Queue with its menu and the provider marks stay last', () => 
   )
 })
 
-test('an album or track outside the library has Add to Library and Add to playlist…; a mix has no More', () => {
+test('an album or track outside the library has Add to library and Add to playlist…; a mix has no More', () => {
   const client = new QueryClient()
   const menu = (more: React.ReactNode) => {
     const html = renderToStaticMarkup(
@@ -103,7 +103,7 @@ test('an album or track outside the library has Add to Library and Add to playli
           inLibrary: false,
         }),
       ),
-      ['Add to Library', 'Add to playlist…'],
+      ['Add to library', 'Add to playlist…'],
     )
   assert.equal(
     libraryItemMore('mixes', {
@@ -130,7 +130,7 @@ test('a public playlist entry outside the library has one Add to playlist…', (
     [...menu.matchAll(/<\/svg>([^<]+)<\/button>|>([^<>]+)<\/button>/g)].map(
       (match) => match[1] ?? match[2],
     ),
-    ['Add to Library', 'Add to playlist…'],
+    ['Add to library', 'Add to playlist…'],
   )
   assert.doesNotMatch(menu, /Open details/)
 })

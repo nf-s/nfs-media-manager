@@ -238,7 +238,7 @@ test('Artists Table pins the name, right-aligns counts and sorts through the sha
     /data-align="end" aria-sort="descending"><button type="button" class="ds-th-sort" title="Sort by Albums">Albums<svg/,
   )
   assert.doesNotMatch(table, /[↑↓]/)
-  assert.match(table, /title="Filter Country: GB"/)
+  assert.match(table, /title="Filter country: GB"/)
   assert.match(table, /<td data-align="end" title="4">4<\/td>/)
   assert.match(table, /aria-label="Resize Albums"/)
   assert.doesNotMatch(table, /Resize Tracks/)

@@ -104,7 +104,9 @@ function render({
 
 test('loading is distinct from missing retained data and does not offer scraping', () => {
   const html = render()
-  assert.match(html, /role="status">Loading stored JSON/)
+  assert.match(html, /class="ops-data" aria-busy="true"/)
+  assert.match(html, /class="ds-skel"/)
+  assert.doesNotMatch(html, /Loading stored JSON/)
   assert.doesNotMatch(html, /No response JSON|Retry job|Queue|href=/)
 })
 

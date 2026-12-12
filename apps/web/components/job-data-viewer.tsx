@@ -6,7 +6,7 @@ import { useQuery } from '@tanstack/react-query'
 import type { JsonValue } from '@repo/schemas/common'
 import type { Job } from '@repo/schemas/job'
 import { Section } from '@repo/ui/components/ds/facts'
-import { Notice } from '@repo/ui/components/ds/feedback'
+import { Notice, Skeleton } from '@repo/ui/components/ds/feedback'
 import { Button } from '@repo/ui/components/ui/button'
 import { formatCount, formatDateTime } from '@repo/ui/lib/format'
 import { jobDataOptions } from '@/utils/job-data'
@@ -93,11 +93,7 @@ export function StoredJobData({ job }: { job: DataJob }) {
   return (
     <div className="ops-data" aria-busy={result.isFetching}>
       <JobProviderResponses key={job.id} job={job} />
-      {result.isPending && (
-        <p className="ds-help" role="status">
-          Loading stored JSON...
-        </p>
-      )}
+      {result.isPending && <Skeleton height="var(--ds-h-sm)" />}
       {result.isError && (
         <Notice
           tone="danger"

@@ -36,23 +36,23 @@ export default function ProviderJobSummary({
       <Stats
         items={[
           {
-            label: 'Queued',
+            label: 'queued',
             value: formatCount(summary.queued),
             workspaceHref: providerJobsHref(summary.provider, 'queued'),
           },
           {
-            label: 'Running',
+            label: 'running',
             value: formatCount(summary.running),
             workspaceHref: providerJobsHref(summary.provider, 'running'),
           },
           {
-            label: 'Failed',
+            label: 'failed',
             value: formatCount(summary.failed),
             workspaceHref: providerJobsHref(summary.provider, 'failed'),
             tone: summary.failed > 0 ? 'danger' : undefined,
           },
           {
-            label: 'Done',
+            label: 'done',
             value: formatCount(summary.succeeded),
             workspaceHref: providerJobsHref(summary.provider, 'succeeded'),
           },

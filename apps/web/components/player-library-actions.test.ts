@@ -61,7 +61,7 @@ test('D: Now Playing adds an outside track whose recording playback stored as an
     mediaItemId: 'queued-track',
     add: null,
   })
-  // Outside the library, Add to Library adds the queued track, and Spotify
+  // Outside the library, Add to library adds the queued track, and Spotify
   // playlists receive the stored track that has the recording as its own.
   assert.deepEqual(
     playerItemIdentity(playing, membership, {

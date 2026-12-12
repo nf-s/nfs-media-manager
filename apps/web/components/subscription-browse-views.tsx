@@ -12,6 +12,7 @@ import { Card, CardTitle } from '@repo/ui/components/ds/card'
 import { ListRow, RowTitle, RowValue } from '@repo/ui/components/ds/list-row'
 import { EmptyValue, Pill, PillLabel, Pills } from '@repo/ui/components/ds/pill'
 import {
+  browseFilterTitle,
   formatFieldValue,
   textValues,
   type BrowseFilterHref,
@@ -330,7 +331,7 @@ export function SubscriptionBrowseValue({
                   )
                 : undefined)}
               type="button"
-              title={`Filter ${field.label}: ${value}`}
+              title={browseFilterTitle(field, value)}
               onClick={() => onFilter({ field: field.key, value })}
             >
               <PillLabel>{value}</PillLabel>

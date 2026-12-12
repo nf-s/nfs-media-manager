@@ -300,7 +300,7 @@ export default function UserPageClient() {
               }
               onClick={() => create.mutate({ kind: 'agent' })}
             >
-              Grant Agent Access
+              Grant agent access
             </Button>
             <span className="ds-help">
               Creates a key that expires in 60 minutes, with instructions to

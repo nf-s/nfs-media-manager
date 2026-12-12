@@ -207,12 +207,12 @@ export function RatingsSources({
           <Stats
             items={[
               { label: library + 's shown', value: formatCount(page.total) },
-              { label: 'With a score', value: formatCount(page.scored) },
+              { label: 'with a score', value: formatCount(page.scored) },
               {
-                label: 'Ratings per item, median',
+                label: 'ratings per item, median',
                 value: value(page.medianCounted),
               },
-              { label: 'Spread, median', value: value(page.medianSpread) },
+              { label: 'spread, median', value: value(page.medianSpread) },
             ]}
           />
           <p className="ds-help">

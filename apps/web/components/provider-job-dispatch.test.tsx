@@ -238,7 +238,7 @@ test('switchable providers can explicitly change mode in either direction after 
     paired: false,
     lastSeenAt: null,
   })
-  assert.doesNotMatch(button(cloud, 'Switch to Local'), /disabled=""/)
+  assert.doesNotMatch(button(cloud, 'Switch to local worker'), /disabled=""/)
   assert.doesNotMatch(
     render(paused, workerProvider, { ...worker, supportsModeSwitch: false }),
     /Switch to/,

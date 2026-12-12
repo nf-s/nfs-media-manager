@@ -141,10 +141,10 @@ function moreMenus(html: string, title: string) {
   )
 }
 
-/** Whether a More menu for `title` offers Add to Library. */
+/** Whether a More menu for `title` offers Add to library. */
 function offersAdd(html: string, title: string) {
   return moreMenus(html, title).some((menu) =>
-    menu.some(({ label }) => label === 'Add to Library'),
+    menu.some(({ label }) => label === 'Add to library'),
   )
 }
 
@@ -197,7 +197,7 @@ test('the dock shows the track, transport, queue count, device and Spotify link'
   )
   assert.match(html, /<strong><a [^>]*>Second track<\/a><\/strong>/)
   assert.match(html, /Example artist<\/a> · <a [^>]*>Fixture album<\/a>/)
-  assert.doesNotMatch(html, /Add to Library</)
+  assert.doesNotMatch(html, /Add to library</)
   assert.match(html, /aria-label="Play"/)
   assert.match(html, /1:05/)
   assert.match(html, /3:20/)
@@ -384,7 +384,7 @@ test('playback started elsewhere is shown without a library album', () => {
   assert.match(html, /aria-label="Play on: Fixture speaker"/)
   assert.match(html, /Press Next to start the queue\./)
   assert.match(html, /<h3>Playing<\/h3>/)
-  assert.doesNotMatch(html, /Add to Library</)
+  assert.doesNotMatch(html, /Add to library</)
 })
 
 test('the now-playing album resolves by the current track when its release ID is missing', () => {
@@ -443,13 +443,13 @@ test('an observed outside album uses the exact resolver from the player', () => 
     html,
     /href="\/albums\/from-track\?trackId=outside-track&amp;spotifyAlbumId=BBBBBBBBBBBBBBBBBBBBBB"[^>]*>Fixture album<\/a>/,
   )
-  // An outside item's More offers Add to Library, then Add to playlist….
+  // An outside item's More offers Add to library, then Add to playlist….
   const menus = moreMenus(html, 'Fixture album')
   assert.ok(menus.length > 0)
   for (const menu of menus)
     assert.deepEqual(
       menu.map(({ label }) => label),
-      ['Add to Library', 'Add to playlist…'],
+      ['Add to library', 'Add to playlist…'],
     )
 })
 
@@ -522,7 +522,7 @@ test('a different Spotify edition cannot open an album through the local track',
     ],
   })
   assert.match(html, /Fixture album/)
-  assert.doesNotMatch(html, /from-track|unverified-release|Add to Library</)
+  assert.doesNotMatch(html, /from-track|unverified-release|Add to library</)
 })
 
 test('the device relink finds the saved track independently of its actual release and a stale queue reference', () => {
@@ -589,7 +589,7 @@ test('the device relink finds the saved track independently of its actual releas
   assert.match(html, /href="\/albums[^\"]*outside-release[^\"]*"/)
   for (const menu of moreMenus(html, 'Fixture album'))
     assert.equal(
-      menu.find(({ label }) => label === 'Add to Library')?.disabled,
+      menu.find(({ label }) => label === 'Add to library')?.disabled,
       false,
     )
 })
@@ -639,7 +639,7 @@ test('a verified substitution keeps the track that was played from the library',
     },
   )
   assert.match(html, /href="\/tracks[^\"]*originating-track[^\"]*"/)
-  assert.doesNotMatch(html, /other-saved-version|Add to Library</)
+  assert.doesNotMatch(html, /other-saved-version|Add to library</)
   // A library track keeps its library menu.
   const menus = moreMenus(html, 'Second track')
   assert.ok(menus.length > 0)
@@ -678,7 +678,7 @@ test('a catalog observation with a verified library recording opens the saved re
     },
   )
   assert.match(html, /href="\/tracks\/matching-library-recording"/)
-  assert.doesNotMatch(html, /href="\/tracks\/outside-track"|Add to Library</)
+  assert.doesNotMatch(html, /href="\/tracks\/outside-track"|Add to library</)
 })
 
 test('an outside observation that conflicts with the current track reference cannot be promoted', () => {
@@ -718,7 +718,7 @@ test('an outside observation that conflicts with the current track reference can
     },
   )
   assert.match(html, /href="\/tracks[^\"]*saved-from-discovery[^\"]*"/)
-  assert.doesNotMatch(html, /Add to Library</)
+  assert.doesNotMatch(html, /Add to library</)
 })
 
 test('a local playback item has no add action even if Spotify reports a catalog-like URI', () => {
@@ -737,7 +737,7 @@ test('a local playback item has no add action even if Spotify reports a catalog-
     },
   )
   assert.match(html, /<strong>Second track<\/strong>/)
-  assert.doesNotMatch(html, /Add to Library</)
+  assert.doesNotMatch(html, /Add to library</)
 })
 
 test('a missing result for the playing track cannot expose Add while its relink is unresolved', () => {
@@ -762,7 +762,7 @@ test('a missing result for the playing track cannot expose Add while its relink 
     },
   )
   assert.match(html, /<strong><a [^>]*>Second track<\/a><\/strong>/)
-  assert.doesNotMatch(html, /Add to Library</)
+  assert.doesNotMatch(html, /Add to library</)
 })
 
 test('a device apps cannot control is shown with its transport disabled', () => {

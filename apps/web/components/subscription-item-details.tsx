@@ -371,7 +371,7 @@ function ItemOverviewFields({
                 key={tag}
                 label={tag}
                 workspaceHref={filterHref({ field: 'genre', value: tag })}
-                title={`Filter Tags: ${tag}`}
+                title={`Filter tags: ${tag}`}
                 onClick={() => onFilter({ field: 'genre', value: tag })}
               />
             ))}
@@ -386,7 +386,7 @@ function ItemOverviewFields({
               value: (
                 <FilterPill
                   label={typeLabel}
-                  title={`Filter Type: ${typeLabel}`}
+                  title={`Filter type: ${typeLabel}`}
                   onClick={() => onFilter(subscriptionTypeFilter(item.type))}
                 />
               ),
@@ -594,7 +594,7 @@ function MixTagsAndDetails({
                 key={tag}
                 label={tag}
                 workspaceHref={filterHref({ field: 'genre', value: tag })}
-                title={`Filter Tags: ${tag}`}
+                title={`Filter tags: ${tag}`}
                 onClick={() => onFilter({ field: 'genre', value: tag })}
               />
             ))}
@@ -610,7 +610,7 @@ function MixTagsAndDetails({
                 <FilterPill
                   label={station}
                   workspaceHref={filterHref(subscriptionTypeFilter(item.type))}
-                  title={`Filter Station: ${station}`}
+                  title={`Filter station: ${station}`}
                   onClick={() => onFilter(subscriptionTypeFilter(item.type))}
                 />
               ),

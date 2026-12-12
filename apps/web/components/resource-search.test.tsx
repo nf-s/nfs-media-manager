@@ -289,7 +289,7 @@ test('Show all lists every loaded page of its group, then placeholders for the n
   assert.equal(html.match(/data-placeholder=""/g)?.length, 4)
 })
 
-test('an outside row is labelled and its More offers Add to Library and Add to playlist', () => {
+test('an outside row is labelled and its More offers Add to library and Add to playlist', () => {
   const html = results()
   const outside =
     /data-search-result="album:album-3"[\s\S]*?(?=data-search-result=|$)/.exec(
@@ -305,7 +305,7 @@ test('an outside row is labelled and its More offers Add to Library and Add to p
     /<a[^>]*href="\/artists\/artist-1"[^>]*>Odile Varga<\/a>/,
   )
   assert.match(outside, /aria-label="More actions for Paper Harbour"/)
-  assert.match(outside, /role="menuitem"[^>]*>.*Add to Library</)
+  assert.match(outside, /role="menuitem"[^>]*>.*Add to library</)
   assert.match(outside, /Add to playlist…/)
   assert.doesNotMatch(outside, />Open details</)
   const inside =
@@ -316,7 +316,7 @@ test('an outside row is labelled and its More offers Add to Library and Add to p
   assert.match(inside, /aria-label="More actions for Paper Moons"/)
   assert.match(inside, /aria-label="Play Paper Moons[^"]*"/)
   assert.match(inside, /aria-label="Add Paper Moons to queue[^"]*"/)
-  assert.doesNotMatch(inside, /Add to Library/)
+  assert.doesNotMatch(inside, /Add to library/)
 })
 
 test('once added, an outside row loses Outside library and Add, and gains More', () => {
@@ -364,7 +364,7 @@ test('once added, an outside row loses Outside library and Add, and gains More',
   assert.deepEqual(byLines(html), [
     'Matched “Papierhafen” · Odile Varga · 2016',
   ])
-  assert.doesNotMatch(html, /Add to Library/)
+  assert.doesNotMatch(html, /Add to library/)
   assert.match(html, /More actions for Paper Harbour/)
 })
 
@@ -916,7 +916,7 @@ test('each Spotify kind has the controls the app has for it', () => {
       [...order].sort((a, b) => a - b),
       title,
     )
-    assert.match(row, /role="menuitem"[^>]*>.*Add to Library</, kind)
+    assert.match(row, /role="menuitem"[^>]*>.*Add to library</, kind)
     assert.match(row, /Add to playlist…/, kind)
   }
   for (const title of ['Paper Orchard', 'Paper Trail Sundays']) {

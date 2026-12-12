@@ -19,7 +19,7 @@ import {
   Rating,
 } from '@repo/ui/components/ds/pill'
 import { formatPartialDate, formatRuntime } from '@repo/ui/lib/format'
-import type { BrowseFilterHref } from '@/utils/browse-items'
+import { browseFilterTitle, type BrowseFilterHref } from '@/utils/browse-items'
 import {
   getProviderRating,
   ratingScore,
@@ -190,7 +190,7 @@ function MediaFilterValues({
         type="button"
         className="browse-open"
         onClick={() => onFilter({ field: field.key, value: onlyValue })}
-        title={`Filter ${field.label}: ${shown(onlyValue)}`}
+        title={browseFilterTitle(field, shown(onlyValue))}
       >
         {shown(onlyValue)}
       </button>
@@ -203,7 +203,7 @@ function MediaFilterValues({
             {...linkProps(value)}
             type="button"
             onClick={() => onFilter({ field: field.key, value })}
-            title={`Filter ${field.label}: ${shown(value)}`}
+            title={browseFilterTitle(field, shown(value))}
           >
             <PillLabel>{shown(value)}</PillLabel>
           </button>

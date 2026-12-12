@@ -74,12 +74,12 @@ export function itemMoreMenuItems({
 }
 
 /**
- * Add to Library in an item's More menu. It is disabled while the addition
+ * Add to library in an item's More menu. It is disabled while the addition
  * runs; the menu's button shows how it is going.
  */
 export function libraryAddMenuItem(addition: LibraryAddition): DetailMenuItem {
   return {
-    label: 'Add to Library',
+    label: 'Add to library',
     icon: icon.library,
     disabled: addition.disabled || addition.feedback?.phase === 'pending',
     onSelect: () => {
@@ -91,7 +91,7 @@ export function libraryAddMenuItem(addition: LibraryAddition): DetailMenuItem {
 }
 
 /**
- * The More menu of an item outside the library: Add to Library, then Add to
+ * The More menu of an item outside the library: Add to library, then Add to
  * playlist…, which adds the item to the library before adding it to the
  * chosen playlist.
  */
@@ -261,7 +261,7 @@ export function ItemMore({
 /**
  * More for an item of a library list, as a play control's `more`. An album,
  * track or film outside the library, whose ID is then its catalog ID, has Add
- * to Library and Add to playlist… (PL-28); other kinds outside the library
+ * to library and Add to playlist… (PL-28); other kinds outside the library
  * have none.
  */
 export function libraryItemMore(

@@ -533,7 +533,7 @@ test('Tracks Browse adds an outside track from its More menu', async ({
     exact: true,
   })
   const menu = page.getByRole('menu', { name: `More actions for ${title}` })
-  const add = menu.getByRole('menuitem', { name: 'Add to Library' })
+  const add = menu.getByRole('menuitem', { name: 'Add to library' })
   // A row shows its actions on hover at desktop width.
   const reveal = async () => {
     if (!isMobile) await titleLink.hover()

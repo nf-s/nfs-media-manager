@@ -357,7 +357,7 @@ test('ambiguous recommendations play before review and keep manual matches and s
     panel.getByRole('button', { name: /Multiple matches for Soft Signal/ }),
   ).toBeVisible()
   await panel
-    .getByRole('button', { name: 'Remove Multiple matches filter' })
+    .getByRole('button', { name: 'Remove “Multiple matches” filter' })
     .click()
   await page.reload()
   await verified.click()
@@ -1081,7 +1081,7 @@ test('a first read shows recommendations while the catalog save is pending', asy
     })
     await more.click()
     await expect(
-      page.getByRole('menuitem', { name: 'Add to Library' }),
+      page.getByRole('menuitem', { name: 'Add to library' }),
     ).toBeDisabled()
     // Escape would also close the details, so More closes its menu.
     await more.click()
@@ -1094,7 +1094,7 @@ test('a first read shows recommendations while the catalog save is pending', asy
     .getByRole('button', { name: 'More actions for Tidal Basin Edit' })
     .click()
   await expect(
-    page.getByRole('menuitem', { name: 'Add to Library' }),
+    page.getByRole('menuitem', { name: 'Add to library' }),
   ).toBeEnabled()
 })
 
@@ -1273,7 +1273,7 @@ test('Similar tracks use the same Grid, List and Table as Tracks Browse', async 
   })
   await more.click()
   await expect(
-    page.getByRole('menuitem', { name: 'Add to Library' }),
+    page.getByRole('menuitem', { name: 'Add to library' }),
   ).toBeVisible()
   await expect(
     page.getByRole('menuitem', { name: 'Add to playlist…' }),

@@ -228,7 +228,7 @@ test('overview shows job figures, queue settings, budget, credentials and suppli
   const html = render()
   assert.match(
     html,
-    /<span class="ds-stat-value">38<\/span><span class="ds-stat-label">Queued<\/span>/,
+    /<span class="ds-stat-value">38<\/span><span class="ds-stat-label">queued<\/span>/,
   )
   assert.match(html, /<h3>Requests<\/h3>/)
   assert.match(html, /<h3>Recent activity<\/h3>/)

@@ -1089,7 +1089,7 @@ test('Possible duplicates draws a group row above the first row of each group: t
   // Nothing speaks against the first group: its buttons, then the details behind the icon.
   assert.match(
     clear,
-    /<td colSpan="\d+"><span class="ds-group-actions"><button class="ds-btn"[^>]*>Merge<\/button><button class="ds-btn"[^>]*>Keep separate<\/button><div class="secondary-cell-details"><button[^>]*aria-label="What Merge does"/,
+    /<td colSpan="\d+"><span class="ds-group-actions"><button class="ds-btn"[^>]*>Merge<\/button><button class="ds-btn"[^>]*>Keep separate<\/button><div class="secondary-cell-details"><button[^>]*aria-label="What merge does"/,
   )
   assert.match(
     clear,

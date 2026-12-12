@@ -63,7 +63,7 @@ test('track imports explain stored-history matching and link to Last.fm tracks w
   const html = render()
   assert.match(html, />Refresh matches<\/button>/)
   assert.match(html, /This makes no Last.fm or Spotify requests/)
-  assert.match(html, /No Spotify match/)
+  assert.match(html, /no Spotify match/)
   const links = [...html.matchAll(/href="([^"]+)"/g)].map(
     (match) =>
       new URL(match[1]?.replaceAll('&amp;', '&') ?? '', 'http://localhost'),

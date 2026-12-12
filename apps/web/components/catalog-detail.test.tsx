@@ -11,7 +11,7 @@ import {
 } from './catalog-detail'
 import { publicPlaylistAdditionKey } from './public-playlist-detail'
 
-test('a catalog row offers Add to Library and Add to playlist in More only outside the library', () => {
+test('a catalog row offers Add to library and Add to playlist in More only outside the library', () => {
   const client = new QueryClient()
   try {
     const kinds = [
@@ -34,15 +34,15 @@ test('a catalog row offers Add to Library and Add to playlist in More only outsi
       }
       const outside = render(false)
       assert.match(outside, /aria-label="More actions for Example"/, kind)
-      assert.match(outside, /role="menuitem"[^>]*>.*Add to Library</, kind)
+      assert.match(outside, /role="menuitem"[^>]*>.*Add to library</, kind)
       assert.match(outside, /Add to playlist…/, kind)
       assert.doesNotMatch(outside, /Open details/, kind)
       assert.ok(
-        outside.indexOf('Add to Library') < outside.indexOf('Add to playlist…'),
+        outside.indexOf('Add to library') < outside.indexOf('Add to playlist…'),
         kind,
       )
       const saved = render(true)
-      assert.doesNotMatch(saved, /Add to Library/, kind)
+      assert.doesNotMatch(saved, /Add to library/, kind)
       assert.match(saved, /Add to playlist…/, kind)
       assert.match(saved, /Open details/, kind)
     }
@@ -169,7 +169,7 @@ test('a credit that follows a merged name opens its merge in History', () => {
   }
 })
 
-test("a public playlist shows why a track's Add to Library failed above its list", async () => {
+test("a public playlist shows why a track's Add to library failed above its list", async () => {
   const client = new QueryClient()
   try {
     const failed = client.getMutationCache().build(client, {

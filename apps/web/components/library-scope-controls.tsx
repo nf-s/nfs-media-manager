@@ -158,7 +158,7 @@ export function LibraryScopePills({
   if (value.scope === 'library' && !value.selection)
     return defaultScope === 'all' ? (
       <BrowseFilterPill
-        removeLabel="Remove In library scope"
+        removeLabel="Remove “In library”"
         onRemove={() => onChange({ ...value, scope: 'all' })}
       >
         In library
@@ -168,7 +168,7 @@ export function LibraryScopePills({
     <>
       {value.scope === 'outside' && (
         <BrowseFilterPill
-          removeLabel="Remove Outside library scope"
+          removeLabel="Remove “Outside library”"
           onRemove={() => onChange({ ...value, scope: 'all' })}
         >
           Outside library

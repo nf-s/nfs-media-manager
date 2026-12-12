@@ -545,7 +545,7 @@ function Compare({
                 ? []
                 : [
                     {
-                      label: 'Correlation',
+                      label: 'correlation',
                       value: page.correlation.toFixed(2),
                     },
                   ]),

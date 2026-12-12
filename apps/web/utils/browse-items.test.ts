@@ -5,6 +5,7 @@ import { artistBrowseFields } from '@repo/schemas/artist-browse'
 import { subscriptionBrowseFields } from '@repo/schemas/subscriptions'
 import {
   browseFilterHref,
+  browseFilterTitle,
   browseSearchHref,
   columnOrderParam,
   formatFieldValue,
@@ -230,6 +231,14 @@ test('values use calendar dates, separated counts, track lengths and an en dash'
     return found
   }
   assert.equal(formatFieldValue(field('scrobbles'), 12480), '12,480')
+  assert.equal(
+    browseFilterTitle(field('provider'), 'TIDAL'),
+    'Filter provider: TIDAL',
+  )
+  assert.equal(
+    browseFilterTitle(field('spotifyMatch'), 'None'),
+    'Filter Spotify match: None',
+  )
   assert.equal(formatFieldValue(field('durationSec'), 250), '4:10')
   assert.match(
     formatFieldValue(field('dateAdded'), Date.parse('2026-03-04T12:00:00Z')),

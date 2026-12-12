@@ -197,7 +197,7 @@
      o.playable: false keeps More alone, for an item that cannot be played;
      o.open draws More with its menu open. o.feedback ({ phase, label })
      draws More showing the phase of an action chosen from its menu, such
-     as Adding… for Add to Library. The header pair starts the header's
+     as Adding… for Add to library. The header pair starts the header's
      action row (detailHead's o.play): a labelled Play and a square Queue
      button; More stays at the end of the row. */
   function play(place = 'row', o = {}) {
@@ -221,7 +221,7 @@
      Add to queue and More; films and subscription items, which cannot be
      played, have More alone; other kinds keep the pair. o.play: false draws
      no group, o.more: false leaves More out, o.feedback shows the phase of
-     Add to Library on More. Empty when there is nothing. */
+     Add to library on More. Empty when there is nothing. */
   const MORE_KINDS = new Set(['album', 'track', 'film', 'video'])
   function itemPlay(item, place, o = {}) {
     if (o.play === false) return ''
@@ -829,7 +829,7 @@
 
   /* A result on the Search page: artwork, title, one line (o.line), then
      the kind's own controls (o.play: false for none, o.more: false for no
-     More). Outside the library (o.outside) More holds Add to Library; a kind
+     More). Outside the library (o.outside) More holds Add to library; a kind
      whose group has no More gets More alone after it. o.selected highlights
      the row the arrow keys are on. o.provider ('spotify') draws a row of a
      provider's section: albums and tracks get Play, Add to queue, More (Add
@@ -893,7 +893,7 @@
       ? `<span class="ds-pills" data-wrap role="group" aria-label="Genres">${s.genres.map((genre) => pill(genre, { static: true })).join('')}</span>`
       : ''
     const by = esc([s.by, s.meta, SUGGESTION[s.state]].join(' · '))
-    // Outside the library More holds Add to Library and Add to playlist…;
+    // Outside the library More holds Add to library and Add to playlist…;
     // it stays alone where the album cannot be played.
     const controls = play('row', { playable, feedback: o.feedback })
     return `<div class="ds-row ds-suggestion" data-action${attrs({ 'data-state': o.state })}>${thumb(s)}<div class="ds-row-main">${title}<span class="ds-row-by">${by}</span>${badges}</div>${controls}<div class="ds-row-tags"></div><div class="ds-row-meta"></div><span class="ds-actions">${open}</span></div>`

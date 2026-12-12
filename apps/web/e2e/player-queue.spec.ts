@@ -71,9 +71,9 @@ function moreActions(scope: Locator, title?: string) {
   return menus.getByRole('menuitem', { includeHidden: true })
 }
 
-/** Add to Library in the More menus in `scope`, open or closed. */
+/** Add to library in the More menus in `scope`, open or closed. */
 function libraryAdds(scope: Locator, title?: string) {
-  return moreActions(scope, title).filter({ hasText: /^Add to Library$/ })
+  return moreActions(scope, title).filter({ hasText: /^Add to library$/ })
 }
 
 async function mockPlayback(
@@ -1494,11 +1494,11 @@ test('queue titles leave room for controls and saving clears the library action'
   await expect(
     panel.getByRole('button', { name: savedActionName }),
   ).toHaveCount(0)
-  // A queued album's Add to Library is in its row's More, with Expand to tracks.
+  // A queued album's Add to library is in its row's More, with Expand to tracks.
   const more = moreButton(queuedRow, queued.title)
   await expect(libraryAdds(queuedRow, queued.title)).toBeEnabled()
   await expect(moreActions(queuedRow, queued.title)).toHaveText([
-    'Add to Library',
+    'Add to library',
     'Add to playlist…',
     'Expand to tracks',
   ])
@@ -1524,17 +1524,17 @@ test('queue titles leave room for controls and saving clears the library action'
     await page.keyboard.press('Tab')
     await expect(more).toBeFocused()
     await expect(queuedRow.locator('.queue-actions')).toHaveCSS('opacity', '1')
-    // The menu opens on its first action, Add to Library.
+    // The menu opens on its first action, Add to library.
     await more.press('Enter')
     await expect(
-      page.getByRole('menuitem', { name: 'Add to Library', exact: true }),
+      page.getByRole('menuitem', { name: 'Add to library', exact: true }),
     ).toBeFocused()
     await page.keyboard.press('Enter')
   } else {
     await expect(queuedRow.locator('.queue-actions')).toHaveCSS('opacity', '1')
     await more.tap()
     await page
-      .getByRole('menuitem', { name: 'Add to Library', exact: true })
+      .getByRole('menuitem', { name: 'Add to library', exact: true })
       .tap()
   }
   // The More shows the addition while it runs, in place.
@@ -2041,7 +2041,7 @@ test('saving the playing recording preserves independent album navigation', asyn
   const more = moreButton(dockNowPlaying, playing.title)
   await expect(more).toBeEnabled()
   await expect(moreActions(dockNowPlaying, playing.title)).toHaveText([
-    'Add to Library',
+    'Add to library',
     'Add to playlist…',
   ])
   if (isMobile) {
@@ -2068,10 +2068,10 @@ test('saving the playing recording preserves independent album navigation', asyn
     )
   }
   await expect(more).toHaveCount(1)
-  // The menu opens on its first action, Add to Library.
+  // The menu opens on its first action, Add to library.
   await more.press('Enter')
   await expect(
-    page.getByRole('menuitem', { name: 'Add to Library', exact: true }),
+    page.getByRole('menuitem', { name: 'Add to library', exact: true }),
   ).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(more).toHaveAttribute('data-feedback', 'pending')

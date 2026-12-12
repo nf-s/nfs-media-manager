@@ -392,7 +392,9 @@ export function ProviderWorkerModeSwitch({
               : undefined
           }
         >
-          {nextMode === 'cloud' ? 'Switch to Cloudflare' : 'Switch to Local'}
+          {nextMode === 'cloud'
+            ? 'Switch to Cloudflare'
+            : 'Switch to local worker'}
         </Button>
         {restriction && <span className="ds-help">{restriction}</span>}
       </span>

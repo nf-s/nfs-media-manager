@@ -324,7 +324,7 @@ test('retains scanned albums across queue updates, imports selected IDs offline,
   await expect(tidalOption).not.toBeChecked()
   await expect(sonovaultCredits).toBeHidden()
 
-  const add = page.getByRole('button', { name: 'Add to Library' })
+  const add = page.getByRole('button', { name: 'Add to library' })
   await add.click()
   await expect(
     page.getByText('Import worker unavailable', { exact: true }),
@@ -335,7 +335,7 @@ test('retains scanned albums across queue updates, imports selected IDs offline,
   await expect(sonovaultCredits).toBeHidden()
   await sonovaultOption.check()
   await expect(sonovaultCredits).toBeVisible()
-  await page.getByRole('button', { name: /Add to Library/ }).click()
+  await page.getByRole('button', { name: /Add to library/ }).click()
   await expect(
     page.getByRole('link', { name: 'View import progress' }),
   ).toBeVisible()

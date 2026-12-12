@@ -74,7 +74,7 @@
         'Add to another playlist…': 'listMusic',
         'Remove from this playlist': 'x',
         'Open details': 'expand',
-        'Add to Library': 'bookPlus',
+        'Add to library': 'bookPlus',
       }
       const rowMenu = (labels, o = {}) =>
         D.menu(
@@ -686,8 +686,8 @@
                 '<b>On artwork that carries a badge</b> the group sits above the badge; it never covers it, and on short artwork the gap closes before the group leaves the artwork (<code>Art badge</code> marks the artwork <code>data-badge</code>).',
                 '<b>Row.</b> Put the group at the end of the title cell in lists and tables. At 700px or less keep Play or Pause and More visible. Move Add to queue to the first item in More, with its disabled state and feedback, and put provider links and Find on Spotify after the regular actions. The space is reserved, so nothing moves when it appears.',
                 '<b>The group stays shown while its menu is open,</b> and while a popover opened from the menu, such as the playlist picker, is open: More has <code>aria-expanded="true"</code> and keeps the hover look.',
-                '<b>More alone.</b> Films, subscription items and mixes without a supported recording keep More by itself in the same place (<code>BrowseActions</code> holding a <code>MoreButton</code>; <code>RowMoreMenu place</code>). More stays enabled when Play and Add to queue are disabled. On wider screens artists and playlists have no More in the group; outside the library they get More alone after it, holding Add to Library.',
-                '<b>The menu.</b> Add to playlist… and Open details. Inside a playlist it has Add to another playlist… and, for a library playlist, Remove from this playlist. For an item outside the library it has Add to Library, then Add to playlist…, which adds the item to the library first (see <a href="#library-action">Add to Library</a>). Add to playlist… replaces the menu with its picker, opened from the same button.',
+                '<b>More alone.</b> Films, subscription items and mixes without a supported recording keep More by itself in the same place (<code>BrowseActions</code> holding a <code>MoreButton</code>; <code>RowMoreMenu place</code>). More stays enabled when Play and Add to queue are disabled. On wider screens artists and playlists have no More in the group; outside the library they get More alone after it, holding Add to library.',
+                '<b>The menu.</b> Add to playlist… and Open details. Inside a playlist it has Add to another playlist… and, for a library playlist, Remove from this playlist. For an item outside the library it has Add to library, then Add to playlist…, which adds the item to the library first (see <a href="#library-action">Add to library</a>). Add to playlist… replaces the menu with its picker, opened from the same button.',
                 '<b>On a phone</b> a menu or picker opened from a row or card is a sheet at the bottom edge over the scrim, with 40px items (<code>ds-pop[data-sheet]</code>, as <code>RowMoreMenu</code> draws it). Tapping the scrim closes it.',
                 '<b>Header.</b> Under the artwork and exactly as wide as it. Play is the labelled primary button and takes the room that Queue, a square icon button, leaves. More stays at the end of the header’s actions.',
                 '<b>Player.</b> The current track in the player has More after its title.',
@@ -702,7 +702,7 @@
           },
           {
             id: 'library-action',
-            title: 'Add to Library',
+            title: 'Add to library',
             body:
               `<p>An item outside the library is added from its More menu. There is no separate Add button.</p>` +
               g.spec(
@@ -710,13 +710,13 @@
                   [
                     g.item(
                       fixed(
-                        `<div class="ds-list" data-compact>${row(T[2], { open: true, by: `${T[2].by} · Outside library` })}</div><div style="display:flex;justify-content:flex-end;margin-top:4px">${rowMenu(['Add to Library', 'Add to playlist…'])}</div>`,
+                        `<div class="ds-list" data-compact>${row(T[2], { open: true, by: `${T[2].by} · Outside library` })}</div><div style="display:flex;justify-content:flex-end;margin-top:4px">${rowMenu(['Add to library', 'Add to playlist…'])}</div>`,
                         330,
                       ),
                       'outside the library · More open',
                     ),
                     g.item(
-                      `<div style="display:flex;justify-content:flex-end">${rowMenu(['Add to Library'])}</div>`,
+                      `<div style="display:flex;justify-content:flex-end">${rowMenu(['Add to library'])}</div>`,
                       'artist, person, collection, playlist, channel',
                     ),
                     g.item(
@@ -744,12 +744,12 @@
               ) +
               g.rules([
                 '<b>In More.</b> An item outside the library gets a More menu wherever its library counterpart has one, and wherever it can be added: Browse and Tracks rows, search and Spotify results, Similar rows, the album notice in a track’s Overview and Sources, the manual add dialog, the player and its queue, and each detail header’s More (<code>ItemMore addition</code>, <code>RowMoreMenu</code>).',
-                '<b>The menu.</b> Add to Library (the outlined book with a plus) first, then Add to playlist… for albums, tracks, films, subscription items and mixes, then the row’s other items, such as Similar’s evidence and service links. Artists, people, collections, playlists and channels have Add to Library alone. Open details is left out: the title opens the item.',
+                '<b>The menu.</b> Add to library (the outlined book with a plus) first, then Add to playlist… for albums, tracks, films, subscription items and mixes, then the row’s other items, such as Similar’s evidence and service links. Artists, people, collections, playlists and channels have Add to library alone. Open details is left out: the title opens the item.',
                 '<b>Add to playlist…</b> opens the usual picker. Choosing or creating a playlist adds the item to the library first, reusing an addition already running or done, then adds the library item to the playlist. Its Spotify playlists, offered in details and for a playlist entry, leave the item outside the library.',
                 '<b>Feedback on More.</b> The More button shows Adding… and a failure in place of its dots, as Button feedback does, with the full phase in its accessible name and tooltip. The group stays shown while a phase shows. Success is announced with a toast. Once saved, the same button holds the library item’s menu.',
-                '<b>Detail headers.</b> The visible Add to playlist button is for library items and for albums, tracks and films outside the library, whose library playlists add the item to the library first. An item outside the library also has Add to Library and Add to playlist… in the header’s More.',
-                '<b>Manual add.</b> In the manual add dialog, Add to Library adds the item and opens it.',
-                '<b>Selections</b> keep their own Add to Library and Add to playlist actions in the selection bar.',
+                '<b>Detail headers.</b> The visible Add to playlist button is for library items and for albums, tracks and films outside the library, whose library playlists add the item to the library first. An item outside the library also has Add to library and Add to playlist… in the header’s More.',
+                '<b>Manual add.</b> In the manual add dialog, Add to library adds the item and opens it.',
+                '<b>Selections</b> keep their own Add to library and Add to playlist actions in the selection bar.',
                 'Adding to the library preserves playback and queue order. Place manual Spotify search beside the title of an unmatched library track.',
               ]),
           },
@@ -1451,7 +1451,7 @@
                             size: 'xs',
                             variant: 'ghost',
                             icon: 'info',
-                            aria: 'What Merge does',
+                            aria: 'What merge does',
                             title:
                               'Merge keeps “Paper Moons”: 1 Last.fm record is removed and its plays and names move to it. Same title and artist',
                           }),
@@ -1479,7 +1479,7 @@
                             size: 'xs',
                             variant: 'ghost',
                             icon: 'info',
-                            aria: 'What Merge does',
+                            aria: 'What merge does',
                             title:
                               'Merge keeps “Longwave”: 1 other track stays under it as a version. Same title without “Demo”',
                           }),
@@ -1757,7 +1757,7 @@
                 '<b>A Similar tab after Overview</b> in the album and track drawers. Album: Overview · Similar · Listening · Sources · Edit. Track: Overview · Similar · Sources.',
                 'Similar tracks use the Tracks Browse table, list row and card, starting in TIDAL order. Similar albums use the Albums Browse table, list row and card through <code>SimilarAlbumBrowser</code>; they add only the columns Browse does not have, such as similarity and shared lists. Use Filters → Columns to choose and reorder columns, or resize them from a table heading. A catalog title or artwork opens its detail.',
                 'Track artwork and titles open identified tracks. In List, artists and album share the second line. Show up to two tags and count the rest. Compact cards omit tags and the secondary value.',
-                'Play, Queue and More use their Browse positions. More opens service links and library match evidence, after Add to Library and Add to playlist… for a track outside the library.',
+                'Play, Queue and More use their Browse positions. More opens service links and library match evidence, after Add to library and Add to playlist… for a track outside the library.',
                 'Show Unavailable when a track cannot play. The search icon beside the title of an unmatched library track, or of a Last.fm suggestion with no playable match, opens manual Spotify search.',
                 'Album suggestions show their artists and year, then their playback status, so the artist stays readable when the line is cut short. <b>In library</b> (Pressure Systems) opens the library album from the title.',
                 '<b>On Spotify</b> (Night Shift Utopia): the title is text and the play pair plays or queues it on Spotify. The service link opens it on Spotify.',
@@ -1787,7 +1787,7 @@
               `<div class="g-cols"><div>${g.spec(simLists())}</div><div>${g.spec(simListEvidence)}<p class="ds-muted">The shared lists’ evidence, opened from the pill’s source action</p></div></div>` +
               g.rules([
                 '<b>An album chooses its source</b> with a TIDAL / Lists segmented switch (Similar albums from), placed as a track’s: after the count and before the refresh button, or alone above a state. It starts on TIDAL when the album is matched on TIDAL, otherwise on Lists, and shows also when the album has no TIDAL match. Switching clears the list’s settings from the URL.',
-                '<b>Lists</b> uses the album rows, views and count line: <code>3 from lists · 1 in library · 1 on Spotify</code>. Every title opens its album, in or outside the library. An album outside the library says Outside library and has Add to Library and Add to playlist… in its More; it plays and links to Spotify when its Spotify album is known.',
+                '<b>Lists</b> uses the album rows, views and count line: <code>3 from lists · 1 in library · 1 on Spotify</code>. Every title opens its album, in or outside the library. An album outside the library says Outside library and has Add to library and Add to playlist… in its More; it plays and links to Spotify when its Spotify album is known.',
                 '<b>Shared lists</b> take the genres’ place: one pill, <code>3 shared lists</code>, whose source action opens the evidence. It shows the calculation, shared weight ÷ √ own weight = score, then the shared lists heaviest first, each opening its collection with its provider, album count and weight. A second list of one family is marked counted once. It shows the 20 heaviest lists and ends with one help line, <code>121 more not shown</code>, when the album shares more; the pill counts them all. Table shows the pill in a Shared lists column in place of Genres.',
                 '<b>Rank again</b> is the refresh button, with the date of the last ranking in its title. A list never ranked, or ranked before the list weights changed, is ranked when Lists opens and shows Loading meanwhile; a failed ranking shows its error and Rank again.',
               ]) +

@@ -22,12 +22,12 @@ const result = ManualMediaSearchResultSchema.parse({
   })),
 })
 
-/** Whether the result's More menu offers Add to Library (and Add to playlist…). */
+/** Whether the result's More menu offers Add to library (and Add to playlist…). */
 function offersAdd(html: string, title: string) {
   const more = html.indexOf(`aria-label="More actions for ${title}"`)
   if (more < 0) return false
   const menu = html.slice(more, html.indexOf('</div>', more))
-  return menu.includes('Add to Library') && menu.includes('Add to playlist…')
+  return menu.includes('Add to library') && menu.includes('Add to playlist…')
 }
 
 test('stored provider results remain bounded even when their snapshot includes a total', () => {

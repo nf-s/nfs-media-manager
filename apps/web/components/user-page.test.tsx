@@ -89,7 +89,7 @@ test('User renders key actions, table metadata and documentation without making 
     assert.match(html, /href="https:\/\/claude\.ai\/customize\/connectors"/)
     assert.match(html, /aria-label="Revoke Fixture connector connection"/)
     assert.match(html, /Read only/)
-    assert.match(html, />Grant Agent Access<\/button>/)
+    assert.match(html, />Grant agent access<\/button>/)
     assert.match(html, /expires in 60 minutes/)
     assert.match(html, /href="https:\/\/media\.example\.test\/api\/v1\/scalar"/)
     assert.match(html, /disabled=""[^>]*>Create key<\/button>/)

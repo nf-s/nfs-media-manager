@@ -155,7 +155,7 @@ test('a group row has Merge and Keep separate, then what Merge does and the evid
   const html = render(new QueryClient(), <Row />)
   assert.match(
     html,
-    /^<table><tbody><tr data-group="" aria-rowindex="2"><td colSpan="4"><span class="ds-group-actions"><button class="ds-btn" data-size="xs">Merge<\/button><button class="ds-btn" data-variant="ghost" data-size="xs">Keep separate<\/button><div class="secondary-cell-details">.*aria-label="What Merge does".*<div>Merge keeps “Harbour Lights”: 1 Last\.fm record is removed and its plays and names move to it\.<\/div><div>Same artist<\/div><div>Same title without “Remastered 2011”<\/div>/,
+    /^<table><tbody><tr data-group="" aria-rowindex="2"><td colSpan="4"><span class="ds-group-actions"><button class="ds-btn" data-size="xs">Merge<\/button><button class="ds-btn" data-variant="ghost" data-size="xs">Keep separate<\/button><div class="secondary-cell-details">.*aria-label="What merge does".*<div>Merge keeps “Harbour Lights”: 1 Last\.fm record is removed and its plays and names move to it\.<\/div><div>Same artist<\/div><div>Same title without “Remastered 2011”<\/div>/,
   )
   assert.match(
     html,

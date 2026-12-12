@@ -155,7 +155,7 @@ function detailQuery(client: QueryClient) {
 
 /** Watched, the library action, Add to playlist, More, Open recording, the tabs and Playlists act or read on their own. */
 const writeControls =
-  /aria-pressed|Add to Library|Add to playlist|More actions|Open recording|role="tab"|<h3>Playlists<\/h3>/
+  /aria-pressed|Add to library|Add to playlist|More actions|Open recording|role="tab"|<h3>Playlists<\/h3>/
 
 test('each library finds its own Browse and playlist entry rows', () => {
   const client = new QueryClient()

@@ -355,7 +355,7 @@ test('opens the exact public snapshot and retains the track through inspector an
     name: 'More actions for Fixture Discovered Track',
   })
   await shadowMore.click()
-  await shadowMenu.getByRole('menuitem', { name: 'Add to Library' }).click()
+  await shadowMenu.getByRole('menuitem', { name: 'Add to library' }).click()
   await expect.poll(() => promotions).toBe(1)
   await expect(
     page.getByText('Added track to library · Fixture Discovered Track', {

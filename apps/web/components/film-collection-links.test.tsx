@@ -315,12 +315,12 @@ test('film details offer Add to playlist and Appears in lists the playlists that
     ],
     children: <MediaDetail mediaType="film" id={film.id} />,
   })
-  // Outside the library: the header button and More's Add to Library, then
+  // Outside the library: the header button and More's Add to library, then
   // Add to playlist…, both of which add the film first; no Playlists section.
   assert.match(outside, /Add to playlist<svg/)
   assert.doesNotMatch(outside, /<h3>Playlists<\/h3>/)
   assert.match(
     outside,
-    /role="menuitem"[^>]*>(?:(?!<\/button>).)*Add to Library<\/button><button[^>]*role="menuitem"[^>]*>(?:(?!<\/button>).)*Add to playlist…</,
+    /role="menuitem"[^>]*>(?:(?!<\/button>).)*Add to library<\/button><button[^>]*role="menuitem"[^>]*>(?:(?!<\/button>).)*Add to playlist…</,
   )
 })

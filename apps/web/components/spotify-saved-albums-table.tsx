@@ -438,11 +438,11 @@ export function SpotifySavedAlbumsTable() {
             <span className="ds-actions ds-toolbar-end">
               <ConfirmAction
                 variant="primary"
-                ariaLabel="Add to Library"
+                ariaLabel="Add to library"
                 confirm={jobs > 5}
-                question={`Add ${formatItemCount(selected.length, ALBUMS)} to Library?`}
+                question={`Add ${formatItemCount(selected.length, ALBUMS)} to the library?`}
                 details={`Queues up to ${formatCount(jobs)} album metadata jobs.`}
-                confirmLabel="Add to Library"
+                confirmLabel="Add to library"
                 disabled={
                   disabled ||
                   running ||
@@ -466,7 +466,7 @@ export function SpotifySavedAlbumsTable() {
                       })
                 }
               >
-                Add to Library
+                Add to library
               </ConfirmAction>
             </span>
           </SecondaryTableSelectionBar>

@@ -37,7 +37,7 @@ const series = ListeningSeriesSchema.parse({
 
 const items = [
   { label: 'scrobbles', value: '21' },
-  { label: 'last played', value: '2026-11-12' },
+  { label: 'last played', value: formatDate('2026-11-12', 'UTC') },
 ]
 
 function render(data: unknown, failed: boolean, stats: ReactNode) {

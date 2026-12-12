@@ -119,7 +119,7 @@ async function flush() {
 }
 
 /** The library action and More act; they come with the record. */
-const writeControls = /Add to Library|More actions|Filter films/
+const writeControls = /Add to library|More actions|Filter films/
 
 test('a Collections row is found by its library, without the count its scope sets', () => {
   const client = new QueryClient()
@@ -563,7 +563,7 @@ test('a series without a collection opens its facts, related series and members 
   assert.match(html, /aria-label="Series members"/)
   // A recording series has no album links to undo.
   assert.doesNotMatch(html, /Actions/)
-  assert.doesNotMatch(html, /Add to Library|Filter films/)
+  assert.doesNotMatch(html, /Add to library|Filter films/)
   assert.equal(network.mock.callCount(), 0)
 })
 

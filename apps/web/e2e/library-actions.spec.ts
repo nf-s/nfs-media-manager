@@ -154,7 +154,7 @@ for (const { kind, path, provider, savedId, missingId } of catalogs) {
       .getByRole('button', { name: `More actions for ${missingName}` })
       .click()
     await expect(
-      missingMenu.getByRole('menuitem', { name: 'Add to Library' }),
+      missingMenu.getByRole('menuitem', { name: 'Add to library' }),
     ).toBeEnabled()
     await expect(
       missingMenu.getByRole('menuitem', { name: 'Add to playlist…' }),
@@ -171,7 +171,7 @@ for (const { kind, path, provider, savedId, missingId } of catalogs) {
       existingMenu.getByRole('menuitem', { name: 'Add to playlist…' }),
     ).toBeVisible()
     await expect(
-      existingMenu.getByRole('menuitem', { name: 'Add to Library' }),
+      existingMenu.getByRole('menuitem', { name: 'Add to library' }),
     ).toHaveCount(0)
     await page.keyboard.press('Escape')
     await expect(existingMenu).toBeHidden()
@@ -230,7 +230,7 @@ test('an outside track can be added from its detail page and stays saved on relo
   const heading = page.getByRole('heading', { name: title, exact: true })
   const more = page.getByRole('button', { name: detailMoreName })
   const menu = page.getByRole('menu', { name: 'More actions', exact: true })
-  const add = menu.getByRole('menuitem', { name: 'Add to Library' })
+  const add = menu.getByRole('menuitem', { name: 'Add to library' })
   let release = () => {}
   const held = new Promise<void>((resolve) => {
     release = resolve
@@ -370,7 +370,7 @@ test('independent manual rows send and receive their own addition receipts', asy
   const add = (title: string) =>
     page
       .getByRole('menu', { name: `More actions for ${title}` })
-      .getByRole('menuitem', { name: 'Add to Library' })
+      .getByRole('menuitem', { name: 'Add to library' })
   try {
     await more(first.title).click()
     await add(first.title).click()
@@ -459,7 +459,7 @@ test('a rejected library addition leaves the same control available for retry', 
   await expect(page.getByRole('heading', { name: title })).toBeVisible()
   const more = page.getByRole('button', { name: detailMoreName })
   const menu = page.getByRole('menu', { name: 'More actions', exact: true })
-  const add = menu.getByRole('menuitem', { name: 'Add to Library' })
+  const add = menu.getByRole('menuitem', { name: 'Add to library' })
   await more.click()
   await add.click()
   await expect(more).toHaveAttribute('data-feedback', 'failed')
@@ -521,7 +521,7 @@ test('an interrupted library response stays unconfirmed until an idempotent retr
   await expect(page.getByRole('heading', { name: title })).toBeVisible()
   const more = page.getByRole('button', { name: detailMoreName })
   const menu = page.getByRole('menu', { name: 'More actions', exact: true })
-  const add = menu.getByRole('menuitem', { name: 'Add to Library' })
+  const add = menu.getByRole('menuitem', { name: 'Add to library' })
   await more.click()
   await add.click()
   await expect(more).toHaveAttribute('data-feedback', 'unconfirmed')
@@ -608,7 +608,7 @@ test('Similar keeps a saved album title and its match evidence without an Add co
   const list = page.locator('[aria-label="Similar albums"]')
   const more = list.getByRole('button', { name: `More actions for ${title}` })
   const menu = page.getByRole('menu', { name: `More actions for ${title}` })
-  const add = menu.getByRole('menuitem', { name: 'Add to Library' })
+  const add = menu.getByRole('menuitem', { name: 'Add to library' })
   // A row shows its actions on hover at desktop width.
   const reveal = async () => {
     if (!isMobile) await list.getByText(title, { exact: true }).first().hover()
@@ -725,7 +725,7 @@ test('Add to playlist… adds an outside track to the library and to a new playl
     menu.getByRole('menuitem', { name: 'Add to playlist…' }),
   ).toBeVisible()
   await expect(
-    menu.getByRole('menuitem', { name: 'Add to Library' }),
+    menu.getByRole('menuitem', { name: 'Add to library' }),
   ).toHaveCount(0)
   await page.keyboard.press('Escape')
   expect(adds).toBe(1)
@@ -804,7 +804,7 @@ test('Add to playlist… from a Tracks Browse row adds an outside track to an ex
     menu.getByRole('menuitem', { name: 'Open details' }),
   ).toBeVisible()
   await expect(
-    menu.getByRole('menuitem', { name: 'Add to Library' }),
+    menu.getByRole('menuitem', { name: 'Add to library' }),
   ).toHaveCount(0)
   await page.keyboard.press('Escape')
   expect(adds).toBe(1)

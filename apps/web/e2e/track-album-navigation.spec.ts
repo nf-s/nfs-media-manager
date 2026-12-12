@@ -450,7 +450,7 @@ test('a saved track offers manual Spotify matching in its row and opens the exac
   await expect(
     page
       .getByRole('menu', { name: 'More actions', exact: true })
-      .getByRole('menuitem', { name: 'Add to Library' }),
+      .getByRole('menuitem', { name: 'Add to library' }),
   ).toBeVisible()
   // Escape would also close the details, so More closes its menu.
   await albumMore.click()

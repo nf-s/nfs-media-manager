@@ -17,6 +17,15 @@ export {
   trackRangeLabel,
 } from '@repo/schemas/browse-display'
 
+/** Use sentence case for the field while retaining acronyms and the original value. */
+export function browseFilterTitle(field: BrowseField, value: string) {
+  const label =
+    field.key === 'spotifyMatch'
+      ? field.label
+      : field.label.replace(/^[A-Z](?=[a-z])/, (letter) => letter.toLowerCase())
+  return `Filter ${label}: ${value}`
+}
+
 /** Copy a Browse destination, keeping its settings and scope outside the inspector. */
 export function browseSearchHref(
   href: string,
