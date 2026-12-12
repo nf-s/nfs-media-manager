@@ -209,7 +209,11 @@ test('switching tabs keeps the app shell and loads no new document', async ({
   )
   await newTab(page)
   await page.getByRole('tab', { name: 'Tracks' }).click()
-  await expect(page).toHaveURL(/\/tracks$/)
+  await at(page, '/tracks', 0)
+  await page.goBack()
+  await at(page, '/search', 1)
+  await page.goForward()
+  await at(page, '/tracks', 0)
   expect(
     await page.evaluate(
       "document.querySelector('.app-shell')?.dataset.workspaceHistory",
