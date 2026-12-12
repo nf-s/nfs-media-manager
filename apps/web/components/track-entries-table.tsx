@@ -329,12 +329,9 @@ function albumEntryPlay(
 
 export function trackTitleActions(track: TrackListItem) {
   return (
-    <>
-      <TrackSpotifyMatchAction track={track} />
-      {track.inLibrary === false && (
-        <span className="ds-cell-note">Outside library</span>
-      )}
-    </>
+    track.inLibrary === false && (
+      <span className="ds-cell-note">Outside library</span>
+    )
   )
 }
 
@@ -384,7 +381,12 @@ function TrackEntryItem({
         track={track}
         index={index}
         compact={compact}
-        titleActions={trackTitleActions(track)}
+        titleActions={
+          <>
+            <TrackSpotifyMatchAction track={track} />
+            {trackTitleActions(track)}
+          </>
+        }
         play={play}
         position={position}
         durationInByline={compact}

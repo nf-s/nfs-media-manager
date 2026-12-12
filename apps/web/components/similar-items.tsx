@@ -64,7 +64,7 @@ import {
 } from '@/hooks/use-library-addition'
 import { List } from '@repo/ui/components/ds/list-row'
 import { EmptyValue, Pill, PillLabel, Pills } from '@repo/ui/components/ds/pill'
-import { BrowseActions, PlayPair } from '@repo/ui/components/ds/play'
+import { BrowseActions } from '@repo/ui/components/ds/play'
 import { Segmented } from '@repo/ui/components/ds/segmented'
 import {
   playbackItemFeedbackKey,
@@ -103,11 +103,14 @@ import {
 import { rowSelectionWidth } from './merge-bar'
 import { DestinationDialog } from './browse-add-to-playlist'
 import { useReportResult } from './result-line'
-import { TrackSpotifyMatchAction } from './track-spotify-match-action'
+import {
+  trackRowMatch,
+  type TrackMatchTarget,
+} from './track-spotify-match-action'
 import type { SpotifySearchSuggestion } from './spotify-track-search'
 import { TrackArtistLinks } from './creator-links'
 import { serviceLinks } from './service-icon-links'
-import { RowMoreMenu, type DetailMenuItem } from './action-menu'
+import { RowMoreMenu, RowPlayPair, type DetailMenuItem } from './action-menu'
 import { SpotifyAlbumReferenceLink } from './spotify-album-reference-link'
 import { CatalogItemMore, LibraryAdditionFailures } from './catalog-detail'
 import {
@@ -660,7 +663,7 @@ export function SpotifyPlayButton({
   const pair = usePlaybackPair(playbackItemFeedbackKey(item))
   if (!view.enabled)
     return (
-      <PlayPair
+      <RowPlayPair
         place={place}
         title={item.title}
         disabled
@@ -675,7 +678,7 @@ export function SpotifyPlayButton({
   const current = view.current?.uri === item.uri
   const playing = current && snapshot !== null && !snapshot.paused
   return (
-    <PlayPair
+    <RowPlayPair
       place={place}
       title={item.title}
       playing={playing}
@@ -921,29 +924,26 @@ export function SimilarTrack({
     </span>
   )
   const useLibrarySpotifySearch = !lastfm || !hasUnresolvedSimilarMatches(item)
-  const matchAction =
+  const match: TrackMatchTarget | undefined =
     (inLibrary || playlistEntry) &&
     detailId &&
     useLibrarySpotifySearch &&
-    !(playlistEntry && playable) ? (
-      <TrackSpotifyMatchAction
-        allowShadow={playlistEntry}
-        onMatched={
-          playlistEntry
+    !(playlistEntry && playable)
+      ? {
+          allowShadow: playlistEntry,
+          onMatched: playlistEntry
             ? () => void invalidatePublicPlaylistRows(client, seedId)
-            : undefined
+            : undefined,
+          track: {
+            ...track,
+            id: detailId,
+            inLibrary,
+            spotifyMatch: stored?.spotifyMatch ?? 'unmatched',
+          },
         }
-        track={{
-          ...track,
-          id: detailId,
-          inLibrary,
-          spotifyMatch: stored?.spotifyMatch ?? 'unmatched',
-        }}
-      />
-    ) : (
-      !playable &&
-      spotifySearch && <TrackSpotifyMatchAction suggestion={spotifySearch} />
-    )
+      : !playable && spotifySearch
+        ? { suggestion: spotifySearch }
+        : undefined
   const playbackSource = playable ? createPlaybackSource(playable) : undefined
   const album =
     albumName &&
@@ -1019,6 +1019,16 @@ export function SimilarTrack({
     ) : (
       <RowMoreMenu title={title} items={menuItems} />
     )
+  const { icon: matchAction, play } = trackRowMatch(
+    match,
+    usePhoneWidth() && view !== 'grid',
+    <LibraryTrackPlayButton
+      track={playbackTrack}
+      place={view === 'grid' ? 'tile' : 'row'}
+      source={playbackSource}
+      more={more}
+    />,
+  )
   const titleActions = (
     <>
       {!playlistExplore && item.matchReview && (
@@ -1046,14 +1056,6 @@ export function SimilarTrack({
           !columns.some((field) => field.key === 'artist'))) &&
         unavailable}
     </>
-  )
-  const play = (
-    <LibraryTrackPlayButton
-      track={playbackTrack}
-      place={view === 'grid' ? 'tile' : 'row'}
-      source={playbackSource}
-      more={more}
-    />
   )
   const artists = (
     <TrackArtistLinks

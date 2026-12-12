@@ -1,7 +1,8 @@
 'use client'
 
 import { useRef, useState, type ReactNode } from 'react'
-import { PlayHeaderButtons, PlayPair } from '@repo/ui/components/ds/play'
+import { PlayHeaderButtons } from '@repo/ui/components/ds/play'
+import { RowPlayPair } from './action-menu'
 import type { ButtonFeedback } from '@repo/ui/components/ui/button'
 import { formatCount } from '@repo/ui/lib/format'
 import type { PlayableItem, PlaybackSource } from '@/utils/playback'
@@ -130,7 +131,7 @@ export function SourcePlayButton({
   return (
     <>
       {compact ? (
-        <PlayPair place="row" {...pair} more={more} />
+        <RowPlayPair place="row" {...pair} more={more} />
       ) : (
         <PlayHeaderButtons {...pair} />
       )}

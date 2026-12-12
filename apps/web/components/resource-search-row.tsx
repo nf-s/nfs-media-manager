@@ -11,6 +11,7 @@ import type {
 import { ListRow, RowTitle } from '@repo/ui/components/ds/list-row'
 import { EMPTY_VALUE, formatDate } from '@repo/ui/lib/format'
 import type { LibraryAddition } from '@/hooks/use-library-addition'
+import { usePhoneWidth } from '@/hooks/useGridDensity'
 import { playableLibrary } from '@/utils/library-playlists'
 import {
   searchResultArtwork,
@@ -85,8 +86,10 @@ function ResultControls({
   result,
   addition,
   savedId,
+  playlistMore,
 }: {
   result: ResourceSearchResult
+  playlistMore?: ReactNode
   /** Add to Library while the result is outside the library. */
   addition?: LibraryAddition
   /** The library ID, once saved. */
@@ -113,6 +116,7 @@ function ResultControls({
       if (result.playlistType === 'imported')
         return (
           <PlaylistPlayButton
+            more={playlistMore}
             playlist={{
               id: result.id,
               name: result.title,
@@ -126,6 +130,7 @@ function ResultControls({
       if (result.playlistType === 'smart')
         return result.view ? (
           <SmartPlaylistPlayButton
+            more={playlistMore}
             playlist={{ id: result.id, name: result.title }}
             library={playable}
             view={result.view}
@@ -133,6 +138,7 @@ function ResultControls({
         ) : null
       return (
         <LibraryPlaylistPlayButton
+          more={playlistMore}
           playlist={{
             id: result.id,
             name: result.title,
@@ -325,8 +331,28 @@ export function SearchResultRow({
   const inLibrary = !addition
   const notes = resultNotes(result, { kind, inLibrary })
   const rowProps = { id, 'data-search-result': searchResultKey(result) }
+  const phone = usePhoneWidth()
+  const playlistMore =
+    phone &&
+    result.kind === 'playlist' &&
+    addition &&
+    (result.playlistType === 'imported' ||
+      (result.library &&
+        playableLibrary(result.library) &&
+        (result.playlistType !== 'smart' || result.view))) ? (
+      <RowMoreMenu
+        title={result.title}
+        items={[libraryAddMenuItem(addition)]}
+        feedback={addition.feedback}
+      />
+    ) : undefined
   const controls = (
-    <ResultControls result={result} addition={addition} savedId={savedId} />
+    <ResultControls
+      result={result}
+      addition={addition}
+      savedId={savedId}
+      playlistMore={playlistMore}
+    />
   )
   switch (result.kind) {
     case 'track': {
@@ -429,7 +455,7 @@ export function SearchResultRow({
           play={
             <span className="ds-actions">
               {controls}
-              {addition && (
+              {addition && !playlistMore && (
                 <RowMoreMenu
                   title={result.title}
                   items={[libraryAddMenuItem(addition)]}

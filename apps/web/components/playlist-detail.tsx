@@ -40,7 +40,8 @@ import {
 } from '@repo/ui/components/ds/facts'
 import { Notice } from '@repo/ui/components/ds/feedback'
 import { Progress } from '@repo/ui/components/ds/meter'
-import { PlayHeaderButtons, PlayPair } from '@repo/ui/components/ds/play'
+import { PlayHeaderButtons } from '@repo/ui/components/ds/play'
+import { RowPlayPair } from './action-menu'
 import { Select } from '@repo/ui/components/ds/toolbar'
 import {
   Button,
@@ -340,7 +341,7 @@ export function PlaylistPlayButton({
   return (
     <>
       {compact ? (
-        <PlayPair place="row" {...pair} more={more} />
+        <RowPlayPair place="row" {...pair} more={more} />
       ) : (
         <PlayHeaderButtons {...pair} />
       )}

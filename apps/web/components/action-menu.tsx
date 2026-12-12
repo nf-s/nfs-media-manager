@@ -2,6 +2,8 @@
 
 import Link from 'next/link'
 import {
+  createContext,
+  useContext,
   useEffect,
   useId,
   useRef,
@@ -11,8 +13,13 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
-import { Check } from 'lucide-react'
-import { BrowseActions, MoreButton } from '@repo/ui/components/ds/play'
+import { Check, ListPlus } from 'lucide-react'
+import {
+  BrowseActions,
+  MoreButton,
+  PlayPair,
+} from '@repo/ui/components/ds/play'
+import { usePhoneWidth } from '@/hooks/useGridDensity'
 import type { ButtonFeedback } from '@repo/ui/components/ui/button'
 import { cn } from '@repo/ui/lib/utils'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
@@ -339,6 +346,61 @@ export function ActionMenu({
   )
 }
 
+/** Row controls and the menu can be separated by a catalog or playlist picker. */
+const RowActions = createContext<{
+  queue?: DetailMenuItem
+  feedback?: ButtonFeedback
+  items: readonly DetailMenuItem[]
+}>({ items: [] })
+
+/** Put secondary controls in the row's existing More menu. */
+export function RowMenuActions({
+  items,
+  children,
+}: {
+  items: readonly DetailMenuItem[]
+  children: ReactNode
+}) {
+  const parent = useContext(RowActions)
+  return (
+    <RowActions.Provider
+      value={{ ...parent, items: [...items, ...parent.items] }}
+    >
+      {children}
+    </RowActions.Provider>
+  )
+}
+
+/** Queue uses the same callback, disabled state and feedback in either place. */
+export function RowPlayPair(props: ComponentProps<typeof PlayPair>) {
+  const phoneWidth = usePhoneWidth()
+  if (!phoneWidth || props.place !== 'row') return <PlayPair {...props} />
+  return <PhoneRowPlayPair {...props} />
+}
+
+export function PhoneRowPlayPair(props: ComponentProps<typeof PlayPair>) {
+  const parent = useContext(RowActions)
+  const queue: DetailMenuItem = {
+    label: 'Add to queue',
+    icon: <ListPlus className="ds-i" data-size="sm" aria-hidden />,
+    disabled: props.disabled || props.queueDisabled,
+    onSelect: props.onQueue,
+  }
+  return (
+    <PlayPair
+      {...props}
+      queueInMore
+      more={
+        <RowActions.Provider
+          value={{ ...parent, queue, feedback: props.queueFeedback }}
+        >
+          {props.more ?? <RowMoreMenu title={props.title} items={[]} />}
+        </RowActions.Provider>
+      }
+    />
+  )
+}
+
 /**
  * More actions for one item in a table row, list row or card: the
  * `MoreButton` and its menu, which is a sheet on a phone. Pass it as a play
@@ -368,9 +430,14 @@ export function RowMoreMenu({
   /** The phase of an action chosen from the menu, shown on its button. */
   feedback?: ButtonFeedback
 }) {
+  const row = useContext(RowActions)
+  const menuItems =
+    row.queue || row.items.length
+      ? [...(row.queue ? [row.queue] : []), ...items, ...row.items]
+      : items
   const menu = (
     <ActionMenu
-      items={items}
+      items={menuItems}
       label={`More actions for ${title}`}
       sheet
       trigger={({ 'aria-expanded': open, ...props }) => (
@@ -379,7 +446,7 @@ export function RowMoreMenu({
           title={title}
           expanded={open || expanded}
           variant={variant}
-          feedback={feedback}
+          feedback={feedback ?? row.feedback}
         />
       )}
     />

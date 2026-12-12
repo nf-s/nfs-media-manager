@@ -131,10 +131,10 @@ import {
   parseBrowseView,
   preserveGridScroll,
 } from '@/utils/media-grid'
-import { useGridDensity } from '@/hooks/useGridDensity'
+import { useGridDensity, usePhoneWidth } from '@/hooks/useGridDensity'
 import { useColumnWidths } from '@/hooks/useColumnWidths'
 import { ArtistListRow, ArtistTitleLink } from './artist-browse-views'
-import { FilteredProviderLinks } from './service-icon-links'
+import { providerRowActions } from './service-icon-links'
 import { artistMergeAdapter } from './artist-merge-review'
 import { MergeBar, rowSelectionWidth } from './merge-bar'
 import {
@@ -192,6 +192,7 @@ export default function ArtistBrowser() {
   const railSlot = useRailSlot()
   const view = parseBrowseView(searchParams.get('view'), 'list')
   const density = useGridDensity(searchParams.get('density'))
+  const phone = usePhoneWidth()
   const filters = parseArtistFilters(searchParams.get('filters'))
   const linkProviders = selectedBrowseProviders(filters)
   const playlistsResult = ArtistQuerySchema.shape.playlistIds.safeParse(
@@ -548,17 +549,16 @@ export default function ArtistBrowser() {
 
   function providerLinks(item: ArtistSummary, place: 'tile' | 'row') {
     if (!linkProviders.length || !item.links?.length) return undefined
-    return (
-      <FilteredProviderLinks
-        providers={linkProviders}
-        links={item.links.map((link) => {
-          const name = providerName(link.provider)
-          return name === link.provider ? link : { ...link, label: name }
-        })}
-        itemTitle={item.name}
-        place={place}
-      />
-    )
+    const actions = providerRowActions(null, phone && place === 'row', {
+      providers: linkProviders,
+      links: item.links.map((link) => {
+        const name = providerName(link.provider)
+        return name === link.provider ? link : { ...link, label: name }
+      }),
+      itemTitle: item.name,
+      place,
+    })
+    return actions.more ?? actions.afterQueue
   }
 
   function country(item: ArtistSummary) {

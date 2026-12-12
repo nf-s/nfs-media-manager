@@ -207,11 +207,13 @@ export function playlistColumnsFor(
 export function PlaylistNameCell({
   playlist,
   library,
+  more,
   opens,
   notes,
 }: {
   playlist: PlaylistSummary
   library: LibraryPlaylistLibrary
+  more?: ReactNode
   opens?: { kind: 'collection'; id: string; mediaType?: 'album' | 'film' }
   /** After the name: such as the evidence of a collection membership. */
   notes?: ReactNode
@@ -262,7 +264,13 @@ export function PlaylistNameCell({
           {collection.seriesImportState === 'imported' ? 'Imported' : 'Saved'}
         </span>
       )}
-      {!target && <PlaylistRowPlayback playlist={playlist} library={library} />}
+      {!target && (
+        <PlaylistRowPlayback
+          playlist={playlist}
+          library={library}
+          more={more}
+        />
+      )}
     </span>
   )
 }
@@ -270,16 +278,19 @@ export function PlaylistNameCell({
 export function PlaylistRowPlayback({
   playlist,
   library,
+  more,
 }: {
   playlist: PlaylistSummary
   library: LibraryPlaylistLibrary
+  more?: ReactNode
 }) {
   const kind = playlistRowKind(playlist)
   const playable = playableLibrary(library)
   return kind === 'imported' ? (
-    <PlaylistPlayButton playlist={playlist} />
+    <PlaylistPlayButton playlist={playlist} more={more} />
   ) : playable && kind === 'playlist' ? (
     <LibraryPlaylistPlayButton
+      more={more}
       playlist={{
         id: playlist.id,
         name: playlist.name,
@@ -289,6 +300,7 @@ export function PlaylistRowPlayback({
     />
   ) : playable && kind === 'smart' ? (
     <SmartPlaylistPlayButton
+      more={more}
       playlist={playlist}
       library={playable}
       view={playlist.view ?? {}}

@@ -2,7 +2,8 @@
 
 import type { ReactNode } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { PlayHeaderButtons, PlayPair } from '@repo/ui/components/ds/play'
+import { PlayHeaderButtons } from '@repo/ui/components/ds/play'
+import { RowPlayPair } from './action-menu'
 import { mutationFeedback } from '@repo/ui/components/ui/button'
 import {
   playbackItemFeedbackKey,
@@ -90,7 +91,7 @@ function UnavailablePlayButton({
   return (
     <>
       <Position value={position} />
-      <PlayPair
+      <RowPlayPair
         place={place}
         title={title}
         disabled
@@ -184,7 +185,7 @@ export function AlbumReferencePlayButton({
     )
   return (
     <>
-      <PlayPair
+      <RowPlayPair
         place={place}
         title={title}
         playing={playing}
@@ -308,7 +309,7 @@ function AlbumPair({
   const playback = useAlbumPlayback(album)
   if (!playback)
     return (
-      <PlayPair
+      <RowPlayPair
         place={place}
         title={album.title}
         more={more}
@@ -321,7 +322,7 @@ function AlbumPair({
     )
   const { playing, buttons, play, queue } = playback
   return (
-    <PlayPair
+    <RowPlayPair
       place={place}
       title={album.title}
       more={more}
@@ -428,7 +429,7 @@ export function TrackPlayButton({
   return (
     <>
       <Position value={track.position} />
-      <PlayPair
+      <RowPlayPair
         place="row"
         title={track.title}
         playing={playing}
@@ -496,7 +497,7 @@ export function LibraryTrackPlayButton({
     return (
       <>
         <Position value={position} />
-        <PlayPair
+        <RowPlayPair
           place={place}
           title={track.title}
           more={more}
@@ -515,7 +516,7 @@ export function LibraryTrackPlayButton({
   return (
     <>
       <Position value={position} />
-      <PlayPair
+      <RowPlayPair
         place={place}
         title={track.title}
         more={more}

@@ -10,6 +10,11 @@ import {
 } from '@repo/ui/components/ds/list-row'
 import { EMPTY_VALUE, formatCount, formatDate } from '@repo/ui/lib/format'
 import { formatTrackDuration } from '@/utils/track-browse'
+import { usePhoneWidth } from '@/hooks/useGridDensity'
+import {
+  trackRowMatch,
+  type TrackMatchTarget,
+} from './track-spotify-match-action'
 import { ItemArt, ItemThumb } from './browse-items'
 import { DetailLink } from './detail-link'
 import { scrobbleMeter } from './listening-meters'
@@ -24,8 +29,9 @@ type TrackIdentity = {
 
 type TrackViewProps = {
   track: TrackIdentity
-  titleActions: ReactNode
+  titleActions?: ReactNode
   play: ReactNode
+  match?: TrackMatchTarget
 }
 
 function trackTitle(track: TrackIdentity, className?: string) {
@@ -64,9 +70,11 @@ export function TrackTableTitle({
   track,
   titleActions,
   play,
+  match,
   disclosure,
   subtitle,
 }: TrackViewProps & { disclosure?: ReactNode; subtitle?: ReactNode }) {
+  const actions = trackRowMatch(match, usePhoneWidth(), play)
   return (
     <span className="ds-cell-id">
       {disclosure}
@@ -79,8 +87,9 @@ export function TrackTableTitle({
       ) : (
         trackTitle(track, 'ds-cell-title')
       )}
+      {actions.icon}
       {titleActions}
-      {play}
+      {actions.play}
     </span>
   )
 }
@@ -108,6 +117,7 @@ export function TrackListRow({
   maxScrobbles,
   titleActions,
   play,
+  match,
   by,
   tags,
   selected,
@@ -130,6 +140,7 @@ export function TrackListRow({
   /** Attributes of the row itself, such as a keyboard highlight's id. */
   rowProps?: Omit<HTMLAttributes<HTMLDivElement>, 'title'>
 }) {
+  const actions = trackRowMatch(match, usePhoneWidth(), play)
   return (
     <ListRow
       {...rowProps}
@@ -139,11 +150,12 @@ export function TrackListRow({
       title={
         <span className="ds-cell-id gap-[var(--ds-1)]">
           <RowTitle>{trackTitle(track)}</RowTitle>
+          {actions.icon}
           {titleActions}
         </span>
       }
       by={by}
-      play={play}
+      play={actions.play}
       tags={tags}
       meta={
         <>

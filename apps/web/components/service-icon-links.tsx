@@ -1,12 +1,14 @@
 'use client'
 
 import React from 'react'
+import { ExternalLink } from 'lucide-react'
 import { BrowseActions } from '@repo/ui/components/ds/play'
 import { ProviderMark } from '@repo/ui/components/ds/pill'
 import type { BrowseField } from '@repo/schemas/browse'
 import type { AlbumListItem, FilmListItem } from '@repo/schemas/media'
 import { safeRatingHref } from '../utils/provider-ratings'
 import { useProviderLogoUrl } from './provider-icons'
+import { RowMenuActions, RowMoreMenu, type DetailMenuItem } from './action-menu'
 import { albumSpotifyDestination } from '../utils/album-links'
 
 /** One service's logo, opening the item there in a new tab. */
@@ -159,6 +161,40 @@ const providerSites: Readonly<Record<string, string>> = {
   'youtube-trailer': 'youtube',
   mb: 'musicbrainz',
   mc: 'metacritic',
+}
+
+function serviceMenuItems(links: AlbumListItem['links']): DetailMenuItem[] {
+  return links.map((link) => ({
+    label: `Open on ${link.label}`,
+    href: link.url,
+    external: true,
+    icon: <ExternalLink className="ds-i" data-size="sm" aria-hidden />,
+  }))
+}
+
+/** Use the same validated destinations in the phone sheet and inline. */
+export function providerRowActions(
+  more: React.ReactNode,
+  phoneRow: boolean,
+  props: React.ComponentProps<typeof FilteredProviderLinks>,
+): { more: React.ReactNode; afterQueue?: React.ReactNode } {
+  if (!props.providers.length) return { more }
+  if (!phoneRow)
+    return { more, afterQueue: <FilteredProviderLinks {...props} /> }
+  const items = serviceMenuItems(
+    serviceLinks(props.links, { providers: props.providers }),
+  )
+  return {
+    more: items.length ? (
+      more ? (
+        <RowMenuActions items={items}>{more}</RowMenuActions>
+      ) : (
+        <RowMoreMenu title={props.itemTitle} items={items} place="row" />
+      )
+    ) : (
+      more
+    ),
+  }
 }
 
 export function FilteredProviderLinks({

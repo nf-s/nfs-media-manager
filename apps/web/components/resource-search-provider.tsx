@@ -11,7 +11,6 @@ import { Section } from '@repo/ui/components/ds/facts'
 import { Notice, State } from '@repo/ui/components/ds/feedback'
 import { List, ListRow, RowTitle } from '@repo/ui/components/ds/list-row'
 import { ProviderMark } from '@repo/ui/components/ds/pill'
-import { BrowseActions } from '@repo/ui/components/ds/play'
 import { ToolbarToggle } from '@repo/ui/components/ds/toolbar'
 import { Button } from '@repo/ui/components/ui/button'
 import { formatCount, formatUntil } from '@repo/ui/lib/format'
@@ -44,7 +43,7 @@ import { ItemMore } from './item-more'
 import { MediaThumb } from './media-artwork'
 import { LibraryTrackPlayButton } from './play-controls'
 import { useAnnounceLibraryAddition, useConfig } from './providers'
-import { ServiceAnchor } from './service-icon-links'
+import { providerRowActions } from './service-icon-links'
 import { SpotifyPlayButton } from './similar-items'
 import { SpotifySearchDetailLink } from './spotify-search-detail-link'
 
@@ -180,12 +179,22 @@ function ProviderResultControls({
   result: ProviderSearchResult
   provider: PlayableSearchProviderEntry
 }) {
-  const link = (
-    <ServiceAnchor
-      link={{ provider: provider.id, label: provider.name, url: result.url }}
-      itemTitle={result.title}
-      compact
-    />
+  const playable = result.kind === 'album' || result.kind === 'track'
+  const actions = providerRowActions(
+    playable ? (
+      <ProviderResultMore
+        kind={result.kind}
+        id={result.id}
+        title={result.title}
+      />
+    ) : null,
+    usePhoneWidth(),
+    {
+      providers: [provider.id],
+      links: [{ provider: provider.id, label: provider.name, url: result.url }],
+      itemTitle: result.title,
+      place: playable ? undefined : 'row',
+    },
   )
   switch (result.kind) {
     case 'album':
@@ -193,14 +202,7 @@ function ProviderResultControls({
         <SpotifyPlayButton
           item={spotifyAlbumItem(result)}
           place="row"
-          more={
-            <ProviderResultMore
-              kind="album"
-              id={result.id}
-              title={result.title}
-            />
-          }
-          afterQueue={link}
+          {...actions}
         />
       )
     case 'track':
@@ -215,18 +217,11 @@ function ProviderResultControls({
             spotifyTrackId: result.id,
             spotifyAlbumId: result.albumId,
           }}
-          more={
-            <ProviderResultMore
-              kind="track"
-              id={result.id}
-              title={result.title}
-            />
-          }
-          afterQueue={link}
+          {...actions}
         />
       )
     default:
-      return <BrowseActions place="row">{link}</BrowseActions>
+      return actions.more ?? actions.afterQueue
   }
 }
 

@@ -68,7 +68,8 @@ import {
   playlistSearchFields,
 } from './playlist-directory-search'
 import { parseBrowseView } from '@/utils/media-grid'
-import { useNestedGridDensity } from '@/hooks/useGridDensity'
+import { useNestedGridDensity, usePhoneWidth } from '@/hooks/useGridDensity'
+import { RowMoreMenu } from './action-menu'
 import {
   NestedMediaCards,
   NestedMediaCard,
@@ -99,6 +100,7 @@ import {
 } from './playlist-table-cells'
 import {
   listsImportedPlaylists,
+  playableLibrary,
   smartPlaylistHref,
   playlistLibraryForView,
 } from '@/utils/library-playlists'
@@ -151,6 +153,9 @@ export default function PlaylistsWorkspace() {
     'table',
   )
   const presentation = parseBrowseView(host.params.get('view'), savedView)
+  const phone = usePhoneWidth()
+  // The directory uses inline row controls even below a card's metadata.
+  const phonePlayback = phone && playableLibrary(library)
   const [density, setDensity] = useNestedGridDensity(
     'album',
     host.params.get('density'),
@@ -283,25 +288,30 @@ export default function PlaylistsWorkspace() {
       column.key === 'actions' ? ACTIONS_WIDTH : column.key,
     ),
   ])
+  function managementItems(playlist: PlaylistSummary) {
+    return playlistRowMenuItems(playlist, library, {
+      rename: (anchor) => {
+        renameAnchor.current = anchor
+        setRenaming(playlist)
+      },
+      remove: () =>
+        void actions.remove({
+          ...playlist,
+          library,
+          type: playlist.type === 'smart' ? 'smart' : 'playlist',
+        }),
+    })
+  }
+  function phoneMenu(playlist: PlaylistSummary) {
+    return phonePlayback && playlist.origin === 'library' ? (
+      <RowMoreMenu title={playlist.name} items={managementItems(playlist)} />
+    ) : undefined
+  }
   function rowActions(playlist: PlaylistSummary) {
     return (
       <>
-        {playlist.origin === 'library' && (
-          <PlaylistRowMenu
-            row={playlist}
-            items={playlistRowMenuItems(playlist, library, {
-              rename: (anchor) => {
-                renameAnchor.current = anchor
-                setRenaming(playlist)
-              },
-              remove: () =>
-                void actions.remove({
-                  ...playlist,
-                  library,
-                  type: playlist.type === 'smart' ? 'smart' : 'playlist',
-                }),
-            })}
-          />
+        {playlist.origin === 'library' && !phonePlayback && (
+          <PlaylistRowMenu row={playlist} items={managementItems(playlist)} />
         )}
         {playlist.source && outcome?.id !== playlist.id && (
           <ConfirmAction
@@ -644,6 +654,7 @@ export default function PlaylistsWorkspace() {
                             <PlaylistNameCell
                               playlist={playlist}
                               library={library}
+                              more={phoneMenu(playlist)}
                             />
                           </TableCell>
                         ) : (
@@ -719,6 +730,7 @@ export default function PlaylistsWorkspace() {
                     <PlaylistRowPlayback
                       playlist={playlist}
                       library={library}
+                      more={phoneMenu(playlist)}
                     />
                     {rowActions(playlist)}
                   </>

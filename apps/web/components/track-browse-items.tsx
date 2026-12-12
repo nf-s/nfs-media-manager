@@ -209,6 +209,7 @@ export function TrackBrowseRow({
   return (
     <TrackListRow
       track={track}
+      match={{ track }}
       maxScrobbles={maxScrobbles}
       index={index}
       selected={selected}
@@ -247,7 +248,12 @@ export function TrackBrowseCell({
   filterHref,
 }: Omit<TrackBrowseItemProps, 'selected' | 'index'> & { field: BrowseField }) {
   return field.key === 'title' ? (
-    <TrackTableTitle track={track} titleActions={titleActions} play={play} />
+    <TrackTableTitle
+      track={track}
+      match={{ track }}
+      titleActions={titleActions}
+      play={play}
+    />
   ) : (
     <TrackBrowseValue
       track={track}

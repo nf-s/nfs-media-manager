@@ -1,7 +1,8 @@
 'use client'
 
 import type { ReactNode } from 'react'
-import { PlayHeaderButtons, PlayPair } from '@repo/ui/components/ds/play'
+import { PlayHeaderButtons } from '@repo/ui/components/ds/play'
+import { RowPlayPair } from './action-menu'
 import {
   playbackItemFeedbackKey,
   usePlaybackPair,
@@ -115,7 +116,7 @@ export function AlbumPlay({
 }) {
   const playback = useAlbumPlayback(album)
   return (
-    <PlayPair
+    <RowPlayPair
       place={place}
       title={album.title}
       playing={playback.playing}
@@ -164,7 +165,7 @@ export function TrackRowPlay({
 }) {
   const playback = useTrackPlayback(track)
   return (
-    <PlayPair
+    <RowPlayPair
       place="row"
       title={track.title}
       playing={playback.playing}

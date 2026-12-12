@@ -263,6 +263,11 @@ body.g {
   min-height: 0;
   overflow: auto;
 }
+.g-phone
+  .ds-play[data-place='row']:has([aria-haspopup='menu'])
+  > [data-row-secondary] {
+  display: none;
+}
 .g-phone .ds-grid {
   --ds-card-min: 150px;
   gap: 16px 12px;

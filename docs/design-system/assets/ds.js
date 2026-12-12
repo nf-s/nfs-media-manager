@@ -208,11 +208,11 @@
     const pair =
       o.playable === false
         ? ''
-        : `<button type="button" aria-label="${o.playing ? 'Pause' : 'Play'}"${controls}>${icon(o.playing ? 'pause' : 'play', { size: 'sm' })}</button><button type="button" aria-label="Add to queue"${controls}>${icon('queue', { size: 'sm' })}</button>`
+        : `<button type="button" aria-label="${o.playing ? 'Pause' : 'Play'}"${controls}>${icon(o.playing ? 'pause' : 'play', { size: 'sm' })}</button><button type="button" data-row-secondary="" aria-label="Add to queue"${controls}>${icon('queue', { size: 'sm' })}</button>`
     const more =
       o.more === false ? '' : moreButton({ open: o.open, feedback: o.feedback })
     const link = o.provider
-      ? `<a href="#" aria-label="Open on ${esc(PROVIDERS[o.provider].name)} (opens in a new tab)" target="_blank" rel="noopener noreferrer">${mark(o.provider, { size: 'sm', hidden: true })}</a>`
+      ? `<a href="#" data-row-secondary="" aria-label="Open on ${esc(PROVIDERS[o.provider].name)} (opens in a new tab)" target="_blank" rel="noopener noreferrer">${mark(o.provider, { size: 'sm', hidden: true })}</a>`
       : ''
     return `<span class="ds-play" data-place="${place}">${pair}${more}${link}</span>`
   }

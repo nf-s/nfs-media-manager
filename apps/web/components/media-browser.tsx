@@ -170,7 +170,7 @@ import {
   mediaHeadlineRatingKey,
 } from './media-browse-cells'
 import { AlbumInlinePlayButton, TilePlayControls } from './play-controls'
-import { FilteredProviderLinks } from './service-icon-links'
+import { providerRowActions } from './service-icon-links'
 import { mediaBrowseLinkCandidates } from '@/utils/media-browse-links'
 import { createBrowsePlaybackSource } from '@/utils/playback-source'
 import ManualMediaAdd from './manual-media-add'
@@ -205,7 +205,7 @@ import {
   preserveGridScroll,
 } from '@/utils/media-grid'
 import { useRailSlot } from '@/hooks/useRailSlot'
-import { useGridDensity } from '@/hooks/useGridDensity'
+import { useGridDensity, usePhoneWidth } from '@/hooks/useGridDensity'
 import {
   matchingTitleFilters,
   titleSuggestions,
@@ -662,6 +662,7 @@ function MediaBrowse({
   const selectionWidth = ratings ? ratingsSelectionWidth : rowSelectionWidth
   const details = parseCardDetails(searchParams.get('overlays'))
   const density = useGridDensity(searchParams.get('density'))
+  const phone = usePhoneWidth()
   const selectedId =
     !embedded && inspector?.root?.kind === mediaType ? inspector.root.id : null
   const fieldsQuery = useQuery({
@@ -1339,21 +1340,21 @@ function MediaBrowse({
     index: number,
     place: 'row' | 'tile',
   ) {
-    const providerLinks = filteredProviders.length ? (
-      <FilteredProviderLinks
-        providers={filteredProviders}
-        links={mediaBrowseLinkCandidates(item)}
-        itemTitle={item.title}
-        fields={fields}
-      />
-    ) : undefined
-    // A film cannot be played: More alone, then the provider marks.
+    const actions = providerRowActions(
+      libraryItemMore(item.mediaType === 'film' ? 'films' : 'albums', item),
+      phone && place === 'row',
+      {
+        providers: filteredProviders,
+        links: filteredProviders.length ? mediaBrowseLinkCandidates(item) : [],
+        itemTitle: item.title,
+        fields,
+      },
+    )
     if (item.mediaType === 'film') {
-      const more = libraryItemMore('films', item)
-      return more || providerLinks ? (
+      return actions.more || actions.afterQueue ? (
         <BrowseActions place={place}>
-          {more}
-          {providerLinks}
+          {actions.more}
+          {actions.afterQueue}
         </BrowseActions>
       ) : undefined
     }
@@ -1362,8 +1363,7 @@ function MediaBrowse({
       <Controls
         album={item}
         source={() => albumPlaybackSource(item, index)}
-        more={libraryItemMore('albums', item)}
-        afterQueue={providerLinks}
+        {...actions}
       />
     )
   }

@@ -164,7 +164,10 @@ import {
   TrackBrowseTags,
   TrackBrowseValue,
 } from './track-browse-cells'
-import { TrackSpotifyMatchAction } from './track-spotify-match-action'
+import {
+  TrackSpotifyMatchAction,
+  trackRowMatch,
+} from './track-spotify-match-action'
 import {
   TrackBrowseFilterChips,
   TrackBrowseSearch,
@@ -186,7 +189,7 @@ import {
   useTrackRecordingVersions,
 } from './track-recording-versions'
 import { LibraryTrackPlayButton } from './play-controls'
-import { FilteredProviderLinks } from './service-icon-links'
+import { providerRowActions } from './service-icon-links'
 import { spotifyTrackSearchUrl } from '@/utils/track-links'
 import { playedSpotifyTrackId } from '@/utils/playback-catalog'
 import { rowSelectionWidth } from './merge-bar'
@@ -234,7 +237,7 @@ import {
   preserveGridScroll,
   type BrowseView,
 } from '@/utils/media-grid'
-import { useGridDensity } from '@/hooks/useGridDensity'
+import { useGridDensity, usePhoneWidth } from '@/hooks/useGridDensity'
 import { useBrowseViewport } from '@/hooks/useBrowseViewport'
 import { useColumnWidths } from '@/hooks/useColumnWidths'
 import { DetailLink } from './detail-link'
@@ -297,21 +300,22 @@ function trackBrowseMore(track: TrackListItem) {
   )
 }
 
-function trackBrowseProviderLinks(
+function trackBrowseActions(
   track: TrackListItem,
   providers: readonly string[],
+  phoneRow: boolean,
 ) {
-  return track.links?.length && providers.length ? (
-    <FilteredProviderLinks
-      providers={providers}
-      links={track.links.map((link) =>
-        link.provider === 'spotify'
-          ? { ...link, url: spotifyTrackSearchUrl(track) }
-          : link,
-      )}
-      itemTitle={track.title}
-    />
-  ) : undefined
+  const more = trackBrowseMore(track)
+  if (!track.links?.length || !providers.length) return { more }
+  return providerRowActions(more, phoneRow, {
+    providers,
+    links: track.links.map((link) =>
+      link.provider === 'spotify'
+        ? { ...link, url: spotifyTrackSearchUrl(track) }
+        : link,
+    ),
+    itemTitle: track.title,
+  })
 }
 
 /**
@@ -327,13 +331,22 @@ export function TrackVersionTitle({
   shown: boolean
   providers?: readonly string[]
 }) {
+  const phone = usePhoneWidth()
+  const match = trackRowMatch(
+    { track },
+    phone,
+    <LibraryTrackPlayButton
+      track={track}
+      {...trackBrowseActions(track, providers, phone)}
+    />,
+  )
   return (
     <span className="ds-cell-id">
       <TablePartTitle mark={versionMark(track)}>
         <DetailLink kind="track" id={track.id} title={track.title}>
           {track.title}
         </DetailLink>
-        <TrackSpotifyMatchAction track={track} />
+        {match.icon}
         {shown && (
           <>
             {' '}
@@ -341,11 +354,7 @@ export function TrackVersionTitle({
           </>
         )}
       </TablePartTitle>
-      <LibraryTrackPlayButton
-        track={track}
-        more={trackBrowseMore(track)}
-        afterQueue={trackBrowseProviderLinks(track, providers)}
-      />
+      {match.play}
     </span>
   )
 }
@@ -809,6 +818,7 @@ function TrackBrowse({
     defaultBrowseView('track'),
   )
   const density = useGridDensity(searchParams.get('density'))
+  const phone = usePhoneWidth()
   const filters = parseTrackFilters(searchParams.get('filters'))
   const providers = selectedBrowseProviders(filters)
   const creator = recommendations
@@ -1447,8 +1457,7 @@ function TrackBrowse({
       <LibraryTrackPlayButton
         track={item}
         place={place}
-        more={trackBrowseMore(item)}
-        afterQueue={trackBrowseProviderLinks(item, providers)}
+        {...trackBrowseActions(item, providers, phone && place === 'row')}
         source={() =>
           query.hasTotal && query.conflictingPage === undefined
             ? createBrowsePlaybackSource({
@@ -1474,10 +1483,14 @@ function TrackBrowse({
     )
   }
 
-  function titleActions(item: TrackListItem, index: number | undefined) {
+  function titleActions(
+    item: TrackListItem,
+    index: number | undefined,
+    grid = false,
+  ) {
     return (
       <>
-        <TrackSpotifyMatchAction track={item} />
+        {grid && <TrackSpotifyMatchAction track={item} />}
         {item.recordingGroup && index !== undefined && (
           <RecordingVersionsToggle
             track={item}
@@ -1527,7 +1540,7 @@ function TrackBrowse({
         <TrackTableTitle
           track={item}
           disclosure={groupRecordings && versionsPartToggle(item, index)}
-          titleActions={<TrackSpotifyMatchAction track={item} />}
+          match={{ track: item }}
           play={playPair(item, index)}
         />
       )
@@ -1613,6 +1626,7 @@ function TrackBrowse({
         }
         track={item}
         titleActions={titleActions(item, index)}
+        match={{ track: item }}
         by={
           child ? (
             item.album ||
@@ -1631,8 +1645,7 @@ function TrackBrowse({
           child ? (
             <LibraryTrackPlayButton
               track={item}
-              more={trackBrowseMore(item)}
-              afterQueue={trackBrowseProviderLinks(item, providers)}
+              {...trackBrowseActions(item, providers, phone)}
             />
           ) : (
             playPair(item, index)
@@ -2115,7 +2128,7 @@ function TrackBrowse({
                           index={index}
                           selected={item.id === selectedId}
                           compact={compactCards}
-                          titleActions={titleActions(item, index)}
+                          titleActions={titleActions(item, index, true)}
                           play={playPair(item, index, 'tile')}
                           sortedValue={gridSortValue(item)}
                           meter={gridMeter(item)}

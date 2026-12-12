@@ -1,7 +1,8 @@
 'use client'
 
 import { useEffect, useState, type ReactNode } from 'react'
-import { BrowseActions, PlayPair } from '@repo/ui/components/ds/play'
+import { BrowseActions } from '@repo/ui/components/ds/play'
+import { RowPlayPair } from './action-menu'
 import type { ButtonFeedback } from '@repo/ui/components/ui/button'
 import type { MixItem } from '@/utils/mix-queue'
 import { mixRecording } from '@/utils/mix-recording'
@@ -40,6 +41,6 @@ export function MixBrowseActions({
   more?: ReactNode
 }) {
   const controls = useMixPlayControls(item)
-  if (controls) return <PlayPair place={place} {...controls} more={more} />
+  if (controls) return <RowPlayPair place={place} {...controls} more={more} />
   return more ? <BrowseActions place={place}>{more}</BrowseActions> : null
 }

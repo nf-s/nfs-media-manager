@@ -1,6 +1,7 @@
 'use client'
 
 import { useQuery } from '@tanstack/react-query'
+import type { ReactNode } from 'react'
 import { Ellipsis, LayoutGrid, Pencil, Trash2 } from 'lucide-react'
 import { BrowseCountSchema } from '@repo/schemas/browse'
 import {
@@ -178,16 +179,19 @@ export function SmartPlaylistPlayButton({
   playlist,
   library,
   view,
+  more,
 }: {
   playlist: Pick<PlaylistSummary, 'id' | 'name'>
   library: 'albums' | 'tracks'
   view: LibraryPlaylistView
+  more?: ReactNode
 }) {
   const { apiBaseUrl } = useConfig()
   const request = browseCountRequest(library, view)
   return (
     <SourcePlayButton
       title={playlist.name}
+      more={more}
       feedbackKey={`smart-playlist:${playlist.id}`}
       emptyReason={`No ${libraryPlaylistNouns[library].other}.`}
       loadSource={async () => {

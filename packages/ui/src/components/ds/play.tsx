@@ -87,9 +87,8 @@ export const MoreButton = forwardRef<HTMLButtonElement, MoreButtonProps>(
 )
 
 /**
- * The only control that plays. Order is always Play, then Queue, then More
- * (`more`, a `MoreButton` with its menu), then any provider marks
- * (`afterQueue`).
+ * The only control that plays. Phone rows put Queue and provider actions
+ * in More. Other groups show Play, Queue, More, then any provider marks.
  *
  * `tile` floats on artwork (hover, focus, touch, or while playing).
  * `row` sits at the end of a title cell (row hover or focus; always on touch).
@@ -107,6 +106,7 @@ export function PlayPair({
   queueFeedback,
   playDisabled = false,
   queueDisabled = false,
+  queueInMore = false,
   onPlay,
   onQueue,
   more,
@@ -121,6 +121,8 @@ export function PlayPair({
   disabledReason?: string
   onPlay: () => void
   onQueue: () => void
+  /** A phone row provides Queue as the first item of its More menu. */
+  queueInMore?: boolean
   /** More actions, right after Queue. It stays enabled when the pair is not. */
   more?: ReactNode
   /** Provider marks, after the group. */
@@ -153,21 +155,23 @@ export function PlayPair({
             <Play className="ds-i" data-size="sm" data-fill="" aria-hidden />
           ))}
       </Button>
-      <Button
-        type="button"
-        size="xs"
-        icon
-        aria-label={`Add ${title} to queue${suffix}`}
-        title={disabled ? disabledReason : `Add ${title} to queue`}
-        disabled={disabled || queueDisabled}
-        feedback={queueFeedback}
-        onClick={(event) => {
-          event.stopPropagation()
-          onQueue()
-        }}
-      >
-        <ListPlus className="ds-i" data-size="sm" aria-hidden />
-      </Button>
+      {!queueInMore && (
+        <Button
+          type="button"
+          size="xs"
+          icon
+          aria-label={`Add ${title} to queue${suffix}`}
+          title={disabled ? disabledReason : `Add ${title} to queue`}
+          disabled={disabled || queueDisabled}
+          feedback={queueFeedback}
+          onClick={(event) => {
+            event.stopPropagation()
+            onQueue()
+          }}
+        >
+          <ListPlus className="ds-i" data-size="sm" aria-hidden />
+        </Button>
+      )}
       {more}
       {afterQueue}
     </BrowseActions>

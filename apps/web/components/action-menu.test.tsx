@@ -9,10 +9,13 @@ import {
 } from '@repo/ui/components/ds/play'
 import {
   ActionMenuItems,
+  PhoneRowPlayPair,
   menuFocusIndex,
   RowMoreMenu,
   type DetailMenuItem,
 } from './action-menu'
+import { providerRowActions } from './service-icon-links'
+import { trackRowMatch } from './track-spotify-match-action'
 
 function unexpected() {
   throw new Error('Rendering does not run menu actions')
@@ -55,6 +58,85 @@ test('the play group is Play, Add to queue, then More, with provider marks last'
     'More actions for Glass Meridian',
     'Open on Fixture',
   ])
+})
+
+test('a phone row keeps Play or Pause and More, with Queue first and service actions in the sheet', () => {
+  const title = 'Glass Meridian'
+  const actions = providerRowActions(
+    <RowMoreMenu title={title} items={rowItems} />,
+    true,
+    {
+      itemTitle: title,
+      providers: ['spotify'],
+      links: [
+        {
+          provider: 'spotify',
+          label: 'Spotify',
+          url: 'https://open.spotify.com/track/example',
+        },
+      ],
+    },
+  )
+  for (const playing of [false, true]) {
+    const match = trackRowMatch(
+      {
+        track: {
+          title,
+          id: 'track-1',
+          artists: [],
+          albumName: null,
+          durationSec: null,
+          inLibrary: true,
+          spotifyTrackId: null,
+          spotifyMatch: 'unmatched',
+        },
+      },
+      true,
+      <PhoneRowPlayPair
+        place="row"
+        title={title}
+        playing={playing}
+        onPlay={unexpected}
+        onQueue={unexpected}
+        {...actions}
+      />,
+    )
+    assert.equal(match.icon, null)
+    const html = renderToStaticMarkup(match.play)
+    assert.deepEqual(names(html), [
+      `${playing ? 'Pause' : 'Play'} ${title}`,
+      `More actions for ${title}`,
+    ])
+    assert.match(
+      html,
+      /data-sheet="".*Add to queue.*Add to playlist….*Open details.*Open on Spotify.*Find on Spotify/,
+    )
+    assert.match(
+      html,
+      /target="_blank" rel="noopener noreferrer" role="menuitem"/,
+    )
+  }
+})
+
+test('a phone row without other actions still exposes queue feedback and the disabled state', () => {
+  const html = renderToStaticMarkup(
+    <PhoneRowPlayPair
+      place="row"
+      title="Glass Meridian"
+      queueDisabled
+      queueFeedback={{ phase: 'pending', label: 'Adding to queue…' }}
+      onPlay={unexpected}
+      onQueue={unexpected}
+    />,
+  )
+  assert.deepEqual(names(html), [
+    'Play Glass Meridian',
+    'Adding to queue… · More actions for Glass Meridian',
+  ])
+  assert.match(
+    html,
+    /role="menuitem" class="ds-menu-item" disabled="".*Add to queue/,
+  )
 })
 
 test('a disabled pair keeps More enabled', () => {
