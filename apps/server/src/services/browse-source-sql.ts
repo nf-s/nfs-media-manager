@@ -57,11 +57,15 @@ export function supportsSelectedMediaJobs(
 }
 
 function mediaSourceInactive(id: SQL, provider: string) {
-  return sql`not exists (
+  return sql`(not exists (
     select 1 from scrape_job_item i join scrape_job j on j.id = i.job_id
     where i.media_item_id = ${id} and i.provider = ${provider}
       and i.status in ('queued', 'running') and j.status in ('queued', 'running')
-  )`
+  ) and not exists (
+    select 1 from match_decision d where d.subject_kind in ('album','film')
+      and d.subject_id = ${id} and d.provider = ${provider}
+      and d.action = 'no-match' and d.superseded_by_id is null
+  ))`
 }
 
 /** Match the film branch of canIdentifyMedia, together with the active-item queue fence. */
@@ -338,9 +342,12 @@ export async function browseAlbumCollectionSourceEligibility() {
 }
 
 export function artistSourceInactive(id: SQL, provider: ArtistProfileProvider) {
-  return sql`not exists (select 1 from scrape_job j where j.provider = ${provider}
+  return sql`(not exists (select 1 from scrape_job j where j.provider = ${provider}
     and j.status in ('queued', 'running') and j.options->>'task' = '${sql.raw(ARTIST_ENRICHMENT_TASK)}'
-    and j.options->>'artistId' = ${id})`
+    and j.options->>'artistId' = ${id})
+    and not exists (select 1 from match_decision d where d.subject_kind = 'artist'
+      and d.subject_id = ${id} and d.provider = ${provider}
+      and d.action = 'no-match' and d.superseded_by_id is null))`
 }
 
 function artistHasUnambiguousStoredEvidence(

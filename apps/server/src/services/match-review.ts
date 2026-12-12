@@ -73,6 +73,7 @@ export async function requireMatchAvailable(
   if ((await unavailableMatches(database, kind, provider, ids)).size)
     throw new ServerError({
       statusCode: 409,
+      data: 'no-match',
       message:
         'No match at this provider. Reopen the decision in Matches before retrying.',
     })

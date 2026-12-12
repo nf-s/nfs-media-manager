@@ -3750,14 +3750,6 @@ export async function eligibleSelectedMediaSourceIds(
   database: Pick<typeof db, 'query' | 'select'> = db,
 ) {
   if (!ids.length || !supportsSelectedMediaJobs(plugin, mediaType)) return []
-  const unavailable = await unavailableMatches(
-    database,
-    mediaType,
-    plugin.manifest.id,
-    ids,
-  )
-  ids = ids.filter((id) => !unavailable.has(id))
-  if (!ids.length) return []
   if (mediaType === 'film')
     return (
       await database
@@ -3771,9 +3763,10 @@ export async function eligibleSelectedMediaSourceIds(
           ),
         )
     ).map(({ id }) => id)
-  const [targets, active] = await Promise.all([
+  const [targets, active, unavailable] = await Promise.all([
     mediaJobTargets(database, plugin, ids),
     activeMediaJobs(database, plugin.manifest.id, ids),
+    unavailableMatches(database, mediaType, plugin.manifest.id, ids),
   ])
   const occupied = new Set(active.map(({ mediaItemId }) => mediaItemId))
   return targets
@@ -3781,6 +3774,7 @@ export async function eligibleSelectedMediaSourceIds(
       (item) =>
         item.mediaType === mediaType &&
         item.identifiable &&
+        !unavailable.has(item.id) &&
         !occupied.has(item.id),
     )
     .map(({ id }) => id)

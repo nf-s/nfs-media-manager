@@ -70,7 +70,7 @@ A decision holds:
 
 - **Subject**: the kind (`album`, `film`, `artist`, `track`, `scrobble-album`, `scrobble-track`, `similar-suggestion`), its ID, and the library's title, credits and year at that moment. A scrobbled name's ID is its normalised artist and name keys; no account name is stored.
 - **Provider and step**: for example `discogs` and `album-lookup`, `spotify` and `artist-profile`, `spotify` and `track-search`. Decisions between two library records use the provider `library`.
-- **Action**: `choose-candidate`, `enter-identifier`, `reject-match`, `restore-automatic` or `undo`. `no-match` is reserved for "no match at this provider".
+- **Action** records `choose-candidate`, `enter-identifier`, `reject-match`, `no-match`, `restore-automatic` or `undo`. An active `no-match` blocks that provider for the subject until reopened.
 - **Chosen identity**: the reference type and identifier chosen, entered or rejected, with the provider's title, credits and year where the action has them. A library record is named with `library-album`, `library-track` or `library-artist`.
 - **Origin**: `job-candidates` (the candidates a job kept), `stored-candidates` (a review list, a tie or a suggestion stored outside a job), `search`, `identifier`, `bulk-review`, `current-match` (an action on the current match with no list to choose from), `unspecified` (the action does not say) or `unrecorded` (made before decisions were recorded).
 - **What the matcher did**: the job and job item, the failure classification (`not-found`, `ambiguous`, `needs-review` or `no-identifier`; see [unmatched lookups](#unmatched-lookups)), a reason code, and the candidates the lookup kept. Fields the action does not know stay empty.
@@ -225,7 +225,9 @@ Job creation refuses an item that has none of a provider's identifier types (`Ne
 
 ### Reading unmatched lookups
 
-`GET /api/v1/find-match/unresolved?kind=album|film|artist&id=…` lists the providers whose latest lookup for the item is a classified failure, from stored jobs and without a provider request. A newer job for the same provider replaces the older one.
+`GET /api/v1/find-match/unresolved?kind=album|film|artist&id=…` lists the providers whose latest lookup for the item is a classified failure, from stored jobs and without a provider request. A newer job for the same provider replaces the older one. Job detail adds `jobId` to inspect that particular attempt.
+
+`GET /api/v1/find-match/needs-match` pages through the same failures for one library, with provider, reason and title filters. `POST /api/v1/find-match/availability` accepts `no-match` with the subject kind, ID, provider and failed job ID, or `restore-automatic` with the active decision ID. A stale request returns 409.
 
 ```json
 {

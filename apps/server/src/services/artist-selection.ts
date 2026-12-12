@@ -85,7 +85,8 @@ export async function queueArtistSelection(
           artistId,
           provider,
           reason:
-            error.response.statusCode === 409
+            error.response.statusCode === 409 &&
+            error.response.data !== 'no-match'
               ? 'An artist job is already queued or running.'
               : error.response.message,
         })

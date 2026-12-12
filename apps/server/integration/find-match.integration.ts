@@ -1792,6 +1792,26 @@ describe('find match', () => {
       { provider: 'discogs', candidateCount: 0 },
       { provider: 'spotify', candidateCount: 1 },
     ])
+    const { artistSourceIds } = await import('@/services/browse-sources')
+    const { setMatchAvailability } = await import('@/services/match-review')
+    const eligible = () => artistSourceIds('discogs', [artistId])
+    expect(await eligible()).toEqual([artistId])
+    const { decisionId } = await setMatchAvailability(
+      {
+        action: 'no-match',
+        kind: 'artist',
+        id: artistId,
+        provider: 'discogs',
+        jobId: 'discogs',
+      },
+      'fixture-owner',
+    )
+    expect(await eligible()).toEqual([])
+    await setMatchAvailability(
+      { action: 'restore-automatic', decisionId },
+      'fixture-owner',
+    )
+    expect(await eligible()).toEqual([artistId])
   })
 
   it('only offers a bulk artist match for unique recording evidence and checks it again on save', async () => {
