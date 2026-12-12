@@ -255,30 +255,6 @@ it('matches only selected IDs against the arriving Browse or Ratings scope and o
   ).toEqual({ ids: ['album-b'] })
 })
 
-it('matches an ID beyond 10,000 Browse results without requesting their positions', async () => {
-  await database.execute(sql`insert into media_item (id, slug, media_type, title)
-    select 'wide-film-' || n, 'wide-film-' || n, 'film', 'Wide fixture ' || lpad(n::text, 5, '0')
-    from generate_series(1, 10001) n`)
-  try {
-    const query = { q: 'Wide fixture', sortBy: 'title', direction: 'asc' }
-    expect(
-      (await queryBrowseCounts('film', FilmQuerySchema.parse(query)))
-        .totalCount,
-    ).toBe(10_001)
-    expect(
-      await matchBrowseSelection({
-        table: 'films',
-        query,
-        ids: ['wide-film-10001', 'missing-film'],
-      }),
-    ).toEqual({ ids: ['wide-film-10001'] })
-  } finally {
-    await database.execute(
-      sql`delete from media_item where id like 'wide-film-%'`,
-    )
-  }
-})
-
 it('keeps outside rows in the ranked population and caps matching playlist selection in displayed order', async () => {
   const view = {
     ratings,
@@ -368,4 +344,20 @@ it('preserves Album scores and reference rank while narrowing by listening and h
   expect(expanded.items[0]?.ratings?.score).not.toBe(
     defaultPage.items[0]?.ratings?.score,
   )
+})
+
+it('matches an ID beyond 10,000 Browse results without requesting their positions', async () => {
+  await database.execute(sql`insert into media_item (id, slug, media_type, title)
+    select 'wide-film-' || n, 'wide-film-' || n, 'film', 'Wide fixture ' || lpad(n::text, 5, '0')
+    from generate_series(1, 10001) n`)
+  await database.execute(sql`analyze media_item`)
+  const query = { q: 'Wide fixture', sortBy: 'title', direction: 'asc' }
+  const count = await queryBrowseCounts('film', FilmQuerySchema.parse(query))
+  expect(count.totalCount).toBe(10_001)
+  const matched = await matchBrowseSelection({
+    table: 'films',
+    query,
+    ids: ['wide-film-10001', 'missing-film'],
+  })
+  expect(matched).toEqual({ ids: ['wide-film-10001'] })
 })
