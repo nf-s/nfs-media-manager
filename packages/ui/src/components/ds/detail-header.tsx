@@ -17,6 +17,7 @@ export function DetailHeader({
   title,
   by,
   facts = [],
+  scrollFactsLabel,
   figures = [],
   play,
   links,
@@ -29,6 +30,8 @@ export function DetailHeader({
   title: ReactNode
   by?: ReactNode
   facts?: readonly ReactNode[]
+  /** Keep all facts and figures on one keyboard-scrollable line with this group name. */
+  scrollFactsLabel?: string
   /** Headline figures, after the facts on the same line. */
   figures?: readonly StatItem[]
   play?: ReactNode
@@ -55,7 +58,12 @@ export function DetailHeader({
         <Heading className="ds-detail-title">{title}</Heading>
         {by != null && by !== false && <div className="ds-detail-by">{by}</div>}
         {shown.length + figures.length > 0 && (
-          <div className="ds-detail-facts">
+          <div
+            className="ds-detail-facts"
+            role={scrollFactsLabel ? 'group' : undefined}
+            aria-label={scrollFactsLabel}
+            tabIndex={scrollFactsLabel ? 0 : undefined}
+          >
             {shown.map((fact, index) => (
               <span key={index}>{fact}</span>
             ))}

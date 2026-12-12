@@ -305,7 +305,7 @@ test('artist overview displays profile evidence and independent music filters wi
   assert.match(html, /Synthetic biography\./)
   assert.match(
     html,
-    /<div class="ds-detail-facts">[^]*?<a class="ds-fact-figure"[^>]*data-workspace-label="Open Listening"[^>]*>[^]*? scrobbles<\/a><span class="ds-fact-figure">Last played [^]*?<\/span><\/span><span class="ds-fact-figure">Added [^<]+<\/span><a class="ds-fact-figure"[^>]*data-workspace-label="Open Appears in"[^>]*>1 playlist<\/a><\/div>/,
+    /<div class="ds-detail-facts"[^>]*>[^]*?<a class="ds-fact-figure"[^>]*data-workspace-label="Open Listening"[^>]*>[^]*? scrobbles<\/a><span class="ds-fact-figure">Last played [^]*?<\/span><\/span><span class="ds-fact-figure">Added [^<]+<\/span><a class="ds-fact-figure"[^>]*data-workspace-label="Open Appears in"[^>]*>1 playlist<\/a><\/div>/,
   )
   const playlists = destination(html, '1 playlist')
   assert.equal(playlists.pathname, `/artists/${artist.id}`)
@@ -489,7 +489,7 @@ test('outside creators start with all known credits and respect an explicit scop
       })
       assert.match(
         html,
-        /class="ds-detail-facts"><span>Outside library<\/span>/,
+        /class="ds-detail-facts"[^>]*><span>Outside library<\/span>/,
       )
       for (const endpoint of ['browse-page', 'browse-count']) {
         const params = request(requests, `/api/v1/${tab}/${endpoint}`)

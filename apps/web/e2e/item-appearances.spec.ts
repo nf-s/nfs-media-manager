@@ -11,6 +11,7 @@ test('the artist playlist count opens the stored library and public appearances'
 }) => {
   await page.goto(`/artists/${artistId}`)
   const total = page.getByRole('link', { name: /\b\d+ playlists?$/ })
+  await total.scrollIntoViewIfNeeded()
   await expect(total).toBeInViewport()
   await total.click()
 

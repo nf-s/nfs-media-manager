@@ -140,7 +140,11 @@ test('an artist page lists the names merged into the artist among its facts', ()
   const html = render(kept.id, '', [[['artist', kept.id], kept]])
   assert.match(
     html,
-    /<div class="ds-detail-facts"><span>2 albums<\/span><span>9 tracks<\/span><span>Also known as “Lowlands”, “The Low Lands”<\/span><a class="ds-fact-figure"/,
+    /class="ds-detail-facts" role="group" aria-label="Artist facts" tabindex="0"/i,
+  )
+  assert.match(
+    html,
+    /<div class="ds-detail-facts"[^>]*><span>2 albums<\/span><span>9 tracks<\/span><span>Also known as “Lowlands”, “The Low Lands”<\/span><a class="ds-fact-figure"/,
   )
   const plain = render(kept.id, '', [
     [['artist', kept.id], ArtistDetailSchema.parse({ ...kept, keptNames: [] })],
@@ -166,7 +170,7 @@ test('an outside artist shows known counts, related lists and no invented additi
   ])
   assert.match(
     html,
-    /<div class="ds-detail-facts"><span>Outside library<\/span><span>2 albums<\/span><span>3 tracks<\/span><a class="ds-fact-figure"/,
+    /<div class="ds-detail-facts"[^>]*><span>Outside library<\/span><span>2 albums<\/span><span>3 tracks<\/span><a class="ds-fact-figure"/,
   )
   assert.doesNotMatch(html, /<h3[^>]*>Outside library<\/h3>/)
   assert.doesNotMatch(html, /tracks outside library|libraryScope=outside/i)
@@ -181,7 +185,7 @@ test('a library artist with outside-library tracks shows only its library counts
   const html = render(artist.id, '', [[['artist', artist.id], artist]])
   assert.match(
     html,
-    /<div class="ds-detail-facts"><span>2 albums<\/span><span>9 tracks<\/span><span>Also known as/,
+    /<div class="ds-detail-facts"[^>]*><span>2 albums<\/span><span>9 tracks<\/span><span>Also known as/,
   )
   assert.doesNotMatch(html, /outside library|Outside library/)
 })
@@ -189,7 +193,9 @@ test('a library artist with outside-library tracks shows only its library counts
 test('the header links scrobbles to Listening and the playlist count to Appears in', () => {
   const artist = ArtistDetailSchema.parse({ ...kept, playlistCount: 1 })
   const html = render(kept.id, '', [[['artist', kept.id], artist]])
-  const facts = html.match(/<div class="ds-detail-facts">(.*?)<\/div>/)?.[1]
+  const facts = html.match(
+    /<div class="ds-detail-facts"[^>]*>(.*?)<\/div>/,
+  )?.[1]
   const figures = (facts ?? '')
     .split(/(?=<(?:a|span) class="ds-fact-figure")/)
     .slice(1)
@@ -202,7 +208,7 @@ test('the header links scrobbles to Listening and the playlist count to Appears 
   ])
   assert.match(
     html,
-    /<div class="ds-detail-facts">[^]*?<a class="ds-fact-figure" data-workspace-href="\/artists\/artist-lowlands\?tab=listening" data-workspace-label="Open Listening"[^>]*href="\/artists\/artist-lowlands\?tab=listening"[^>]*>[^<]*<span class="ds-empty-value">–<\/span> scrobbles<\/a>/,
+    /<div class="ds-detail-facts"[^>]*>[^]*?<a class="ds-fact-figure" data-workspace-href="\/artists\/artist-lowlands\?tab=listening" data-workspace-label="Open Listening"[^>]*href="\/artists\/artist-lowlands\?tab=listening"[^>]*>[^<]*<span class="ds-empty-value">–<\/span> scrobbles<\/a>/,
   )
   assert.match(
     facts ?? '',
@@ -328,7 +334,7 @@ test('a cached list row shows at once while the artist loads, without controls t
   assert.match(html, /<h2 class="ds-detail-title">Listed name<\/h2>/)
   assert.match(
     html,
-    /<div class="ds-detail-facts"><span>Outside library<\/span><span>4 albums<\/span><span>12 tracks<\/span><span class="ds-fact-figure">/,
+    /<div class="ds-detail-facts"[^>]*><span>Outside library<\/span><span>4 albums<\/span><span>12 tracks<\/span><span class="ds-fact-figure">/,
   )
   assert.match(
     html,

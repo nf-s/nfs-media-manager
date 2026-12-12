@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { ArtistDetailSchema, PersonDetailSchema } from '@repo/schemas/creators'
+import { ListeningSeriesSchema } from '@repo/schemas/lastfm'
 import { SubscriptionSourceDetailSchema } from '@repo/schemas/subscriptions'
 
 const identity = {
@@ -21,6 +22,93 @@ const artist = ArtistDetailSchema.parse({
   history: [],
   providers: [],
 })
+test('long Artist facts stay on one line when listening figures arrive', async ({
+  page,
+}) => {
+  const detail = ArtistDetailSchema.parse({
+    ...artist,
+    keptNames: Array.from({ length: 10 }, (_, index) => ({
+      id: `alias-${index}`,
+      name: `Synthetic Ensemble ${index + 1}`,
+    })),
+  })
+  const series = ListeningSeriesSchema.parse({
+    total: 12345,
+    firstDate: '2026-08-15',
+    lastDate: '2026-08-15',
+    historyFrom: '2026-08-15',
+    daysFrom: '2026-08-15',
+    daysTo: '2026-08-15',
+    days: [{ date: '2026-08-15', count: 12345 }],
+    months: [{ month: '2026-08', count: 12345 }],
+  })
+  let release = () => {}
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const path = `/api/v1/artists/${detail.id}`
+  await page.route(
+    (url) => url.pathname === path,
+    (route) =>
+      route.fulfill({
+        json: { statusCode: 200, message: 'OK', data: detail },
+      }),
+  )
+  await page.route(`**${path}/listening/series`, async (route) => {
+    await held
+    await route.fulfill({
+      json: { statusCode: 200, message: 'OK', data: series },
+    })
+  })
+  const facts = page.getByRole('group', { name: 'Artist facts' })
+  const tab = page.getByRole('tab', { name: 'Overview', exact: true })
+  const top = () =>
+    tab.evaluate((element) => element.getBoundingClientRect().top)
+  let before: number
+  try {
+    await page.goto(`/artists/${detail.id}`)
+    await expect(tab).toBeVisible()
+    await expect(facts).toContainText('Synthetic Ensemble 10')
+    await expect(facts).toContainText('– scrobbles')
+    await page.evaluate(() => document.fonts.ready.then(() => true))
+    before = await top()
+  } finally {
+    release()
+  }
+  await expect(facts).toContainText('12,345 scrobbles')
+  await expect(facts).toContainText('Last played 15 Aug 2026')
+  expect(await top()).toBeCloseTo(before, 0)
+  expect(
+    await facts.evaluate((element) => {
+      const items = Array.from(element.children)
+      return {
+        singleLine:
+          items.every(
+            (item) =>
+              Math.abs(
+                item.getBoundingClientRect().top -
+                  element.getBoundingClientRect().top,
+              ) <= 1,
+          ) && element.scrollHeight <= element.clientHeight + 1,
+        overflows: element.scrollWidth > element.clientWidth,
+        pageFits: document.documentElement.scrollWidth <= window.innerWidth,
+      }
+    }),
+  ).toEqual({ singleLine: true, overflows: true, pageFits: true })
+  await expect(facts.getByText('Outside library')).toBeInViewport({ ratio: 1 })
+  await facts.focus()
+  await page.keyboard.press('Tab')
+  const listening = facts.getByRole('link', { name: /scrobbles/ })
+  await expect(listening).toBeFocused()
+  await expect(listening).toBeInViewport({ ratio: 1 })
+  await page.keyboard.press('Tab')
+  const playlists = facts.getByRole('link', { name: /playlists/ })
+  await expect(playlists).toBeFocused()
+  await expect(playlists).toBeInViewport({ ratio: 1 })
+  await facts.getByText('Outside library').scrollIntoViewIfNeeded()
+  await expect(facts.getByText('Outside library')).toBeInViewport({ ratio: 1 })
+})
+
 const person = PersonDetailSchema.parse({
   ...identity,
   id: 'outside-person',

@@ -2731,6 +2731,16 @@ a:focus-visible > .ds-logo[data-none] {
 .ds-detail-facts > * {
   position: relative;
 }
+/* A focusable facts line scrolls like the tabs, keeping the tabs below it still. */
+.ds-detail-facts[tabindex] {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ds-detail-facts[tabindex] > * {
+  flex: none;
+}
 /* An inline block, so a link's underline leaves the separator out */
 .ds-detail-facts > *::before {
   content: '·';

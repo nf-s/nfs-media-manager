@@ -1036,7 +1036,7 @@
       ),
     ].join('')
     const row = `${o.play || ''}${o.actions || ''}`
-    return `<header class="ds-detail-head"${attrs({ 'data-art': art ? undefined : 'none' })}>${art ? `<div class="ds-detail-art">${art}</div>` : ''}<div class="ds-detail-text"><div class="ds-kicker">${esc(o.kind)}</div><h2 class="ds-detail-title">${title}</h2>${o.by ? `<div class="ds-detail-by">${o.by}</div>` : ''}${facts ? `<div class="ds-detail-facts">${facts}</div>` : ''}${o.links ? `<div class="ds-detail-links">${o.links}</div>` : ''}</div>${row ? `<div class="ds-detail-actions">${row}</div>` : ''}</header>`
+    return `<header class="ds-detail-head"${attrs({ 'data-art': art ? undefined : 'none' })}>${art ? `<div class="ds-detail-art">${art}</div>` : ''}<div class="ds-detail-text"><div class="ds-kicker">${esc(o.kind)}</div><h2 class="ds-detail-title">${title}</h2>${o.by ? `<div class="ds-detail-by">${o.by}</div>` : ''}${facts ? `<div class="ds-detail-facts"${o.scrollFactsLabel ? attrs({ role: 'group', 'aria-label': o.scrollFactsLabel, tabindex: '0' }) : ''}>${facts}</div>` : ''}${o.links ? `<div class="ds-detail-links">${o.links}</div>` : ''}</div>${row ? `<div class="ds-detail-actions">${row}</div>` : ''}</header>`
   }
 
   /* The action row after the play pair: the item's own actions (o.lead),

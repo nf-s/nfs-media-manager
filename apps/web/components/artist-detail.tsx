@@ -917,6 +917,7 @@ function ArtistDetailHeader({
         />
       }
       kind="Artist"
+      scrollFactsLabel="Artist facts"
       title={artist.name}
       by={
         profile?.name && profile.name !== artist.name
