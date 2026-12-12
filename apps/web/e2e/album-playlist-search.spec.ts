@@ -5,7 +5,10 @@ import {
 } from '@repo/schemas/library-playlists'
 import { SpotifyAccountStatusSchema } from '@repo/schemas/spotify'
 import { PendingAdditionResultSchema } from '@repo/schemas/playlist-sync'
-import { PlaylistBrowsePageSchema } from '@repo/schemas/tracks'
+import {
+  PlaylistBrowsePageSchema,
+  PlaylistDetailSchema,
+} from '@repo/schemas/tracks'
 import { webOrigin } from './preview'
 
 const albumId = 'pv-album-01'
@@ -76,6 +79,150 @@ async function prepareSpotifyPlaylist(page: Page) {
   )
   return playlist
 }
+
+test('groups pending additions, protects attempted rows and controls sync from the playlist', async ({
+  page,
+  isMobile,
+}) => {
+  const playlist = await prepareSpotifyPlaylist(page)
+  const path = '/api/v1/playlists/' + playlist.id
+  const response = await page.request.get(webOrigin + path + '?page=1&size=3')
+  const saved = PlaylistDetailSchema.parse((await response.json()).data)
+  const [entry] = saved.items.items
+  if (entry?.kind !== 'track') throw new Error('Missing preview track')
+  const ok = (data: unknown) => ({
+    json: { statusCode: 200, message: 'OK', data },
+  })
+  let removed = false
+  let syncing = false
+  let stopped = false
+  const jobId = 'fixture-playlist-sync'
+  await page.route('**' + path + '?**', async (route) => {
+    const items = [
+      {
+        ...entry,
+        position: 1,
+        pendingState: 'not-sent',
+        pendingError: 'Check Spotify before retrying',
+        pendingAdditionId: 'attempted',
+        canRemoveAddition: false,
+        track: { ...entry.track, title: 'Attempted fixture' },
+      },
+      ...(removed
+        ? []
+        : [
+            {
+              ...entry,
+              position: 2,
+              pendingState: 'pending',
+              pendingAdditionId: 'waiting',
+              canRemoveAddition: true,
+              track: { ...entry.track, title: 'Waiting fixture' },
+            },
+          ]),
+    ]
+    const data = PlaylistDetailSchema.parse({
+      ...saved,
+      source: 'spotify',
+      acceptsAdditions: true,
+      publicSnapshot: false,
+      presentation: 'tracks',
+      spotifyUrl: 'https://open.spotify.com/playlist/1234567890ABCDEFGHIJKL',
+      trackCount: items.length,
+      sync: {
+        ...saved.sync,
+        syncable: true,
+        publicImport: false,
+        pendingAdditions: removed ? 0 : 1,
+        job: syncing
+          ? {
+              jobId,
+              status: 'running',
+              provider: 'spotify',
+              finishedAt: null,
+              errorMessage: null,
+            }
+          : null,
+      },
+      items: {
+        ...saved.items,
+        page: 1,
+        pageCount: 1,
+        totalCount: items.length,
+        pendingCount: removed ? 0 : 1,
+        notSentCount: 1,
+        attemptedNotSent: true,
+        items,
+      },
+    })
+    return route.fulfill(ok(data))
+  })
+  await page.route(
+    '**' + path + '/pending-additions/waiting',
+    async (route) => {
+      expect(route.request().method()).toBe('DELETE')
+      removed = true
+      await route.fulfill(ok({ removed: 1, kept: 0 }))
+    },
+  )
+  await page.route('**/api/v1/spotify/playlists/import', async (route) => {
+    expect(route.request().method()).toBe('POST')
+    syncing = true
+    await route.fulfill(
+      ok({ batchId: 'fixture', queued: 0, skipped: 1, warnings: [] }),
+    )
+  })
+  await page.route('**/api/v1/scrape/jobs/cancel', async (route) => {
+    expect(route.request().postData()).toContain(jobId)
+    stopped = true
+    syncing = false
+    await route.fulfill(
+      ok({
+        cancelled: 1,
+        skipped: 0,
+        results: [{ jobId, status: 'cancelled' }],
+      }),
+    )
+  })
+  await page.goto('/playlists/' + playlist.id + '?view=table')
+  for (const view of ['Grid', 'List', 'Table']) {
+    await page
+      .getByRole('button', { name: view + ' view', exact: true })
+      .click()
+    await expect(page.getByText('Pending', { exact: true })).toBeVisible()
+    await expect(page.getByText('Not sent', { exact: true })).toBeVisible()
+    await expect(
+      page.getByText(/5–10 min after the last addition/),
+    ).toBeVisible()
+    await expect(
+      page.getByText(/attempted additions cannot be removed/),
+    ).toBeVisible()
+  }
+  for (const label of ['Attempted fixture', 'Waiting fixture']) {
+    const row = page.getByRole('row').filter({ hasText: label })
+    if (!isMobile) await row.hover()
+    await row.getByRole('button', { name: /^More actions for / }).click()
+    const remove = page.getByRole('menuitem', {
+      name: 'Remove from this playlist',
+    })
+    if (label === 'Attempted fixture') {
+      await expect(remove).toHaveCount(0)
+      await page.keyboard.press('Escape')
+    } else await remove.click()
+  }
+  await expect(page.getByText('Waiting fixture', { exact: true })).toHaveCount(
+    0,
+  )
+  expect(removed).toBe(true)
+  await page.getByRole('tab', { name: 'Sources' }).click()
+  await page.getByRole('button', { name: 'Sync now', exact: true }).click()
+  await page.getByRole('button', { name: 'Stop', exact: true }).click()
+  await page
+    .getByRole('dialog', { name: 'Stop the sync job?' })
+    .getByRole('button', { name: 'Stop', exact: true })
+    .click()
+  await expect.poll(() => stopped).toBe(true)
+})
 
 test('the track header searches imported playlists and stores only that track with Undo', async ({
   page,

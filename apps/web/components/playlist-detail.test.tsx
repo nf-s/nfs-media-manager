@@ -744,6 +744,22 @@ const queuedRead: NonNullable<SoundchartsPlaylist['job']> = {
   finishedAt: null,
 }
 
+test('outside playlist coverage waits for a stored listing and labels snapshot albums', async () => {
+  const html = drawerOf(
+    await render(
+      'playlist=playlist-1&tab=coverage',
+      { ...publicPlaylist(null), publicSnapshot: true },
+      undefined,
+      undefined,
+      undefined,
+      (client) => seedPublicSource(client),
+    ),
+  )
+  assert.match(html, /Load tracks to see coverage\./)
+  assert.match(html, /ds-stat-label">albums</)
+  assert.doesNotMatch(html, /ds-stat-label">library albums</)
+})
+
 test('public playlist refresh and snapshot use the selected provider cooldown', async () => {
   for (const tab of ['sources', 'overview']) {
     const html = drawerOf(

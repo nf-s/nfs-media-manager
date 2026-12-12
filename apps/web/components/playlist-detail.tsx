@@ -1462,9 +1462,13 @@ function PlaylistDetailHeader({
 /** The Coverage tab's figures; a list row holds them all. */
 function playlistStats(
   playlist: Pick<PlaylistPlaceholder, 'albumCount' | 'linkedTrackCount'>,
+  publicSnapshot: boolean,
 ) {
   return [
-    { label: 'library albums', value: formatCount(playlist.albumCount) },
+    {
+      label: publicSnapshot ? 'albums' : 'library albums',
+      value: formatCount(playlist.albumCount),
+    },
     { label: 'linked tracks', value: formatCount(playlist.linkedTrackCount) },
   ]
 }
@@ -1771,13 +1775,14 @@ export default function PlaylistDetailView({
           <Section flush>
             <Stats
               items={[
-                ...playlistStats(playlist),
+                ...playlistStats(playlist, showSnapshot),
                 ...(showSnapshot ? snapshot.coverageStats : []),
               ]}
             />
           </Section>
-          {showSnapshot &&
-          (current?.complete === false || (!current && snapshot.loading)) ? (
+          {showSnapshot && !current && !snapshot.loading ? (
+            <Notice>Load tracks to see coverage.</Notice>
+          ) : showSnapshot && (current?.complete === false || !current) ? (
             <Notice>Coverage is available after all tracks load.</Notice>
           ) : (
             <PlaylistCoverage

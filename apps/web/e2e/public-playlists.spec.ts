@@ -744,6 +744,8 @@ test('uses an exact public occurrence while its source loads, and ignores late p
       const { searchParams } = new URL(route.request().url())
       const provider = searchParams.get('provider')
       if (route.request().method() === 'POST') {
+        if (!provider && !started)
+          expect(searchParams.get('joinJobId')).toBe(social.jobId)
         updates.push(provider)
         started = true
         if (provider === 'groundsocial') {
