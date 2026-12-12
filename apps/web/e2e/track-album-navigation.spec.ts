@@ -547,6 +547,12 @@ test('a legacy Spotify track can retry opening its album and inspect both stored
       })
       return
     }
+    if (lookups.length === 2) {
+      await route.fulfill({
+        json: { statusCode: 200, message: 'OK', data: { mediaItemId: null } },
+      })
+      return
+    }
     // The preview has no live Spotify access. Simulate a successful exact
     // lookup while leaving rendering and album details on the real preview.
     await successfulResponse
@@ -579,7 +585,16 @@ test('a legacy Spotify track can retry opening its album and inspect both stored
   await expect(albumDetails(page).getByRole('alert')).toContainText(failure)
   await albumDetails(page).getByRole('button', { name: 'Retry' }).click()
   try {
-    await expect(loading).toBeVisible({ timeout: 3_000 })
+    const read = albumDetails(page).getByRole('button', {
+      name: 'Read from Spotify',
+    })
+    await expect(read).toBeVisible()
+    expect(lookups).toEqual([
+      { trackId: matchedTrackId },
+      { trackId: matchedTrackId },
+    ])
+    await read.click()
+    await expect.poll(() => lookups.length).toBe(3)
   } finally {
     releaseSuccess()
   }
@@ -627,6 +642,7 @@ test('a legacy Spotify track can retry opening its album and inspect both stored
   expect(lookups).toEqual([
     { trackId: matchedTrackId },
     { trackId: matchedTrackId },
+    { trackId: matchedTrackId, read: true },
     { trackId: matchedTrackId },
   ])
   expect(searches).toEqual([])

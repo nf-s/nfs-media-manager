@@ -1617,6 +1617,7 @@ function UnmatchedState({
 /** The tab's content for one loaded `TidalSimilar`. */
 export function SimilarBody({
   similar,
+  readOnOpen = similar.kind === 'album',
   requesting,
   requestFailed = false,
   onRequest,
@@ -1624,6 +1625,7 @@ export function SimilarBody({
   choice,
 }: {
   similar: TidalSimilar
+  readOnOpen?: boolean
   /** The match or read is running in a request. */
   requesting: boolean
   /** The request failed: an unread item stops showing Loading. */
@@ -1673,14 +1675,9 @@ export function SimilarBody({
         />
       </SourceLine>
     )
-  // An album never read is read when its list opens; a track waits for the
-  // owner to ask.
+  // An unread library album starts loading when its list opens.
   const neverRead = !items.length && !readAt && !job && !requestFailed
-  if (
-    !items.length &&
-    !readAt &&
-    (readingList || (neverRead && kind === 'album'))
-  )
+  if (!items.length && !readAt && (readingList || (neverRead && readOnOpen)))
     return (
       <SourceLine choice={choice}>
         <WithJob job={readJob} name={readName}>
@@ -3216,7 +3213,7 @@ const SIMILAR_SOURCES: readonly { value: TrackSimilarSource; label: string }[] =
   ]
 
 /**
- * TIDAL's similar items, played through Spotify. A matched album that was
+ * TIDAL's similar items, played through Spotify. A matched library album
  * never read is read once when the list opens, in that request. A track is
  * read when the owner asks (SIMILAR-10), in a request that also maps its
  * suggestions through Sonovault; the Spotify search of the rest is a job. A
@@ -3227,10 +3224,12 @@ function TidalSimilarItems({
   kind,
   id,
   choice,
+  readOnOpen = false,
 }: {
   kind: TidalSimilarKind
   id: string
   choice?: ReactNode
+  readOnOpen?: boolean
 }) {
   const client = useQueryClient()
   const refresh = useRefreshTidalSimilar(kind, id)
@@ -3252,7 +3251,7 @@ function TidalSimilarItems({
     if (chosen)
       void client.invalidateQueries({ queryKey: similarKey(kind, id) })
   }, [chosen, client, kind, id])
-  // An album is read when its list opens. A track is read on request: Read
+  // A library album is read when its list opens. Other items wait for Read
   // from TIDAL, or after the match the owner asked for here, with Match on
   // TIDAL or by choosing a track in the review.
   // A match already saved, such as one made in Sources, is not a request
@@ -3260,7 +3259,7 @@ function TidalSimilarItems({
   const [matchAsked, setMatchAsked] = useState(false)
   const [reviewed, setReviewed] = useState(false)
   const readNow =
-    unread && (kind === 'album' || matchAsked || (reviewed && chosen !== null))
+    unread && (readOnOpen || matchAsked || (reviewed && chosen !== null))
   useEffect(() => {
     if (!readNow || requested.current) return
     requested.current = true
@@ -3287,6 +3286,7 @@ function TidalSimilarItems({
     <>
       <SimilarBody
         similar={data}
+        readOnOpen={readOnOpen}
         requesting={refresh.isPending}
         requestFailed={refresh.isError}
         onRequest={request}
@@ -3604,7 +3604,13 @@ const ALBUM_SIMILAR_SOURCES: readonly {
  * An album's Similar tab: TIDAL's similar albums or the albums on the same
  * lists, chosen in the line above the list and kept in the URL.
  */
-function AlbumSimilarItems({ id }: { id: string }) {
+function AlbumSimilarItems({
+  id,
+  inLibrary,
+}: {
+  id: string
+  inLibrary: boolean
+}) {
   const view = useDetailView()
   const tidal = useTidalSimilar('album', id)
   const requested = AlbumSimilarSourceSchema.safeParse(
@@ -3629,7 +3635,12 @@ function AlbumSimilarItems({ id }: { id: string }) {
   return source === 'lists' ? (
     <ListSimilarItems id={id} choice={choice} />
   ) : (
-    <TidalSimilarItems kind="album" id={id} choice={choice} />
+    <TidalSimilarItems
+      kind="album"
+      id={id}
+      choice={choice}
+      readOnOpen={inLibrary}
+    />
   )
 }
 
@@ -3641,15 +3652,17 @@ export function SimilarItems({
   kind,
   id,
   artists,
+  inLibrary = true,
 }: {
   kind: TidalSimilarKind
   id: string
+  inLibrary?: boolean
   /** A track's credited artists, which Explore can hide. */
   artists?: readonly string[]
 }) {
   return kind === 'track' ? (
     <TrackSimilarItems id={id} artists={artists} />
   ) : (
-    <AlbumSimilarItems id={id} />
+    <AlbumSimilarItems id={id} inLibrary={inLibrary} />
   )
 }

@@ -46,9 +46,11 @@ function listingSummary(listing: SpotifyArtistAlbumListing) {
 
 export function ArtistAlbums({
   artistId,
+  outsideParent,
   showSources,
 }: {
   artistId: string
+  outsideParent?: boolean
   showSources: () => void
 }) {
   const { apiBaseUrl } = useConfig()
@@ -130,6 +132,7 @@ export function ArtistAlbums({
     <EmbeddedMediaBrowser
       mediaType="album"
       creator={{ creatorId: artistId }}
+      outsideParent={outsideParent}
       storage="artist-albums"
       sort={{ key: 'title', direction: 'asc' }}
       countActions={

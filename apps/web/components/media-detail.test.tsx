@@ -293,6 +293,19 @@ for (const mediaType of mediaTypes) {
   const listed = row.title
   const loaded = record.title
 
+  test(`an outside ${mediaType} keeps its header, controls, tabs and filter scope`, () => {
+    const client = new QueryClient()
+    seedRow(client, mediaType)
+    client.setQueryData([mediaType, row.id], { ...record, inLibrary: false })
+    const html = renderView(client, mediaType)
+    assert.match(html, /class="ds-detail-facts"><span>Outside library<\/span>/)
+    assert.match(html, /More actions/)
+    assert.match(html, />Overview</)
+    assert.match(html, />Sources</)
+    assert.match(html, /libraryScope=all/)
+    client.clear()
+  })
+
   test(`the API's ${mediaType} record replaces the placeholder and brings the controls`, () => {
     const client = new QueryClient()
     seedRow(client, mediaType)

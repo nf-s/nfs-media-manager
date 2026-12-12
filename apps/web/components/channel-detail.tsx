@@ -23,7 +23,7 @@ import {
   showPlaceholder,
   type SubscriptionSourcePlaceholder,
 } from '@/utils/detail-placeholders/subscription-source'
-import { browseStateKeys } from '@/utils/embedded-browse'
+import { browseStateKeys, detailBrowseHref } from '@/utils/embedded-browse'
 import {
   formatSubscriptionSourceSize,
   subscriptionLibraryPages,
@@ -65,11 +65,11 @@ function ChannelHeader({
       kind="Channel"
       title={source.title}
       facts={[
+        source.inLibrary === false ? 'Outside library' : null,
         subscriptionTypeLabels[source.type],
         source.type === 'youtube' ? source.handle : null,
         formatSubscriptionSourceSize(source),
         source.historyComplete ? null : 'Reading history',
-        source.inLibrary === false ? 'Outside library' : null,
       ]}
       links={
         <ServiceIconLinks
@@ -108,10 +108,10 @@ function ShowHeader({
       kind="Show"
       title={source.title}
       facts={[
+        source.inLibrary === false ? 'Outside library' : null,
         station,
         formatSubscriptionSourceSize(source),
         source.historyComplete ? null : 'Reading history',
-        source.inLibrary === false ? 'Outside library' : null,
       ]}
       links={
         <ServiceIconLinks
@@ -263,7 +263,10 @@ export function ChannelDetail({
                   : []),
                 {
                   label: 'Filter subscriptions',
-                  href: subscriptionSourceHref(source.id),
+                  href: detailBrowseHref(
+                    subscriptionSourceHref(source.id),
+                    source.inLibrary,
+                  ),
                 },
               ]}
             />
@@ -289,6 +292,7 @@ export function ChannelDetail({
           <Section title={isVideo ? 'Videos' : 'Episodes'}>
             <EmbeddedSubscriptionBrowser
               library="subscriptions"
+              outsideParent={source.inLibrary === false}
               sourceId={id}
               storage="channel-items"
               sort={{ key: 'publishedAt', direction: 'desc' }}
@@ -350,7 +354,10 @@ function ShowDetail({
                   : []),
                 {
                   label: 'Filter mixes',
-                  href: subscriptionSourceHref(source.id, 'mixes'),
+                  href: detailBrowseHref(
+                    subscriptionSourceHref(source.id, 'mixes'),
+                    source.inLibrary,
+                  ),
                 },
               ]}
             />
@@ -376,6 +383,7 @@ function ShowDetail({
           <Section title="Mixes">
             <EmbeddedSubscriptionBrowser
               library="mixes"
+              outsideParent={source.inLibrary === false}
               sourceId={id}
               storage="show-mixes"
               sort={{ key: 'publishedAt', direction: 'desc' }}

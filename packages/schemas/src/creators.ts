@@ -85,7 +85,8 @@ export const ArtistDetailSchema = ArtistSummarySchema.extend({
    * ignoring case; station names are not library artist identities.
    */
   mixCount: CountSchema.default(0),
-  /** Tracks credited to the artist that are not in the library. */
+  /** Albums and tracks credited to the artist outside the library. */
+  outsideAlbumCount: CountSchema.default(0),
   outsideTrackCount: CountSchema.default(0),
   /** Credited library tracks with at least one linked scrobble. */
   heardTrackCount: CountSchema.optional(),

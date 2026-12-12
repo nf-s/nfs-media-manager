@@ -1,7 +1,7 @@
 import { createRoute, type OpenAPIHono } from '@hono/zod-openapi'
 import {
   SpotifyAlbumReferenceInputSchema,
-  SpotifyAlbumReferenceResultSchema,
+  SpotifyAlbumResolutionSchema,
 } from '@repo/schemas/spotify-album-reference'
 import {
   createOpenAPIApp,
@@ -12,7 +12,7 @@ import {
 } from '@/lib/openapi'
 import { generateJsonResponse } from '@/lib/response'
 import { authMiddleware, requireOwnerUser } from '@/middlewares/auth'
-import { openSpotifyAlbumReference } from '@/services/spotify-album-reference'
+import { resolveSpotifyAlbumReference } from '@/services/spotify-album-reference'
 
 const spotifyAlbumReference: OpenAPIHono<AppEnv> = createOpenAPIApp()
 
@@ -31,10 +31,11 @@ spotifyAlbumReference.openapi(
     },
     responses: {
       200: {
-        description: 'The resolved parent album',
+        description:
+          'The resolved parent album, or null when a provider read is needed',
         content: {
           'application/json': {
-            schema: createResponseSchema(SpotifyAlbumReferenceResultSchema),
+            schema: createResponseSchema(SpotifyAlbumResolutionSchema),
           },
         },
       },
@@ -50,7 +51,7 @@ spotifyAlbumReference.openapi(
   async (c) =>
     generateJsonResponse(
       c,
-      await openSpotifyAlbumReference(
+      await resolveSpotifyAlbumReference(
         c.req.valid('json'),
         requireOwnerUser(c).id,
       ),

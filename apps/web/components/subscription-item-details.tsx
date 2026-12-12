@@ -299,6 +299,7 @@ function ItemHeader({
         </>
       }
       facts={[
+        item.inLibrary === false ? 'Outside library' : null,
         subscriptionTypeLabels[item.type],
         publishedTime(item),
         duration !== '-' ? duration : null,
@@ -306,7 +307,6 @@ function ItemHeader({
           ? `${formatCount(item.viewCount)} views`
           : null,
         item.watchedAt ? `Watched ${formatDate(item.watchedAt)}` : null,
-        item.inLibrary === false ? 'Outside library' : null,
       ]}
       links={
         <ServiceIconLinks
@@ -539,11 +539,11 @@ function MixHeader({
       title={item.title}
       by={<>from {showLink(item)}</>}
       facts={[
+        item.inLibrary === false ? 'Outside library' : null,
         station,
         publishedTime(item),
         duration !== EMPTY_VALUE ? duration : null,
         item.watchedAt ? `Listened ${formatDate(item.watchedAt)}` : null,
-        item.inLibrary === false ? 'Outside library' : null,
       ]}
       links={
         <ServiceIconLinks

@@ -369,9 +369,11 @@ export default function TrackBrowser() {
  */
 export function EmbeddedTrackBrowser({
   creator,
+  outsideParent,
   storage,
 }: {
   creator: CreatorBrowseScope
+  outsideParent?: boolean
   /** Names the list's view and column widths in browser storage. */
   storage: string
 }) {
@@ -379,6 +381,7 @@ export function EmbeddedTrackBrowser({
     collection,
     {
       scope: creator,
+      outsideParent,
       storage,
       mediaType: 'album',
       sort: { key: 'title', direction: 'asc' },
@@ -1062,7 +1065,7 @@ function TrackBrowse({
             ...clearLibraryScope,
             libraryScope: next.scope === 'all' ? null : next.scope,
           }
-        : libraryScopeUpdates(next),
+        : libraryScopeUpdates(next, host.outsideParent),
     )
   }
   function changeExploreProvider(provider: ExploreProvider, on: boolean) {

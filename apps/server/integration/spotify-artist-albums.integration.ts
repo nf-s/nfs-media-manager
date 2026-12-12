@@ -109,6 +109,7 @@ import {
 import {
   addCatalogItem,
   openSpotifyAlbumReference,
+  resolveSpotifyAlbumReference,
 } from '@/services/spotify-album-reference'
 import { refreshTrackAddedDates } from '@/services/spotify-playlists'
 import { getTrackDetail, loadTracks } from '@/services/tracks'
@@ -1520,8 +1521,12 @@ it('retains exact-parent failures in Sources and retries that release by ID', as
       return Response.json(notFound, { status: 404 })
     throw new Error('Unexpected offline provider request')
   })
+  expect(await resolveSpotifyAlbumReference(reference, ownerId)).toEqual({
+    mediaItemId: parentId,
+  })
+  expect(request).not.toHaveBeenCalled()
   await expect(
-    openSpotifyAlbumReference(reference, ownerId),
+    resolveSpotifyAlbumReference({ ...reference, read: true }, ownerId),
   ).rejects.toMatchObject({ response: { statusCode: 404 } })
   expect(spotifyApiPaths()).toEqual([parentPath])
   const sources = await getMediaSources(parentId)
@@ -1702,7 +1707,7 @@ it('uses already-retained Spotify evidence after the projection lock is busy', a
         cookie: 'session=fixture',
         'content-type': 'application/json',
       },
-      body: JSON.stringify({ trackId, spotifyAlbumId: release }),
+      body: JSON.stringify({ trackId, spotifyAlbumId: release, read: true }),
     })
   try {
     const timeout = await send()
@@ -2244,9 +2249,12 @@ it('reports a legacy track failure, then reads and caches one exact track and al
     parent: null,
     parentTrackId: trackId,
   })
+  expect(await resolveSpotifyAlbumReference(reference, ownerId)).toEqual({
+    mediaItemId: null,
+  })
   expect(request).not.toHaveBeenCalled()
   await expect(
-    openSpotifyAlbumReference(reference, ownerId),
+    resolveSpotifyAlbumReference({ ...reference, read: true }, ownerId),
   ).rejects.toMatchObject({ response: { statusCode: 404 } })
   expect(await loadTracks([trackId])).toMatchObject([{ spotifyAlbumId: null }])
   expect(await directSpotifyResponses(trackId)).toMatchObject([

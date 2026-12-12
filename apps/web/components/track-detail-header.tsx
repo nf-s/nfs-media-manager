@@ -28,7 +28,10 @@ export function TrackDetailHeader({
   withPlay = true,
 }: {
   track: LibraryTrackSource &
-    Pick<TrackListItem, 'artistCredits' | 'durationSec' | 'releaseDate'>
+    Pick<
+      TrackListItem,
+      'artistCredits' | 'durationSec' | 'releaseDate' | 'inLibrary'
+    >
   detailId?: string
   titleAction?: ReactNode
   album?: ReactNode
@@ -92,6 +95,7 @@ export function TrackDetailHeader({
         </>
       }
       facts={[
+        track.inLibrary === false ? 'Outside library' : null,
         track.durationSec === null
           ? null
           : formatTrackLength(track.durationSec * 1000),

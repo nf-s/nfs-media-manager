@@ -3,6 +3,7 @@
 import { useEffect } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { State } from '@repo/ui/components/ds/feedback'
+import { DetailPage } from '@/components/detail-frame'
 import {
   SpotifyAlbumReferenceState,
   useSpotifyAlbumReference,
@@ -20,6 +21,20 @@ export default function AlbumFromTrackPage() {
   useEffect(() => {
     if (id) router.replace(detailPageHref({ kind: 'album', id }))
   }, [id, router])
-  if (!trackId) return <State error title="Missing track ID" />
-  return <SpotifyAlbumReferenceState album={album} />
+  return (
+    <DetailPage
+      back={{
+        href: trackId
+          ? detailPageHref({ kind: 'track', id: trackId })
+          : '/tracks',
+        label: trackId ? 'Back to track' : 'Back to tracks',
+      }}
+    >
+      {trackId ? (
+        <SpotifyAlbumReferenceState album={album} />
+      ) : (
+        <State error title="Missing track ID" />
+      )}
+    </DetailPage>
+  )
 }

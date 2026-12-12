@@ -1487,6 +1487,7 @@ function albumTab(
   tidal: TidalSimilar,
   lists: CollectionSimilar,
   source?: AlbumSimilarSource,
+  inLibrary = true,
 ) {
   const client = new QueryClient()
   client.setQueryData(['tidal-similar', 'album', 'example-album'], tidal)
@@ -1503,7 +1504,11 @@ function albumTab(
   try {
     return render(
       <InspectorEntryContext.Provider value={{ active, replaceView: () => {} }}>
-        <components.SimilarItems kind="album" id="example-album" />
+        <components.SimilarItems
+          kind="album"
+          id="example-album"
+          inLibrary={inLibrary}
+        />
       </InspectorEntryContext.Provider>,
       client,
     )
@@ -1529,6 +1534,11 @@ test('an album starts on TIDAL when matched there, otherwise on its lists', () =
   assert.equal(components.defaultAlbumSimilarSource(unmatched), 'lists')
   assert.equal(components.defaultAlbumSimilarSource(undefined), 'lists')
 
+  const unread = similar({ job: null, readAt: null, items: [] })
+  const outside = albumTab(unread, listSimilar(), 'tidal', false)
+  assert.match(outside, />Read from TIDAL</)
+  assert.doesNotMatch(outside, /Reading from|ds-skel/)
+  assert.match(albumTab(unread, listSimilar(), 'tidal'), /Reading from/)
   const matched = albumTab(similar(), listSimilar())
   assert.match(matched, /aria-label="Similar albums from"/)
   assert.match(matched, /aria-pressed="true">TIDAL</)

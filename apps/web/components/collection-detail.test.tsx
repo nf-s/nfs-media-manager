@@ -13,7 +13,10 @@ import {
   AlbumCollectionDetailSchema,
   AlbumCollectionRosterPageSchema,
 } from '@repo/schemas/album-collections'
-import { SeriesDetailSchema } from '@repo/schemas/musicbrainz-series-directory'
+import {
+  SeriesAlbumMemberDetailSchema,
+  SeriesDetailSchema,
+} from '@repo/schemas/musicbrainz-series-directory'
 import { findCachedRow } from '@/utils/detail-placeholder'
 import { collectionPlaceholders } from '@/utils/detail-placeholders/collection'
 import { DETAIL_REQUEST_TIMEOUT_MS } from '@/utils/detail-request'
@@ -179,6 +182,21 @@ test("the API's record replaces the row and brings the controls", () => {
   assert.match(html, /More actions/)
 })
 
+test('a stored outside collection shows membership before its member count', () => {
+  const client = new QueryClient()
+  client.setQueryData(pageKey, {
+    ...record.items,
+    summary: { ...record, inLibrary: false },
+  })
+  const html = renderView(client)
+  assert.match(
+    html,
+    /class="ds-detail-facts"><span>Outside library<\/span><span>2 films<\/span>/,
+  )
+  assert.match(html, /More actions/)
+  client.clear()
+})
+
 test('a link to the Series tab of a collection without a series opens Overview', () => {
   const client = new QueryClient()
   client.setQueryData(sourcesKey, record)
@@ -292,6 +310,88 @@ test('without a local row the loading and error states are unchanged', async () 
   const failed = renderView(client)
   assert.match(failed, /Could not load this collection/)
   assert.doesNotMatch(failed, /Could not load the rest/)
+})
+
+test('an unlinked album in a series keeps its facts and stored evidence on album tabs', async () => {
+  const { MusicBrainzSeriesAlbumDetail } =
+    await import('./musicbrainz-series-album-detail')
+  const seriesId = '22222222-2222-4222-8222-222222222211'
+  const relationId = 7
+  const client = new QueryClient()
+  const snapshot = {
+    snapshotDate: '2026-11-28',
+    revision: 'synthetic-revision',
+  }
+  client.setQueryData(
+    ['musicbrainz-series-album', seriesId, relationId, 1],
+    SeriesAlbumMemberDetailSchema.parse({
+      ...snapshot,
+      series: {
+        ...snapshot,
+        id: seriesId,
+        name: 'Synthetic series',
+        type: 'Release group series',
+        typeId: '22222222-2222-4222-8222-222222222210',
+        entityType: 'release_group',
+        ordering: 'Automatic',
+        disambiguation: '',
+        aliases: [],
+        collectionId: null,
+      },
+      member: {
+        id: '22222222-2222-4222-8222-222222222212',
+        relationId,
+        entityType: 'release_group',
+        title: 'Unlinked release',
+        artist: 'Synthetic artist',
+        number: null,
+        sourceOrder: 1,
+        ended: false,
+        savedAlbumId: null,
+        matchId: null,
+        releaseDate: '2024',
+      },
+      albumPin: null,
+      artworkUrl: null,
+    }),
+  )
+  const render = (search: string) =>
+    renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <AppRouterContext.Provider value={testRouter}>
+          <ConfigContext.Provider
+            value={{
+              appUrl: 'http://localhost:3001',
+              apiBaseUrl: 'http://localhost:4001',
+            }}
+          >
+            <PathnameContext.Provider
+              value={`/playlists/musicbrainz-series/${seriesId}/albums/${relationId}`}
+            >
+              <SearchParamsContext.Provider value={new URLSearchParams(search)}>
+                <MusicBrainzSeriesAlbumDetail
+                  reference={{ seriesId, relationId }}
+                />
+              </SearchParamsContext.Provider>
+            </PathnameContext.Provider>
+          </ConfigContext.Provider>
+        </AppRouterContext.Provider>
+      </QueryClientProvider>,
+    )
+  const html = render('')
+  assert.match(html, /Outside library/)
+  assert.match(html, /More actions/)
+  assert.match(html, />Overview</)
+  assert.match(html, />Sources</)
+  assert.match(html, />Tracks</)
+  assert.match(html, />Details</)
+  assert.match(html, /Synthetic series/)
+  assert.match(html, /ds-empty-value/)
+  assert.doesNotMatch(html, /Open linked album|synthetic-revision/)
+  const sources = render('tab=sources')
+  assert.match(sources, /synthetic-revision/)
+  assert.match(sources, /ds-empty-value/)
+  client.clear()
 })
 
 test('an older series link opens the collection the series has', () => {
@@ -423,6 +523,8 @@ test('a series without a collection opens its facts, related series and members 
       </QueryClientProvider>,
     )
   const html = render(id)
+  assert.match(html, /class="ds-detail-facts"><span>Outside library<\/span>/)
+  assert.match(html, /More actions/)
   for (const label of [
     'Overview',
     'Series',
@@ -461,7 +563,7 @@ test('a series without a collection opens its facts, related series and members 
   assert.match(html, /aria-label="Series members"/)
   // A recording series has no album links to undo.
   assert.doesNotMatch(html, /Actions/)
-  assert.doesNotMatch(html, writeControls)
+  assert.doesNotMatch(html, /Add to Library|Filter films/)
   assert.equal(network.mock.callCount(), 0)
 })
 

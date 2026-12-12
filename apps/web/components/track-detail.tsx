@@ -55,6 +55,7 @@ import {
 } from '@/utils/track-browse'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import type { BrowseFilterHref } from '@/utils/browse-items'
+import { detailBrowseHref } from '@/utils/embedded-browse'
 import { CreatorDetailState } from './creator-detail-state'
 import { DetailLink } from './detail-link'
 
@@ -165,7 +166,7 @@ function FilterValues({
             key={value}
             label={label}
             mode={mode}
-            href={tracksHref([filter])}
+            href={filterHref(filter)}
             action={action}
           />
         )
@@ -698,7 +699,7 @@ function TrackOverview({
 export default function TrackDetailView({
   id,
   onFilter,
-  filterHref = (filter) => tracksHref([filter]),
+  filterHref: workspaceFilterHref,
   onMerged,
 }: {
   id: string
@@ -716,6 +717,13 @@ export default function TrackDetailView({
     detail.data === undefined,
   )
   useDetailPerformance('tracks', id, detail)
+  const filterHref: BrowseFilterHref =
+    workspaceFilterHref ??
+    ((filter) =>
+      detailBrowseHref(
+        tracksHref([filter]),
+        (detail.data ?? placeholder)?.inLibrary,
+      ))
   if (!detail.data)
     return placeholder ? (
       <TrackPlaceholderView
@@ -892,6 +900,7 @@ function TrackDetailContent({
         titleAction={
           <TrackSpotifyMatchAction
             track={item}
+            allowShadow
             hasAlternate={Boolean(item.spotifyAlternate)}
             onMatched={(targetId, automatic) => {
               if (targetId !== item.id)

@@ -13,6 +13,7 @@ import { AlbumListItemSchema, FilmListItemSchema } from '@repo/schemas/media'
 import {
   SubscriptionItemSchema,
   SubscriptionSourceDetailSchema,
+  type SubscriptionLibrary,
   mixBrowseFields,
   subscriptionBrowseFields,
 } from '@repo/schemas/subscriptions'
@@ -466,6 +467,40 @@ test('artist album settings cannot remove or change the artist', async () => {
   assert.equal(browse.searchParams.get('sortBy'), 'releaseDate')
   assert.equal(browse.searchParams.get('direction'), 'desc')
   assert.equal(browse.searchParams.get('view'), 'table')
+})
+
+test('outside creators start with all known credits and respect an explicit scope', async () => {
+  for (const scope of ['', 'library', 'outside']) {
+    for (const tab of ['albums', 'tracks', 'films']) {
+      const film = tab === 'films'
+      const id = film ? person.id : artist.id
+      const { html, requests } = await renderBrowse({
+        pathname: film ? `/people/${id}` : `/artists/${id}`,
+        search: [film ? '' : `tab=${tab}`, scope ? `libraryScope=${scope}` : '']
+          .filter(Boolean)
+          .join('&'),
+        children: film ? <PersonDetail id={id} /> : <ArtistDetail id={id} />,
+        cache: [
+          [
+            [film ? 'person' : 'artist', id],
+            { ...(film ? person : artist), inLibrary: false },
+          ],
+        ],
+      })
+      assert.match(
+        html,
+        /class="ds-detail-facts"><span>Outside library<\/span>/,
+      )
+      for (const endpoint of ['browse-page', 'browse-count']) {
+        const params = request(requests, `/api/v1/${tab}/${endpoint}`)
+        assert.equal(params.get('creatorId'), id)
+        assert.equal(
+          params.get('libraryScope'),
+          scope === 'library' ? null : scope || 'all',
+        )
+      }
+    }
+  }
 })
 
 test('artist albums start in Grid and tracks in Table, each held to the artist', async () => {
@@ -928,6 +963,55 @@ test('film Browse uses the creator scope for its query and names the removable r
   assert.match(html, /<section class="browse-page" aria-label="films">/)
   assert.match(html, />Add film</)
   assert.doesNotMatch(html, /Show in Films|data-inspector-scroll/)
+})
+
+test('an outside channel and show open their known items under the source filter', async () => {
+  const { ChannelDetail } = await import('./channel-detail')
+  for (const library of [
+    'subscriptions',
+    'mixes',
+  ] satisfies SubscriptionLibrary[]) {
+    const mixes = library === 'mixes'
+    const id = mixes ? showId : 's'.repeat(22)
+    const data = SubscriptionSourceDetailSchema.parse({
+      source: {
+        type: mixes ? 'lotradio' : 'spotify',
+        id,
+        inLibrary: false,
+        title: 'Outside source',
+        description: null,
+        thumbnailUrl: null,
+        url: 'https://example.test/source',
+        storedItems: 0,
+        latestItemAt: null,
+        historyComplete: true,
+        itemTotal: null,
+      },
+      items: {
+        items: [],
+        page: 1,
+        size: 50,
+        totalCount: 0,
+        pageCount: 0,
+        hasMore: false,
+      },
+    })
+    const { html, requests } = await renderBrowse({
+      pathname: mixes ? `/mixes/shows/${id}` : `/channels/${id}`,
+      children: <ChannelDetail id={id} library={library} />,
+      cache: [
+        [[library, 'source', id], data],
+        [
+          [library, 'fields'],
+          mixes ? mixBrowseFields : subscriptionBrowseFields,
+        ],
+      ],
+    })
+    assert.match(html, /class="ds-detail-facts"><span>Outside library<\/span>/)
+    const params = request(requests, '/api/v1/subscriptions/browse-page')
+    assert.equal(params.get('sourceId'), id)
+    assert.equal(params.get('libraryScope'), 'all')
+  }
 })
 
 test('channel details show saved podcast episodes and scope Browse to the exact channel ID', async () => {

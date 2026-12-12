@@ -31,6 +31,7 @@ import { useNestedGridDensity } from './useGridDensity'
 export type BrowseHost = {
   /** Inside a detail: no rail, no drawer of its own and no saved page state. */
   embedded: boolean
+  outsideParent?: boolean
   /** The list's settings. */
   params: URLSearchParams
   /**
@@ -131,7 +132,7 @@ function saveLayout(key: string, layout: string) {
  */
 export function useEmbeddedBrowse(
   collection: string,
-  { scope, storage, mediaType, sort }: EmbeddedBrowse,
+  { scope, storage, mediaType, sort, outsideParent }: EmbeddedBrowse,
   defaultView: BrowseView,
 ): BrowseHost {
   const view = useDetailView()
@@ -152,10 +153,13 @@ export function useEmbeddedBrowse(
     if (value !== null) settings.set(key, value)
   }
   const params = withEmbeddedLayout(settings, savedLayout, sort)
+  if (outsideParent && !params.has('libraryScope'))
+    params.set('libraryScope', 'all')
   params.set('view', parseBrowseView(params.get('view'), savedView))
   params.set('density', density)
   return {
     embedded: true,
+    outsideParent,
     params,
     update(apply) {
       const previous = {

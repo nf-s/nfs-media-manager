@@ -165,7 +165,7 @@ test('a cached channel row shows at once while the channel loads, without contro
   assert.match(html, /<h2 class="ds-detail-title">Listed channel<\/h2>/)
   assert.match(
     html,
-    /<span>YouTube<\/span><span>@listed<\/span><span>1,234 subscribers<\/span><span>Reading history<\/span><span>Outside library<\/span>/,
+    /<span>Outside library<\/span><span>YouTube<\/span><span>@listed<\/span><span>1,234 subscribers<\/span><span>Reading history<\/span>/,
   )
   assert.match(html, /<h3>About<\/h3>.*Listed description\./)
   assert.match(

@@ -812,12 +812,11 @@ test('a legacy Spotify match opens by track ID instead of a name-linked album', 
   )
 })
 
-test('an unmatched track outside the library has no title match action', () => {
+test('an unmatched outside track offers the same explicit Spotify match action', () => {
   const html = render({ ...scrobbled, inLibrary: false })
-  assert.doesNotMatch(
-    html,
-    /Match Synthetic track to Spotify|Find album in library/,
-  )
+  assert.match(html, /class="ds-detail-facts"><span>Outside library<\/span>/)
+  assert.match(html, /aria-label="Match Synthetic track to Spotify"/)
+  assert.doesNotMatch(html, /Find album in library/)
 })
 
 test('Sources marks an exact Spotify release saved even when the track is absent from it', () => {

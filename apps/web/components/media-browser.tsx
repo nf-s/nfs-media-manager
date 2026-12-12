@@ -523,6 +523,7 @@ export function RatingsMediaBrowser({
 export function EmbeddedMediaBrowser({
   mediaType,
   creator,
+  outsideParent,
   storage,
   sort,
   filterPanel,
@@ -531,6 +532,7 @@ export function EmbeddedMediaBrowser({
 }: {
   mediaType: 'album' | 'film'
   creator: CreatorBrowseScope
+  outsideParent?: boolean
   /** Names the list's view, layout and column widths in browser storage. */
   storage: string
   sort: EmbeddedBrowse['sort']
@@ -541,7 +543,7 @@ export function EmbeddedMediaBrowser({
 }) {
   const host = useEmbeddedBrowse(
     mediaType === 'album' ? 'albums' : 'films',
-    { scope: creator, storage, mediaType, sort },
+    { scope: creator, storage, mediaType, sort, outsideParent },
     defaultBrowseView(mediaType),
   )
   return (
@@ -831,7 +833,7 @@ function MediaBrowse({
     })
   }
   function changeLibraryScope(next: LibraryScopeState) {
-    setParams(libraryScopeUpdates(next))
+    setParams(libraryScopeUpdates(next, host.outsideParent))
   }
   function openDetail(id: string, trigger?: HTMLElement) {
     inspector?.open({ kind: mediaType, id }, trigger)

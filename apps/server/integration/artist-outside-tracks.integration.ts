@@ -5,7 +5,10 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import pg from 'pg'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
-import { ArtistTrackQuerySchema } from '@repo/schemas/creators'
+import {
+  ArtistAlbumQuerySchema,
+  ArtistTrackQuerySchema,
+} from '@repo/schemas/creators'
 import { TrackQuerySchema } from '@repo/schemas/tracks'
 import { env } from '@/env'
 import type { SpotifyListingEntry } from '@/plugins/builtin/public-spotify'
@@ -21,7 +24,11 @@ import { observeSoundchartsPlaylists } from '@/services/soundcharts-playlists'
 import { mergeArtists } from '@/services/artist-merges'
 import { queryBrowseIds } from '@/services/browse'
 import { promoteCatalogMedia } from '@/services/catalog-discoveries'
-import { getArtist, listArtistTracks } from '@/services/creators'
+import {
+  getArtist,
+  listArtistAlbums,
+  listArtistTracks,
+} from '@/services/creators'
 
 const database = `artist_outside_${randomUUID().replaceAll('-', '')}`
 const connection = {
@@ -203,7 +210,7 @@ async function creditedArtist(title: string) {
   return row.artistId
 }
 
-it('reproduces: an outside-library artist from a public playlist reads as empty', async () => {
+it('keeps the library scope empty but exposes the outside artist’s known albums and tracks', async () => {
   const name = unique('Outside Band')
   const albumId = nativeId()
   await listPublicPlaylist(unique('Invented public playlist'), [
@@ -218,6 +225,36 @@ it('reproduces: an outside-library artist from a public playlist reads as empty'
     ArtistTrackQuerySchema.parse({}),
   )
   expect(tracks.totalCount).toBe(0)
+  const id = randomUUID()
+  await fixture.insert(schema.mediaItem).values({
+    id,
+    mediaType: 'album',
+    slug: id,
+    title: 'Outside release',
+    inLibrary: false,
+  })
+  await fixture.insert(schema.album).values({ mediaItemId: id })
+  await fixture
+    .insert(schema.mediaCredit)
+    .values({ mediaItemId: id, artistId, role: 'artist' })
+  const known = await getArtist(artistId)
+  const albums = await listArtistAlbums(
+    artistId,
+    ArtistAlbumQuerySchema.parse({ libraryScope: 'all' }),
+  )
+  const recordings = await listArtistTracks(
+    artistId,
+    ArtistTrackQuerySchema.parse({ libraryScope: 'all' }),
+  )
+  expect(known).toMatchObject({
+    inLibrary: false,
+    albumCount: 0,
+    trackCount: 0,
+    outsideTrackCount: 2,
+  })
+  expect(albums.items.map((item) => item.id)).toContain(id)
+  expect(known.outsideAlbumCount).toBe(albums.totalCount)
+  expect(known.outsideTrackCount).toBe(recordings.totalCount)
 })
 
 /** A library artist with one library track of its own. */

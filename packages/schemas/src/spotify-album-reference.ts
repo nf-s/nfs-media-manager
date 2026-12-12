@@ -9,6 +9,8 @@ export const SpotifyAlbumReferenceInputSchema = z.object({
     .regex(/^[A-Za-z0-9]{22}$/)
     .optional(),
   add: z.boolean().optional(),
+  /** Only an explicit read or addition may contact Spotify. */
+  read: z.boolean().optional(),
 })
 export type SpotifyAlbumReferenceInput = z.infer<
   typeof SpotifyAlbumReferenceInputSchema
@@ -17,3 +19,9 @@ export type SpotifyAlbumReferenceInput = z.infer<
 export const SpotifyAlbumReferenceResultSchema = z.object({
   mediaItemId: z.string(),
 })
+
+/** A legacy track may have no stored parent yet. */
+export const SpotifyAlbumResolutionSchema =
+  SpotifyAlbumReferenceResultSchema.extend({
+    mediaItemId: SpotifyAlbumReferenceResultSchema.shape.mediaItemId.nullable(),
+  })

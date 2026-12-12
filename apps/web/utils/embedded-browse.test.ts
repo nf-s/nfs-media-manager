@@ -7,7 +7,11 @@ import {
   withEmbeddedLayout,
   type EmbeddedBrowse,
 } from './embedded-browse'
-import { libraryScopeQuery, readLibraryScope } from './library-scope'
+import {
+  libraryScopeQuery,
+  libraryScopeUpdates,
+  readLibraryScope,
+} from './library-scope'
 
 const sort = {
   key: 'title',
@@ -73,6 +77,20 @@ test('a list setting cannot replace the scope it is held to', () => {
     new URLSearchParams({ creatorId: 'artist-other', sortBy: 'title' }),
   )
   assert.equal(href, '/albums?creatorId=artist-example&sortBy=title')
+})
+
+test('explicit In library survives for an outside parent while All known remains the default', () => {
+  const library = readLibraryScope(new URLSearchParams())
+  assert.equal(libraryScopeUpdates(library, true).libraryScope, 'library')
+  assert.equal(
+    libraryScopeUpdates({ ...library, scope: 'all' }, true).libraryScope,
+    null,
+  )
+  assert.equal(libraryScopeUpdates(library).libraryScope, null)
+  assert.equal(
+    libraryScopeUpdates({ ...library, scope: 'all' }).libraryScope,
+    'all',
+  )
 })
 
 test('scope requests ignore saved discovery rules in the library view', () => {

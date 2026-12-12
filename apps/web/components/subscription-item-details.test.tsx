@@ -338,6 +338,26 @@ test('a cached mix row leaves its artists and tracklist loading', () => {
   assert.equal(client.getQueryData(['mixes', 'item', mixId]), undefined)
 })
 
+test('outside videos and mixes show membership before their facts and keep their tabs', () => {
+  for (const library of [
+    'subscriptions',
+    'mixes',
+  ] satisfies SubscriptionLibrary[]) {
+    const record = library === 'mixes' ? mixRow : videoRecord
+    const client = new QueryClient()
+    client.setQueryData([library, 'item', record.id], {
+      ...record,
+      inLibrary: false,
+    })
+    const html = renderView(client, record.id, library)
+    assert.match(html, /class="ds-detail-facts"><span>Outside library<\/span>/)
+    assert.match(html, />Sources</)
+    assert.match(html, /More actions/)
+    assert.doesNotMatch(html, /aria-pressed="false"[^>]*>Watched/)
+    client.clear()
+  }
+})
+
 test("the API's record replaces the row and brings the controls", () => {
   const client = new QueryClient()
   seedRows(client)

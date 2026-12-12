@@ -14,6 +14,7 @@ import { formatCount } from '@repo/ui/lib/format'
 import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
 import { usePlaceholderCrumb } from '@/hooks/usePlaceholderCrumb'
 import { personFilmsHref, personRoleLabels } from '@/utils/creator-browse'
+import { detailBrowseHref } from '@/utils/embedded-browse'
 import { personDetailOptions } from '@/utils/detail-queries'
 import {
   personPlaceholder,
@@ -85,7 +86,10 @@ export function PersonDetail({ id }: { id: string }) {
                   : []),
                 ...person.roles.map((role) => ({
                   label: `Filter films as ${personRoleLabels[role].toLowerCase()}`,
-                  href: personFilmsHref(person.id, role),
+                  href: detailBrowseHref(
+                    personFilmsHref(person.id, role),
+                    person.inLibrary,
+                  ),
                 })),
               ]}
             />
@@ -152,10 +156,10 @@ function PersonHeader({
       kind="Person"
       title={person.name}
       facts={[
+        person.inLibrary === false ? 'Outside library' : null,
         counts?.roles.map((role) => personRoleLabels[role]).join(', '),
         counts &&
           `${formatCount(counts.filmCount)} ${counts.filmCount === 1 ? 'film' : 'films'}`,
-        person.inLibrary === false ? 'Outside library' : null,
       ]}
       actions={actions}
     />
@@ -194,6 +198,7 @@ function PersonFilms({ person }: { person: Person }) {
   return (
     <EmbeddedMediaBrowser
       mediaType="film"
+      outsideParent={person.inLibrary === false}
       creator={{
         creatorId: person.id,
         ...(roles.filters ? { creatorRole: roles.filters.role } : {}),

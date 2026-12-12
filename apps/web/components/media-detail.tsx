@@ -612,6 +612,8 @@ export default function MediaDetail({
   }
   function browseDestination(filters: BrowseFilter[]) {
     const params = new URLSearchParams(browseParams)
+    if (item?.inLibrary === false && !params.has('libraryScope'))
+      params.set('libraryScope', 'all')
     for (const key of [
       'tab',
       'tagSources',
@@ -858,6 +860,7 @@ export default function MediaDetail({
         )
       }
       facts={[
+        item.inLibrary === false ? 'Outside library' : null,
         item.originalTitle && item.originalTitle !== item.title
           ? item.originalTitle
           : null,
@@ -1287,7 +1290,12 @@ export default function MediaDetail({
         </TabsContent>
         {record.mediaType === 'album' && (
           <TabsContent value="similar">
-            <SimilarItems key={record.id} kind="album" id={record.id} />
+            <SimilarItems
+              key={record.id}
+              kind="album"
+              id={record.id}
+              inLibrary={record.inLibrary}
+            />
           </TabsContent>
         )}
         {record.mediaType === 'album' && (

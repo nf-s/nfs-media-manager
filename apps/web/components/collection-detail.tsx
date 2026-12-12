@@ -1447,6 +1447,7 @@ function CollectionContent({
         kind={summary?.series ? 'Series' : 'Collection'}
         title={summary?.name ?? placeholder?.name ?? 'Collection'}
         facts={[
+          summary?.inLibrary === false ? 'Outside library' : null,
           displayedTotal !== undefined
             ? formatItemCount(
                 displayedTotal,

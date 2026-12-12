@@ -234,11 +234,13 @@ export default function SubscriptionBrowser({
 export function EmbeddedSubscriptionBrowser({
   library,
   sourceId,
+  outsideParent,
   storage,
   sort,
 }: {
   library: SubscriptionLibrary
   sourceId: string
+  outsideParent?: boolean
   /** Names the list's view and column widths in browser storage. */
   storage: string
   sort: EmbeddedBrowse['sort']
@@ -248,6 +250,7 @@ export function EmbeddedSubscriptionBrowser({
     page.collection,
     {
       scope: { sourceId },
+      outsideParent,
       storage,
       // Mixes are square, like albums.
       mediaType: library === 'mixes' ? 'album' : 'subscription',
@@ -833,7 +836,8 @@ function SubscriptionBrowse({
           filterCount={activeFilterCount}
           libraryScope={{
             value: libraryScope,
-            onChange: (next) => setParams(libraryScopeUpdates(next)),
+            onChange: (next) =>
+              setParams(libraryScopeUpdates(next, host.outsideParent)),
           }}
           filters={
             <>

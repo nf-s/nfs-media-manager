@@ -1137,7 +1137,17 @@ export async function addCatalogItem(mediaItemId: string, ownerId: string) {
   return addStoredSpotifyAlbum(canonicalId, releaseId, ownerId)
 }
 
-/** Resolve an exact parent recorded on a track. Opening it never adds membership. */
+/** Navigation resolves stored references only, including exact identities in saved responses. */
+export async function resolveSpotifyAlbumReference(
+  input: SpotifyAlbumReferenceInput,
+  userId: string,
+) {
+  if (input.read || input.add) return openSpotifyAlbumReference(input, userId)
+  const parent = await resolveStoredParent(input)
+  return { mediaItemId: 'mediaItemId' in parent ? parent.mediaItemId : null }
+}
+
+/** An explicit read may recover a missing parent. Only an addition changes membership. */
 export async function openSpotifyAlbumReference(
   input: SpotifyAlbumReferenceInput,
   userId: string,

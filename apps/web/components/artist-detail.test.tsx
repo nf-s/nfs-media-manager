@@ -155,20 +155,25 @@ const outsideArtist = ArtistDetailSchema.parse({
   inLibrary: false,
   albumCount: 0,
   trackCount: 0,
+  outsideAlbumCount: 2,
   outsideTrackCount: 3,
   keptNames: [],
 })
 
-test('an artist known only from outside the library counts those tracks in its header and lists none', () => {
+test('an outside artist shows known counts, related lists and no invented addition date', () => {
   const html = render(outsideArtist.id, '', [
     [['artist', outsideArtist.id], outsideArtist],
   ])
   assert.match(
     html,
-    /<div class="ds-detail-facts"><span>Outside library<\/span><span>3 tracks<\/span><a class="ds-fact-figure"/,
+    /<div class="ds-detail-facts"><span>Outside library<\/span><span>2 albums<\/span><span>3 tracks<\/span><a class="ds-fact-figure"/,
   )
   assert.doesNotMatch(html, /<h3[^>]*>Outside library<\/h3>/)
   assert.doesNotMatch(html, /tracks outside library|libraryScope=outside/i)
+  assert.match(html, /Added <span class="ds-empty-value">–<\/span>/)
+  assert.match(html, /Show in Albums/)
+  assert.match(html, /Show in Tracks/)
+  assert.match(html, /libraryScope=all/)
 })
 
 test('a library artist with outside-library tracks shows only its library counts', () => {

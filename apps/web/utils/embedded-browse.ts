@@ -1,3 +1,12 @@
+import { browseSearchHref } from './browse-items'
+
+/** Open the same set of items from an outside parent's filter or Overview. */
+export function detailBrowseHref(href: string, inLibrary: boolean | undefined) {
+  return inLibrary === false
+    ? browseSearchHref(href, { libraryScope: 'all' })
+    : href
+}
+
 /**
  * A Browse list shown inside a detail, held to that detail's own items.
  */
@@ -8,6 +17,8 @@ export type EmbeddedBrowse = {
    * nothing in the list can remove them.
    */
   scope: Readonly<Record<string, string>>
+  /** Outside parents show known items until a scope is chosen in this detail. */
+  outsideParent?: boolean
   /** Names the list in browser storage, apart from its Browse page. */
   storage: string
   /** The artwork shape that the remembered grid size belongs to. */

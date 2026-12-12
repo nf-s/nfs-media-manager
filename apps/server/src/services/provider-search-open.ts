@@ -7,7 +7,6 @@ import type {
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { parseOptionalDate } from '@/lib/media-utils'
-import { ProviderResponseStorageError } from '@/lib/provider-response-history'
 import { SPOTIFY_CATALOG_SEARCH } from '@/lib/spotify-interactive-search'
 import { mediaItem } from '@/schemas/db'
 import {
@@ -31,7 +30,6 @@ import {
   normalizeSpotifySearch,
   readOwnedSpotifySearch,
 } from './provider-search'
-import { loadSpotifyAlbumDetails } from './spotify-album-reference'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
@@ -184,7 +182,7 @@ async function openSearchAlbum(
     releaseDate: parseOptionalDate(evidence.releaseDate),
     trackCount: evidence.trackCount ?? undefined,
   }
-  const id = await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     await lockLibraryTrackWrites(tx)
     const existing = await exactSearchAlbumOwner(tx, media, spotifyId)
     if (existing) {
@@ -204,25 +202,6 @@ async function openSearchAlbum(
     // Native identity has already been checked under the same catalog lock.
     return observeCatalogMedia(tx, media, origin, undefined, new Map())
   })
-  try {
-    await loadSpotifyAlbumDetails(id, spotifyId)
-    return id
-  } catch (error) {
-    if (
-      !(error instanceof ProviderResponseStorageError) &&
-      (!(error instanceof ServerError) ||
-        ![404, 422, 429, 502].includes(error.response.statusCode))
-    )
-      throw error
-    // A provider refusal can still leave a usable summary. Check the local
-    // identity again in case another write changed it during the lookup.
-    return db.transaction(async (tx) => {
-      await lockLibraryTrackWrites(tx)
-      const available = await exactSearchAlbumOwner(tx, media, spotifyId)
-      if (!available) throw unavailable()
-      return available
-    })
-  }
 }
 
 /** Open one exact result using only the owner's retained search evidence. */

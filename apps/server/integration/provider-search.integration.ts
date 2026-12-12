@@ -240,13 +240,6 @@ const searches = () =>
 const titles = (answer: Awaited<ReturnType<typeof search>>) =>
   answer.results.map(({ kind, title }) => `${kind}: ${title}`)
 
-const albumReads = () =>
-  request.mock.calls
-    .filter(([input]) =>
-      new URL(String(input)).pathname.startsWith('/v1/albums/'),
-    )
-    .map(([input]) => new URL(String(input)).pathname)
-
 async function open(
   input: ProviderSearchOpenInput,
   cookie = 'session=fixture',
@@ -400,7 +393,7 @@ it('opens kept, outside-library, standalone and credited artists from retained e
   expect((await pool.query('select from catalog_addition')).rowCount).toBe(0)
 })
 
-it('opens stored albums, and hydrates an unseen track parent through the player read', async () => {
+it('opens existing albums and new track parents from stored search evidence without reading Spotify', async () => {
   const snapshotId = await searchSnapshot('album links')
   const albumInput = (spotifyId: string) =>
     ({ snapshotId, spotifyId, kind: 'album' }) satisfies ProviderSearchOpenInput
@@ -412,20 +405,18 @@ it('opens stored albums, and hydrates an unseen track parent through the player 
   })
   expect(request).not.toHaveBeenCalled()
 
-  // This release is still available in the app when the provider refuses the read.
   expect(await opened(albumInput(outsideAlbum))).toEqual({
     kind: 'album',
     id: 'album-outside',
   })
-  expect(albumReads()).toEqual([`/v1/albums/${outsideAlbum}`])
-  request.mockClear()
+  expect(request).not.toHaveBeenCalled()
 
   const [first, repeat] = await Promise.all([
     opened(albumInput(nestedAlbum)),
     opened(albumInput(nestedAlbum)),
   ])
   expect(repeat).toEqual(first)
-  expect(albumReads()).toEqual([`/v1/albums/${nestedAlbum}`])
+  expect(request).not.toHaveBeenCalled()
 
   const { rows } = await pool.query(
     `select m.in_library, m.title, a.spotify_url,
@@ -442,7 +433,7 @@ it('opens stored albums, and hydrates an unseen track parent through the player 
       in_library: false,
       title: 'Track Only Release',
       spotify_url: `https://open.spotify.com/album/${nestedAlbum}`,
-      tracks: 1,
+      tracks: 0,
       search_observations: 1,
       library_tracks: 0,
     },
@@ -457,7 +448,7 @@ it('opens stored albums, and hydrates an unseen track parent through the player 
   ).toBe(0)
 
   const standalone = await opened(albumInput(newAlbum))
-  expect(albumReads().at(-1)).toBe(`/v1/albums/${newAlbum}`)
+  expect(request).not.toHaveBeenCalled()
   expect(
     (
       await pool.query(

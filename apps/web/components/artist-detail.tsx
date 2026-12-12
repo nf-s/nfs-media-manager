@@ -63,7 +63,7 @@ import {
 } from '@/utils/detail-placeholders/artist'
 import { artistBrowseHref, artistTagBrowseHref } from '@/utils/creator-browse'
 import { detailPageHref } from '@/utils/detail-inspector'
-import { browseStateKeys } from '@/utils/embedded-browse'
+import { browseStateKeys, detailBrowseHref } from '@/utils/embedded-browse'
 import { mediaGridGeometry } from '@/utils/media-grid'
 import { useBrowseViewport } from '@/hooks/useBrowseViewport'
 import { safeRatingHref } from '@/utils/provider-ratings'
@@ -676,13 +676,15 @@ function ArtistOverview({
   tabHref: (tab: ArtistTab) => string
 }) {
   const { profile } = artist
+  const scope: Record<string, string> =
+    artist.inLibrary === false ? { libraryScope: 'all' } : {}
   const hasAlbums = artist.albumCount > 0
   const hasTracks = artist.trackCount > 0
   const hasMixes = artist.mixCount > 0
   const albums = useOverviewList(
     path,
     'albums',
-    { size: '6', sortBy: 'releaseDate', direction: 'desc' },
+    { size: '6', sortBy: 'releaseDate', direction: 'desc', ...scope },
     ArtistAlbumPageSchema,
     hasAlbums,
   )
@@ -690,14 +692,14 @@ function ArtistOverview({
   const topAlbum = useOverviewList(
     path,
     'albums',
-    { size: '1', sortBy: 'scrobbles', direction: 'desc' },
+    { size: '1', sortBy: 'scrobbles', direction: 'desc', ...scope },
     ArtistAlbumPageSchema,
     hasAlbums && !!albums.data && albumMaximum === undefined,
   )
   const tracks = useOverviewList(
     path,
     'tracks',
-    { size: '5', sortBy: 'scrobbles', direction: 'desc' },
+    { size: '5', sortBy: 'scrobbles', direction: 'desc', ...scope },
     ArtistTrackPageSchema,
     hasTracks,
   )
@@ -730,7 +732,12 @@ function ArtistOverview({
               >
                 All albums
               </Button>
-              <Link href={artistBrowseHref('albums', artist.id)}>
+              <Link
+                href={detailBrowseHref(
+                  artistBrowseHref('albums', artist.id),
+                  artist.inLibrary,
+                )}
+              >
                 Show in Albums
               </Link>
             </>
@@ -764,7 +771,12 @@ function ArtistOverview({
               >
                 All tracks
               </Button>
-              <Link href={artistBrowseHref('tracks', artist.id)}>
+              <Link
+                href={detailBrowseHref(
+                  artistBrowseHref('tracks', artist.id),
+                  artist.inLibrary,
+                )}
+              >
                 Show in Tracks
               </Link>
             </>
@@ -818,7 +830,10 @@ function ArtistOverview({
               <FilterPill
                 key={tag}
                 label={formatTagName(tag)}
-                href={artistTagBrowseHref(library, tag)}
+                href={detailBrowseHref(
+                  artistTagBrowseHref(library, tag),
+                  artist.inLibrary,
+                )}
                 title={`Filter ${library} by artist tag ${formatTagName(tag)}`}
                 action={
                   <MetadataSourceControl
@@ -849,7 +864,6 @@ function ArtistDetailHeader({
   artist,
   profile,
   keptNames = [],
-  outsideTrackCount = 0,
   listening,
   playlists,
   links,
@@ -867,8 +881,6 @@ function ArtistDetailHeader({
   >
   profile?: Pick<Artist['profile'], 'artworkUrl' | 'name' | 'country' | 'type'>
   keptNames?: Artist['keptNames']
-  /** Tracks credited to the artist outside the library; with the API's record. */
-  outsideTrackCount?: number
   listening?: ListeningTabLink
   playlists?: StatItem
   links?: ReactNode
@@ -878,7 +890,16 @@ function ArtistDetailHeader({
     'artist',
     artist.id,
     [
-      { label: 'added', value: formatDate(artist.createdAt), labelFirst: true },
+      {
+        label: 'added',
+        value:
+          artist.inLibrary === false ? (
+            <EmptyValue />
+          ) : (
+            formatDate(artist.createdAt)
+          ),
+        labelFirst: true,
+      },
       playlists ?? { label: 'playlists', value: <EmptyValue /> },
     ],
     listening,
@@ -886,12 +907,6 @@ function ArtistDetailHeader({
   const artwork = safeRatingHref(
     profile?.artworkUrl ?? artist.artworkUrl ?? undefined,
   )
-  // An artist known only from outside the library counts those tracks.
-  const outsideOnly =
-    artist.inLibrary === false &&
-    artist.albumCount === 0 &&
-    artist.trackCount === 0 &&
-    outsideTrackCount > 0
   return (
     <DetailHeader
       art={
@@ -912,12 +927,8 @@ function ArtistDetailHeader({
         artist.inLibrary === false ? 'Outside library' : undefined,
         profile?.country,
         profile?.type,
-        ...(outsideOnly
-          ? [tracksFact(outsideTrackCount)]
-          : [
-              `${formatCount(artist.albumCount)} ${artist.albumCount === 1 ? 'album' : 'albums'}`,
-              tracksFact(artist.trackCount),
-            ]),
+        `${formatCount(artist.albumCount)} ${artist.albumCount === 1 ? 'album' : 'albums'}`,
+        tracksFact(artist.trackCount),
         keptNames.length
           ? `Also known as ${keptNames.map(({ name }) => `“${name}”`).join(', ')}`
           : undefined,
@@ -1047,7 +1058,16 @@ export function ArtistDetail({ id: requestedId }: { id: string }) {
         subject="artist"
       />
     )
-  const artist = query.data
+  const outside = query.data.inLibrary === false
+  const artist = outside
+    ? {
+        ...query.data,
+        albumCount: query.data.albumCount + query.data.outsideAlbumCount,
+        trackCount: query.data.trackCount + query.data.outsideTrackCount,
+        // The stored heard count measures library tracks only.
+        heardTrackCount: undefined,
+      }
+    : query.data
   const allTabs: DetailTabItem<ArtistTab>[] = [
     { value: 'overview', label: 'Overview' },
     { value: 'albums', label: 'Albums', count: artist.albumCount },
@@ -1072,7 +1092,6 @@ export function ArtistDetail({ id: requestedId }: { id: string }) {
         artist={artist}
         profile={artist.profile}
         keptNames={artist.keptNames}
-        outsideTrackCount={artist.outsideTrackCount}
         listening={{
           href: tabHref('listening'),
           onOpen: () => setTab('listening'),
@@ -1150,12 +1169,14 @@ export function ArtistDetail({ id: requestedId }: { id: string }) {
           <ArtistAlbums
             key={artist.id}
             artistId={artist.id}
+            outsideParent={outside}
             showSources={() => setTab('sources')}
           />
         </TabsContent>
         <TabsContent value="tracks">
           <EmbeddedTrackBrowser
             creator={{ creatorId: artist.id }}
+            outsideParent={outside}
             storage="artist-tracks"
           />
         </TabsContent>

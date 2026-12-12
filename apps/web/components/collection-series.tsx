@@ -14,7 +14,10 @@ import {
   seriesCollectionId,
 } from '@repo/schemas/musicbrainz-series-directory'
 import { Thumb } from '@repo/ui/components/ds/artwork'
-import { DetailHeader } from '@repo/ui/components/ds/detail-header'
+import {
+  DetailActionsSpacer,
+  DetailHeader,
+} from '@repo/ui/components/ds/detail-header'
 import { KeyValues, Section } from '@repo/ui/components/ds/facts'
 import { Notice, Skeleton } from '@repo/ui/components/ds/feedback'
 import { List, ListRow, RowTitle } from '@repo/ui/components/ds/list-row'
@@ -51,6 +54,7 @@ import { ListeningTrend } from './listening-trend'
 import { PlaylistDetailTabs } from './playlist-detail-tabs'
 import { useDetailView } from './detail-inspector-context'
 import { DetailLink } from './detail-link'
+import { DetailMore } from './detail-more'
 import { useConfig } from './providers'
 import { ReadButton } from './read-button'
 import {
@@ -646,6 +650,7 @@ export function SeriesCollectionDetail({
         kind="Series"
         title={name}
         facts={[
+          'Outside library',
           series.data?.type ?? placeholder?.series?.type,
           series.data && seriesEntityLabel(series.data.entityType),
         ]}
@@ -660,6 +665,14 @@ export function SeriesCollectionDetail({
               itemTitle={name}
             />
           </span>
+        }
+        actions={
+          series.data && (
+            <>
+              <DetailActionsSpacer />
+              <DetailMore crumb={{ title: name }} />
+            </>
+          )
         }
       />
       {series.data ? (

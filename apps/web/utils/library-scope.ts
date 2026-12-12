@@ -128,14 +128,12 @@ export function libraryScopeQuery({
   }
 }
 
-export function libraryScopeUpdates({
-  scope,
-  sources,
-  mode,
-  selection,
-}: LibraryScopeState) {
+export function libraryScopeUpdates(
+  { scope, sources, mode, selection }: LibraryScopeState,
+  outsideParent = false,
+) {
   return {
-    libraryScope: scope === 'library' ? null : scope,
+    libraryScope: scope === (outsideParent ? 'all' : 'library') ? null : scope,
     discoverySources: sources.length ? [...sources].sort().join(',') : null,
     discoverySourceMode: mode !== 'any' ? mode : null,
     discoverySourceScope: selection ? 'selection' : null,

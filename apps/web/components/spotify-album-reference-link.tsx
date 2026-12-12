@@ -1,9 +1,9 @@
 'use client'
 
 import { ReadButton } from '@/components/read-button'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { MouseEvent, ReactNode } from 'react'
-import { SpotifyAlbumReferenceResultSchema } from '@repo/schemas/spotify-album-reference'
+import { SpotifyAlbumResolutionSchema } from '@repo/schemas/spotify-album-reference'
 import { State } from '@repo/ui/components/ds/feedback'
 import { useQueryFetching } from '@/hooks/useQueryFetching'
 import { fetchApiData } from '@/utils/api'
@@ -20,49 +20,61 @@ export function useSpotifyAlbumReference(
 ) {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
-  return useQuery({
-    queryKey: ['spotify-album-reference', trackId, spotifyAlbumId],
-    queryFn: async () => {
-      const result = await fetchApiData(
-        apiBaseUrl,
-        '/api/v1/catalog/spotify-album-reference',
-        SpotifyAlbumReferenceResultSchema,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            trackId,
-            spotifyAlbumId: spotifyAlbumId ?? undefined,
-          }),
-        },
-      ).finally(() => {
-        void client.invalidateQueries({ queryKey: ['history', trackId] })
-        void client.invalidateQueries({
-          queryKey: ['playback-catalog', 'playback'],
-        })
-      })
-      if (!spotifyAlbumId)
-        void client.invalidateQueries({
-          queryKey: ['track', trackId],
-          exact: true,
-        })
+  const queryKey = ['spotify-album-reference', trackId, spotifyAlbumId]
+  async function resolve(read = false) {
+    const result = await fetchApiData(
+      apiBaseUrl,
+      '/api/v1/catalog/spotify-album-reference',
+      SpotifyAlbumResolutionSchema,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          trackId,
+          spotifyAlbumId: spotifyAlbumId ?? undefined,
+          read: read || undefined,
+        }),
+      },
+    ).finally(() => {
+      void client.invalidateQueries({ queryKey: ['history', trackId] })
       void client.invalidateQueries({
-        queryKey: ['album', result.mediaItemId],
+        queryKey: ['playback-catalog', 'playback'],
+      })
+    })
+    if (!result.mediaItemId) return result
+    if (!spotifyAlbumId)
+      void client.invalidateQueries({
+        queryKey: ['track', trackId],
         exact: true,
       })
-      void client.invalidateQueries({
-        queryKey: ['history', result.mediaItemId],
-      })
-      void client.invalidateQueries({
-        queryKey: ['catalog-discoveries', 'media', result.mediaItemId],
-      })
-      return result
-    },
+    void client.invalidateQueries({
+      queryKey: ['album', result.mediaItemId],
+      exact: true,
+    })
+    void client.invalidateQueries({
+      queryKey: ['history', result.mediaItemId],
+    })
+    void client.invalidateQueries({
+      queryKey: ['catalog-discoveries', 'media', result.mediaItemId],
+    })
+    return result
+  }
+  const album = useQuery({
+    queryKey,
+    queryFn: () => resolve(),
     enabled: Boolean(trackId),
     retry: false,
     gcTime: 0,
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,
   })
+  const read = useMutation({
+    mutationFn: async () => {
+      const result = await resolve(true)
+      client.setQueryData(queryKey, result)
+    },
+    retry: false,
+  })
+  return { ...album, read }
 }
 
 export function SpotifyAlbumReferenceState({
@@ -73,6 +85,25 @@ export function SpotifyAlbumReferenceState({
   function retry() {
     return album.refetch()
   }
+  if (album.data?.mediaItemId === null)
+    return (
+      <State
+        error={album.read.isError}
+        title={
+          album.read.isError
+            ? errorMessage(
+                album.read.error,
+                'Could not read the Spotify release',
+              )
+            : 'Album not stored'
+        }
+        action={
+          <ReadButton read={() => album.read.mutateAsync()}>
+            Read from Spotify
+          </ReadButton>
+        }
+      />
+    )
   if (album.isError && !album.isFetching)
     return (
       <State
