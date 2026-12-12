@@ -677,10 +677,12 @@ export async function ratingsBrowseMembership(request: RatingsRankingRequest) {
  * TAGP-17: read `select` after the Ratings results in their order, as
  * `shown (id, position)`: the rows the Ratings page lists, after Hide
  * without a score, the histogram ranges and the results limit.
+ * With candidate IDs, `shown` contains only matching IDs, without positions.
  */
 export async function readRatingsBrowseShown(
   request: RatingsRankingRequest,
   select: SQL,
+  candidateIds?: readonly string[],
 ) {
   const sources = await rankingSources(request)
   const { ctes, order, cap, displaying } = await rankingPageCtes(
@@ -688,11 +690,16 @@ export async function readRatingsBrowseShown(
     sources,
     { offset: 0, limit: 0, idsOnly: true },
   )
-  const statement = sql`${ctes}, shown as materialized (
-      select id, row_number() over (order by ${order}) as position
-      from eligible where ${displaying}
-      ${cap === undefined ? sql`` : sql`order by ${order} limit ${cap}`}
-    ) ${select}`
+  const cut = cap === undefined ? sql`` : sql`order by ${order} limit ${cap}`
+  const rows = sql`from eligible where ${displaying}`
+  const candidates =
+    candidateIds && sql`id = any(${sql.param(candidateIds)}::text[])`
+  const shown = !candidates
+    ? sql`select id, row_number() over (order by ${order}) as position ${rows} ${cut}`
+    : cap === undefined
+      ? sql`select id ${rows} and ${candidates}`
+      : sql`select id from (select id ${rows} ${cut}) capped where ${candidates}`
+  const statement = sql`${ctes}, shown as materialized (${shown}) ${select}`
   // As the Ratings page: no JIT for the provider predicates, and room for
   // the ranking windows.
   const result = await db.transaction(

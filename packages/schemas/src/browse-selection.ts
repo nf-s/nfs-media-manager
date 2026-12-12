@@ -51,6 +51,17 @@ export const BrowseSelectionResultSchema = z.object({
 
 export type BrowseSelectionResult = z.infer<typeof BrowseSelectionResultSchema>
 
+/** Candidate IDs to retain when moving between Browse and Ratings. */
+export const BrowseSelectionMatchRequestSchema = z.object({
+  table: z.enum(['albums', 'films']),
+  query: BrowseSelectionRequestSchema.shape.query,
+  ids: BrowseSelectionResultSchema.shape.ids.min(1),
+})
+
+export type BrowseSelectionMatchRequest = z.infer<
+  typeof BrowseSelectionMatchRequestSchema
+>
+
 export const BrowseSelectionIdentitiesRequestSchema = z.object({
   table: BrowseSelectionTableSchema,
   ids: z.array(id).min(1).max(100),

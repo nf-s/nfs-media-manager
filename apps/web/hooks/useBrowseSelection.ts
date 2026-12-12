@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { formatCount } from '@repo/ui/lib/format'
 import { CatalogScopeQuerySchema } from '@repo/schemas/catalog'
 import {
@@ -23,7 +23,8 @@ import {
   resolveCarriedSelection,
   sharedBrowseIdentity,
 } from '@/utils/shared-browse'
-import { useWorkspaceTabId } from '@/components/workspace-tab-context'
+import { WorkspaceBrowseNavigation } from '@/components/workspace-tab-context'
+import { locationHref } from '@/utils/workspace-tabs'
 
 type Evidence = { ids: string[]; titles?: Record<string, string> }
 
@@ -103,7 +104,7 @@ export function useBrowseSelection({
   carry?: { page: string; search: URLSearchParams; ready: boolean }
 }) {
   const { apiBaseUrl } = useConfig()
-  const tabId = useWorkspaceTabId()
+  const { tabId, restored, ownsPage } = useContext(WorkspaceBrowseNavigation)
   const [stored, setStored] = useState<StoredSelection>(() => ({
     identity,
     selection: emptySelection(),
@@ -145,10 +146,15 @@ export function useBrowseSelection({
       ? Math.min(positionCount, total)
       : positionCount
   const whole = state.matching && countBrowsePositions(state.ranges) === total
-  // The other page's selection, as it was when this page opened.
-  const [arrival] = useState(() =>
-    carry ? carriedSelection(tabId, carry.page) : null,
-  )
+  const [arrival] = useState(() => {
+    if (!carry) return null
+    const tab = restored.current
+    return carriedSelection(
+      tabId,
+      carry.page,
+      tab?.id === tabId && tab.href === locationHref(),
+    )
+  })
   const arrived = useRef(false)
   // The identity the other page's selection waits to arrive in.
   const arriving = useRef<string>(undefined)
@@ -388,8 +394,9 @@ export function useBrowseSelection({
   })
   useEffect(() => {
     // The other page of the library takes over this selection.
-    if (!carry?.ready) return
+    if (!carry?.ready || !ownsPage()) return
     carrySelection(tabId, carry.page, {
+      identity,
       shared: sharedBrowseIdentity(carry.page, carry.search),
       request,
       ranges: state.ranges,
@@ -403,21 +410,35 @@ export function useBrowseSelection({
     // The selection made on the other page arrives once this page shows the
     // settings it remembers, under the same shared query and before any
     // choice made here.
-    if (!arrival || !carry?.ready || arrived.current) return
+    if (!arrival || !carry?.ready || arrived.current || !ownsPage()) return
     arrived.current = true
     const started = current.current
     if (
-      !started.selection.ranges.length &&
-      !started.selection.children.length &&
-      sharedBrowseIdentity(carry.page, carry.search) === arrival.shared
+      started.selection.ranges.length ||
+      started.selection.children.length ||
+      sharedBrowseIdentity(carry.page, carry.search) !== arrival.shared
     )
-      arriving.current = started.identity
+      return
+    if (arrival.page === carry.page) {
+      if (arrival.identity === started.identity)
+        update({
+          ...emptySelection(),
+          ranges: [...arrival.ranges],
+          children: arrival.children,
+          witnesses: new Map(arrival.witnesses),
+          knownIds: new Map(arrival.knownIds),
+          matching: arrival.matching,
+        })
+      return
+    }
+    arriving.current = started.identity
   })
   useEffect(() => {
     // It needs this page's count: Select all matching selects this page's
     // results, and carried items are kept only when they are among them.
     const waiting = arriving.current
-    if (!arrival || waiting === undefined || total === undefined) return
+    if (!arrival || waiting === undefined || total === undefined || !ownsPage())
+      return
     arriving.current = undefined
     const opened = current.current
     if (
@@ -442,9 +463,18 @@ export function useBrowseSelection({
             { method: 'POST', body: JSON.stringify(body) },
           )
         ).ids,
+      async (body) =>
+        (
+          await fetchApiData(
+            apiBaseUrl,
+            '/api/v1/browse-selection/matching',
+            BrowseSelectionResultSchema,
+            { method: 'POST', body: JSON.stringify(body) },
+          )
+        ).ids,
     )
       .then((ids) => {
-        if (ids?.length && current.current === opened)
+        if (ids?.length && current.current === opened && ownsPage())
           replaceCurrent.current(ids)
       })
       .catch(() => {})

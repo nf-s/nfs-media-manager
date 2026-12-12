@@ -30,7 +30,10 @@ import {
   type HistoryEntryDecision,
 } from '@/utils/history-entries'
 import { isSystemPath, libraryViewForPath } from '@/utils/media-scope'
-import { rememberBrowseQuery } from '@/utils/shared-browse'
+import {
+  forgetCarriedSelections,
+  rememberBrowseQuery,
+} from '@/utils/shared-browse'
 import {
   captureScroll,
   locationHref,
@@ -106,6 +109,8 @@ export function WorkspaceFrame({
   const browseNavigation = useMemo(
     () => ({
       tabId: state.activeId,
+      ownsPage: () =>
+        !switching.current && model.current.activeId === state.activeId,
       restored,
       replace: (href: string) => router.replace(href, { scroll: false }),
       remembered: (collection: string) =>
@@ -420,6 +425,7 @@ export function WorkspaceFrame({
           const index = next.tabs.findIndex((tab) => tab.id === id)
           const closed = next.tabs[index]
           if (!closed) return
+          forgetCarriedSelections(id)
           const tabs = next.tabs.filter((tab) => tab.id !== id)
           if (id !== next.activeId) publish({ ...next, tabs })
           else {

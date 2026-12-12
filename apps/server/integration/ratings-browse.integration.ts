@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import pg from 'pg'
@@ -7,7 +8,10 @@ import { AlbumQuerySchema, FilmQuerySchema } from '@repo/schemas/media'
 import { env } from '@/env'
 import * as schema from '@/schemas/db'
 import { queryBrowseCounts, queryListeningHistogram } from '@/services/browse'
-import { resolveBrowseSelection } from '@/services/browse-selection'
+import {
+  matchBrowseSelection,
+  resolveBrowseSelection,
+} from '@/services/browse-selection'
 import { resolveLibraryPlaylistSelection } from '@/services/library-playlist-selection'
 import { listAlbumBrowsePage, listFilmBrowsePage } from '@/services/media'
 
@@ -212,6 +216,67 @@ it('uses the same Film filters and ordinary sort for ranked pages, counts and po
     unfilteredCount: 3,
     unscored: 1,
   })
+})
+
+it('matches only selected IDs against the arriving Browse or Ratings scope and order', async () => {
+  const candidates = ['film-a', 'film-c', 'film-d', 'film-b', 'album-a']
+  expect(
+    await matchBrowseSelection({
+      table: 'films',
+      query: { q: 'quiet', sortBy: 'title' },
+      ids: candidates,
+    }),
+  ).toEqual({ ids: ['film-a', 'film-c'] })
+  expect(
+    await matchBrowseSelection({
+      table: 'films',
+      query: { q: 'quiet', ratings, sortBy: 'score' },
+      ids: candidates,
+    }),
+  ).toEqual({ ids: ['film-a'] })
+  expect(
+    await matchBrowseSelection({
+      table: 'films',
+      query: { ratings, sortBy: 'score', limitResults: '1' },
+      ids: candidates,
+    }),
+  ).toEqual({ ids: ['film-b'] })
+  expect(
+    await matchBrowseSelection({
+      table: 'albums',
+      query: {
+        q: 'branches',
+        sortBy: 'title',
+        limitResults: '1',
+        direction: 'asc',
+      },
+      ids: ['album-a', 'album-b', 'album-c', 'album-d'],
+    }),
+  ).toEqual({ ids: ['album-b'] })
+})
+
+it('matches an ID beyond 10,000 Browse results without requesting their positions', async () => {
+  await database.execute(sql`insert into media_item (id, slug, media_type, title)
+    select 'wide-film-' || n, 'wide-film-' || n, 'film', 'Wide fixture ' || lpad(n::text, 5, '0')
+    from generate_series(1, 10001) n`)
+  try {
+    const query = { q: 'Wide fixture', sortBy: 'title', direction: 'asc' }
+    expect(
+      (await queryBrowseCounts('film', FilmQuerySchema.parse(query)))
+        .totalCount,
+    ).toBe(10_001)
+    expect(
+      await matchBrowseSelection({
+        table: 'films',
+        query,
+        ids: ['wide-film-10001', 'missing-film'],
+      }),
+    ).toEqual({ ids: ['wide-film-10001'] })
+  } finally {
+    await database.execute(
+      sql`delete from media_item where id like 'wide-film-%'`,
+    )
+  }
 })
 
 it('keeps outside rows in the ranked population and caps matching playlist selection in displayed order', async () => {

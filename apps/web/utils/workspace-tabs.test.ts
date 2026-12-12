@@ -258,6 +258,7 @@ test('a bare tab restored after first render keeps its own Browse settings', (t)
   const tabQueries = new Map<string, string>()
   const navigation = {
     tabId: 'one',
+    ownsPage: () => true,
     restored,
     replace: (href: string) => replacements.push(href),
     remembered: (collection: string) => tabQueries.get(collection) ?? null,

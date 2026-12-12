@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { BrowseSelectionRequest } from '@repo/schemas/browse-selection'
+import type {
+  BrowseSelectionMatchRequest,
+  BrowseSelectionRequest,
+} from '@repo/schemas/browse-selection'
 import {
   carriedSelection,
   carrySelection,
   composeSharedBrowse,
+  forgetCarriedSelections,
   rememberBrowseQuery,
   resolveCarriedSelection,
   sharedBrowseIdentity,
@@ -161,6 +165,7 @@ function selection(
   patch: Partial<Omit<CarriedSelection, 'page'>> = {},
 ): Omit<CarriedSelection, 'page'> {
   return {
+    identity: 'browse-query-and-order',
     shared: 'q=x',
     request: { table: 'albums', query: { q: 'x', sortBy: 'title' } },
     ranges: [],
@@ -193,6 +198,24 @@ test('a selection carries to the other page of its library in the same tab', () 
   assert.equal(carriedSelection('one', 'tracks'), null)
 })
 
+test('a workspace switch can restore its own page and closing it forgets both libraries', () => {
+  carrySelection('closed', 'albums', selection({ children: ['a'] }))
+  carrySelection('closed', 'films/ratings', selection({ children: ['f'] }))
+  carrySelection('open', 'albums', selection({ children: ['other'] }))
+  assert.deepEqual(carriedSelection('closed', 'albums', true)?.children, ['a'])
+  assert.deepEqual(
+    carriedSelection('closed', 'films/ratings', true)?.children,
+    ['f'],
+  )
+  forgetCarriedSelections('closed')
+  assert.equal(carriedSelection('closed', 'albums/ratings'), null)
+  assert.equal(carriedSelection('closed', 'films'), null)
+  assert.deepEqual(carriedSelection('open', 'albums/ratings')?.children, [
+    'other',
+  ])
+  forgetCarriedSelections('open')
+})
+
 /** The other page's results, in its own order and with its own cut. */
 const ratingsPage = {
   request: {
@@ -204,12 +227,15 @@ const ratingsPage = {
 
 test('a carried selection keeps only the items among the results of the page it arrives on', async () => {
   const requests: BrowseSelectionRequest[] = []
+  const matches: BrowseSelectionMatchRequest[] = []
   const read = async (request: BrowseSelectionRequest) => {
     requests.push(request)
     // Made on Browse; on Ratings only a, e and y have a score.
-    return request.query.sortBy === 'score'
-      ? ['e', 'y', 'a']
-      : ['a', 'b', 'c', 'e']
+    return ['a', 'b', 'c', 'e']
+  }
+  const match = async (request: BrowseSelectionMatchRequest) => {
+    matches.push(request)
+    return request.ids.filter((id) => ['e', 'y', 'a'].includes(id))
   }
   const carried = {
     ...selection({
@@ -223,10 +249,10 @@ test('a carried selection keeps only the items among the results of the page it 
     }),
     page: 'albums',
   }
-  assert.deepEqual(await resolveCarriedSelection(carried, ratingsPage, read), [
-    'a',
-    'e',
-  ])
+  assert.deepEqual(
+    await resolveCarriedSelection(carried, ratingsPage, read, match),
+    ['a', 'e'],
+  )
   // The selection is read under its own request, the results under the page's.
   assert.deepEqual(requests, [
     {
@@ -238,7 +264,9 @@ test('a carried selection keeps only the items among the results of the page it 
       ],
       witnesses: [{ position: 4, id: 'e' }],
     },
-    { ...ratingsPage.request, ranges: [[0, 2]] },
+  ])
+  assert.deepEqual(matches, [
+    { ...ratingsPage.request, ids: ['a', 'b', 'c', 'e', 'z'] },
   ])
   // Loose IDs need no read of their own, only the page's results.
   assert.deepEqual(
@@ -246,10 +274,12 @@ test('a carried selection keeps only the items among the results of the page it 
       { ...selection({ children: ['a', 'b', 'y'] }), page: 'albums' },
       ratingsPage,
       read,
+      match,
     ),
     ['a', 'y'],
   )
-  assert.equal(requests.length, 3)
+  assert.equal(requests.length, 1)
+  assert.deepEqual(matches[1]?.ids, ['a', 'b', 'y'])
   // Browse lists every scored item too, so Ratings to Browse keeps all.
   assert.deepEqual(
     await resolveCarriedSelection(
@@ -261,10 +291,9 @@ test('a carried selection keeps only the items among the results of the page it 
         request: { table: 'albums', query: { q: 'x', sortBy: 'title' } },
         total: 5,
       },
-      async (request) =>
-        request.query.sortBy === 'score'
-          ? ['e', 'y', 'a']
-          : ['a', 'b', 'c', 'e', 'y'],
+      async () => ['e', 'y', 'a'],
+      async ({ ids }) =>
+        ids.filter((id) => ['a', 'b', 'c', 'e', 'y'].includes(id)),
     ),
     ['e', 'y', 'a'],
   )
@@ -276,25 +305,38 @@ test('a carried selection that cannot be read as chosen does not carry', async (
     page: 'films',
   }
   const shown = { request: carried.request, total: 2 }
+  const noMatchRead = async () =>
+    assert.fail('The source selection could not be read')
   // The results changed since the rows were read.
   assert.equal(
-    await resolveCarriedSelection(carried, shown, async () => ['a', 'other']),
-    null,
-  )
-  assert.equal(
-    await resolveCarriedSelection(carried, shown, async () => ['a']),
-    null,
-  )
-  // The page's own results changed while they were counted.
-  assert.equal(
     await resolveCarriedSelection(
-      { ...carried, ranges: [], children: ['a'] },
-      { ...shown, total: 3 },
-      async () => ['a', 'b'],
+      carried,
+      shown,
+      async () => ['a', 'other'],
+      noMatchRead,
     ),
     null,
   )
-  // Above the resolve limit, on either page, nothing is requested.
+  assert.equal(
+    await resolveCarriedSelection(
+      carried,
+      shown,
+      async () => ['a'],
+      noMatchRead,
+    ),
+    null,
+  )
+  // A selected ID that disappeared from the arriving results is dropped.
+  assert.deepEqual(
+    await resolveCarriedSelection(
+      { ...carried, ranges: [], children: ['a'] },
+      { ...shown, total: 3 },
+      async () => assert.fail('There are no selected positions to read'),
+      async () => [],
+    ),
+    [],
+  )
+  // An individual selection above the resolve limit is never requested.
   let requested = false
   const refuse = async () => {
     requested = true
@@ -305,21 +347,46 @@ test('a carried selection that cannot be read as chosen does not carry', async (
       { ...carried, ranges: [[0, 10_000]], knownIds: new Map() },
       shown,
       refuse,
-    ),
-    null,
-  )
-  assert.equal(
-    await resolveCarriedSelection(
-      { ...carried, ranges: [], children: ['a'] },
-      { ...shown, total: 10_001 },
       refuse,
     ),
     null,
   )
   // A page with no results selects nothing.
   assert.equal(
-    await resolveCarriedSelection(carried, { ...shown, total: 0 }, refuse),
+    await resolveCarriedSelection(
+      carried,
+      { ...shown, total: 0 },
+      refuse,
+      refuse,
+    ),
     null,
   )
   assert.equal(requested, false)
+})
+
+test('one selected item can carry to a result with more than 10,000 items', async () => {
+  const carried = {
+    ...selection({ ranges: [[10_000, 10_000]] }),
+    page: 'albums',
+  }
+  const reads: (BrowseSelectionRequest | BrowseSelectionMatchRequest)[] = []
+  assert.deepEqual(
+    await resolveCarriedSelection(
+      carried,
+      { ...ratingsPage, total: 10_001 },
+      async (request) => {
+        reads.push(request)
+        return ['a']
+      },
+      async (request) => {
+        reads.push(request)
+        return ['a']
+      },
+    ),
+    ['a'],
+  )
+  assert.deepEqual(reads, [
+    { ...carried.request, ranges: [[10_000, 10_000]], witnesses: [] },
+    { ...ratingsPage.request, ids: ['a'] },
+  ])
 })

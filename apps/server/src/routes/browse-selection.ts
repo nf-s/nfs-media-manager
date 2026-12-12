@@ -2,6 +2,7 @@ import { createRoute, type OpenAPIHono } from '@hono/zod-openapi'
 import {
   BrowseSelectionIdentitiesRequestSchema,
   BrowseSelectionIdentitiesResultSchema,
+  BrowseSelectionMatchRequestSchema,
   BrowseSelectionRequestSchema,
   BrowseSelectionResultSchema,
 } from '@repo/schemas/browse-selection'
@@ -16,6 +17,7 @@ import { generateJsonResponse } from '@/lib/response'
 import { authMiddleware } from '@/middlewares/auth'
 import {
   listBrowseSelectionIdentities,
+  matchBrowseSelection,
   resolveBrowseSelection,
 } from '@/services/browse-selection'
 
@@ -54,6 +56,39 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
           c.req.valid('json'),
           c.get('user')?.id ?? null,
         ),
+        200,
+      ),
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/matching',
+      middleware: [authMiddleware()],
+      request: {
+        body: {
+          required: true,
+          content: {
+            'application/json': { schema: BrowseSelectionMatchRequestSchema },
+          },
+        },
+      },
+      responses: {
+        200: {
+          description: 'Candidate IDs present in the Browse results',
+          content: {
+            'application/json': {
+              schema: createResponseSchema(BrowseSelectionResultSchema),
+            },
+          },
+        },
+        401: jsonErrorResponse('Unauthorized'),
+        422: validationErrorResponse,
+      },
+    }),
+    async (c) =>
+      generateJsonResponse(
+        c,
+        await matchBrowseSelection(c.req.valid('json')),
         200,
       ),
   )

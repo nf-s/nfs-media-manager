@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { z } from 'zod'
+import { BrowseSelectionMatchRequestSchema } from '@repo/schemas/browse-selection'
 import { RatingsSourcesPageSchema } from '@repo/schemas/ratings-explorer'
 import { applyFieldFilter, selectRows } from './preview'
 import {
@@ -393,6 +394,12 @@ for (const library of ['albums', 'films'] satisfies Library[]) {
     page,
   }) => {
     const failures = watchFailures(page)
+    const carriedReads: string[] = []
+    page.on('request', (request) => {
+      const { pathname } = new URL(request.url())
+      if (pathname.endsWith('/browse-selection/matching'))
+        carriedReads.push(pathname)
+    })
     const matching = page.getByRole('button', {
       name: 'Select all matching',
       exact: true,
@@ -417,6 +424,7 @@ for (const library of ['albums', 'films'] satisfies Library[]) {
     await goToLibraryPage(page, 'Browse')
     await expect(selected(page, browseTotal)).toBeVisible()
     await expect(matching).toBeDisabled()
+    expect(carriedReads).toEqual([])
     expect(failures).toEqual([])
   })
 
@@ -615,11 +623,11 @@ test('the results start right under the header', async ({ page }, info) => {
   const phone = phoneLayout(page)
   const limits: Record<string, number | undefined> = phone
     ? {
-        '/albums': 163,
-        '/films': 163,
+        '/albums': 162,
+        '/films': 162,
         '/tracks': undefined,
-        '/albums/ratings': 218,
-        '/films/ratings': 218,
+        '/albums/ratings': 211,
+        '/films/ratings': 211,
       }
     : {
         '/albums': 88,
@@ -643,8 +651,7 @@ test('the results start right under the header', async ({ page }, info) => {
       return { top, withinWorkspace: top - panel.getBoundingClientRect().top }
     })
     measured.push(`${path}: ${top} viewport, ${withinWorkspace} workspace`)
-    if (limit !== undefined)
-      expect.soft(withinWorkspace, path).toBeLessThanOrEqual(limit)
+    if (limit !== undefined) expect.soft(top, path).toBeLessThanOrEqual(limit)
   }
   info.annotations.push({
     type: 'Results top',
@@ -657,6 +664,13 @@ test('the carried selection is intersected with the arriving results in both dir
   page,
 }) => {
   const failures = watchFailures(page)
+  const candidateIds: string[][] = []
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname.endsWith('/browse-selection/matching'))
+      candidateIds.push(
+        BrowseSelectionMatchRequestSchema.parse(request.postDataJSON()).ids,
+      )
+  })
   const params = new URLSearchParams({
     q: 'a',
     filters: JSON.stringify(
@@ -677,6 +691,10 @@ test('the carried selection is intersected with the arriving results in both dir
   await goToLibraryPage(page, 'Browse')
   await expect(selected(page, 1)).toBeVisible()
   await expectTicked(page, ['/albums/pv-album-19'])
+  expect(candidateIds).toEqual([
+    ['pv-album-36', 'pv-album-19', 'pv-album-35'],
+    ['pv-album-19'],
+  ])
   expect(failures).toEqual([])
 })
 
@@ -702,6 +720,7 @@ test('the shared query and carried selection stay in their own workspace tab', a
   await expect(page).toHaveURL(
     (url) => url.pathname === '/albums' && url.searchParams.get('q') === 'a',
   )
+  await expect(selected(page, 1)).toBeVisible()
   await goToLibraryPage(page, 'Ratings')
   await expect.poll(() => sharedQuery(page).q).toBe('a')
   expect(failures).toEqual([])

@@ -22,6 +22,8 @@ import { locationHref, type WorkspaceTab } from '@/utils/workspace-tabs'
 export const WorkspaceBrowseNavigation = createContext<{
   /** Keys the page content, so a tab switch remounts only the page. */
   tabId: string
+  /** Whether this tab still owns the page while a transition is pending. */
+  ownsPage: () => boolean
   restored: RefObject<WorkspaceTab | null>
   replace: (href: string) => void
   /** The Browse query this tab last had on `collection`'s page. */
@@ -29,6 +31,7 @@ export const WorkspaceBrowseNavigation = createContext<{
   remember: (collection: string, query: string) => void
 }>({
   tabId: 'initial',
+  ownsPage: () => true,
   restored: { current: null },
   replace: (href) => window.history.replaceState(null, '', href),
   remembered: () => null,

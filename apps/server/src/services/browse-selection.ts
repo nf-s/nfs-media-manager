@@ -5,6 +5,7 @@ import { LibraryPlaylistLibrarySchema } from '@repo/schemas/browse'
 import {
   BROWSE_SELECTION_MAX,
   type BrowseSelectionIdentitiesRequest,
+  type BrowseSelectionMatchRequest,
   type BrowseSelectionRequest,
   type BrowseSelectionTable,
 } from '@repo/schemas/browse-selection'
@@ -30,7 +31,11 @@ import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { artist, libraryPlaylist, mediaItem, playlist } from '@/schemas/db'
 import { queryArtistBrowseSelectionRows } from './artist-browse'
-import { queryBrowsePositions } from './browse'
+import {
+  queryBrowsePositions,
+  queryBrowseShownItems,
+  ratingsRequest,
+} from './browse'
 import {
   queryAlbumCollectionSelectionRows,
   queryFilmCollectionSelectionRows,
@@ -39,6 +44,7 @@ import { queryPeopleBrowseSelectionRows } from './creators'
 import { listsImportedPlaylists } from './library-playlist-names'
 import { seriesCollectionTitles } from './musicbrainz-series-directory'
 import { queryPlaylistBrowseSelectionRows } from './playlist-directory'
+import { readRatingsBrowseShown } from './ratings-explorer'
 import {
   inSubscriptionLibrary,
   querySubscriptionBrowseSelectionRows,
@@ -190,6 +196,30 @@ export async function resolveBrowseSelection(
         'The Browse results changed. Reload the table and select the rows again.',
     })
   return { ids }
+}
+
+/** The selected IDs that the arriving Browse or Ratings page still shows. */
+export async function matchBrowseSelection({
+  table,
+  query,
+  ids,
+}: BrowseSelectionMatchRequest) {
+  const library = table === 'albums' ? 'album' : 'film'
+  const browse =
+    table === 'albums'
+      ? parseQuery(AlbumQuerySchema, query)
+      : parseQuery(FilmQuerySchema, query)
+  const ratings = ratingsRequest(library, browse)
+  const rows = ratings
+    ? await readRatingsBrowseShown(ratings, sql`select id from shown`, ids)
+    : (
+        await db.execute(
+          sql`select id from (${await queryBrowseShownItems(library, browse)}) shown
+            where id = any(${sql.param(ids)}::text[])`,
+        )
+      ).rows
+  const found = new Set(rows.map((row) => row.id))
+  return { ids: [...new Set(ids.filter((id) => found.has(id)))] }
 }
 
 function playlistIdentity(ids: string[], table: BrowseSelectionTable) {

@@ -1,5 +1,6 @@
 import {
   BROWSE_SELECTION_MAX,
+  type BrowseSelectionMatchRequest,
   type BrowseSelectionRequest,
 } from '@repo/schemas/browse-selection'
 import { countBrowsePositions, type BrowseInterval } from './browse-selection'
@@ -108,6 +109,8 @@ type Row = { index: number; id: string }
 export type CarriedSelection = {
   /** The page it was made on. */
   page: string
+  /** That page's result order and presentation. */
+  identity: string
   /** The shared query it was made under (`sharedBrowseIdentity`). */
   shared: string
   /** The request whose positions `ranges` refer to. */
@@ -124,6 +127,11 @@ export type CarriedSelection = {
 
 /** The last selection in each tab's shared library, for this page load. */
 const carriedSelections = new Map<string, CarriedSelection>()
+
+export function forgetCarriedSelections(tabId: string) {
+  carriedSelections.delete(tabId + ':albums')
+  carriedSelections.delete(tabId + ':films')
+}
 
 /** Remembers the selection of a shared page; an empty one is forgotten. */
 export function carrySelection(
@@ -143,16 +151,19 @@ export function carrySelection(
     })
 }
 
-/** The selection made on the other page of `page`'s library, if any. */
+/** The other page's selection, or this page's selection on a tab restore. */
 export function carriedSelection(
   tabId: string,
   page: string,
+  restoringTab = false,
 ): CarriedSelection | null {
   const library = sharedBrowseLibrary(page)
   const carried = library
     ? carriedSelections.get(tabId + ':' + library)
     : undefined
-  return carried && carried.page !== collectionOf(page) ? carried : null
+  return carried && (restoringTab || carried.page !== collectionOf(page))
+    ? carried
+    : null
 }
 
 /** The items of a carried selection, read under the request it was made with. */
@@ -188,9 +199,8 @@ async function readCarriedIds(
 
 /**
  * The items of a carried selection that are among the results of the page it
- * arrives on: read under the request it was made with, then kept only when
- * the page's own request (`total` results) lists them. Returns null when that
- * cannot be read: too many rows on either page, or results that changed.
+ * arrives on. Resolve positions under the request they came from, then test
+ * those candidate IDs against the arriving request.
  */
 export async function resolveCarriedSelection(
   selection: CarriedSelection,
@@ -199,15 +209,14 @@ export async function resolveCarriedSelection(
     total: number
   },
   readIds: (request: BrowseSelectionRequest) => Promise<readonly string[]>,
+  readMatches: (
+    request: BrowseSelectionMatchRequest,
+  ) => Promise<readonly string[]>,
 ): Promise<string[] | null> {
-  if (shown.total < 1 || shown.total > BROWSE_SELECTION_MAX) return null
+  const { table, query } = shown.request
+  if (shown.total < 1 || (table !== 'albums' && table !== 'films')) return null
   const carried = await readCarriedIds(selection, readIds)
   if (!carried?.length) return carried
-  const results = await readIds({
-    ...shown.request,
-    ranges: [[0, shown.total - 1]],
-  })
-  if (results.length !== shown.total) return null
-  const listed = new Set(results)
+  const listed = new Set(await readMatches({ table, query, ids: carried }))
   return carried.filter((id) => listed.has(id))
 }
