@@ -225,6 +225,8 @@ Job creation refuses an item that has none of a provider's identifier types (`Ne
 
 ### Reading unmatched lookups
 
+Matches without jobs must retain unresolved mix billings under Artists and film credits, collection names and import warnings under Films. An alias applies to that source, preserves the original name as evidence and updates the current relationship. A preview warning must never apply an import automatically or put paths, raw input or exception text in decision history.
+
 Needs match must include stored task outcomes and ties, show why a candidate was declined and open the existing review for the recording. A collection, list or series member can be linked to a saved album without changing that album's provider identifiers. Repeating a scan must respect the choice. Reviewing a stored result must never run a provider search. Each manual choice and its evidence must commit together.
 
 Tracks lists the latest owner-scoped Spotify task with nothing linked, Last.fm exact ties, TIDAL reviews, pending Sonovault candidates and unresolved MusicBrainz ID pass results. Albums includes scrobbled album ties, reviewed collection entries, unlinked Discogs list entries and MusicBrainz series releases and release groups. Artists and Albums include their own ID pass misses. Use the item's Sources for MusicBrainz and **Review saved results** for a track search. The source gates on a Spotify candidate are recorded when the search runs. A public playlist observation keeps the outcome of pairing the entry with its album credit.

@@ -1,3 +1,4 @@
+import { retainMixBillings } from './match-aliases'
 import { and, desc, eq, sql } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
@@ -331,6 +332,7 @@ async function refreshMixInJob(
           })
           .where(eq(subscriptionItem.id, id))
       }
+      await retainMixBillings(tx, [id])
       await observe(
         tx,
         task,

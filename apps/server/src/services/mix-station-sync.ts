@@ -1,3 +1,4 @@
+import { retainMixBillings } from './match-aliases'
 import { randomUUID } from 'node:crypto'
 import { and, asc, eq, gt, inArray, isNotNull, sql } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
@@ -489,6 +490,10 @@ async function upsertEpisodes(
       },
       setWhere: eq(subscriptionItem.type, station),
     })
+  await retainMixBillings(
+    tx,
+    updates.map(({ episode }) => episode.id),
+  )
   return {
     added: ids.length - known.length,
     known: known.length,

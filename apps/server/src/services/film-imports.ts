@@ -1,3 +1,9 @@
+import { matchCandidate, matchIdentity } from './match-decisions'
+import {
+  reviewItemId,
+  storeReviewItems,
+  type ReviewItem,
+} from './match-review-items'
 import { lstat } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { nanoid } from 'nanoid'
@@ -53,6 +59,44 @@ export async function getNfoSource() {
   }
 }
 
+/** Keep ordinal and catalogue evidence only. A choice explains a skipped row but never bypasses an import conflict. */
+function warningReview(
+  provider: string,
+  sourceId: string,
+  position: number,
+  reason: string,
+  title?: string | null,
+  ids: string[] = [],
+  year?: string | null,
+): ReviewItem {
+  const sourceKey = JSON.stringify([position, reason])
+  return {
+    id: reviewItemId('film-import', sourceId, sourceKey),
+    sourceId,
+    sourceKey,
+    step: 'film-import',
+    provider,
+    library: 'film',
+    identity: matchIdentity({
+      title: title ?? 'Row ' + position,
+      credits: title ? ['Row ' + position] : [],
+      year,
+    }),
+    position,
+    revision: nanoid(),
+    reason,
+    candidates: ids
+      .slice(0, 20)
+      .map((externalId, i) =>
+        matchCandidate(i + 1, {
+          referenceType: 'library-film',
+          externalId,
+          reason,
+        }),
+      ),
+  }
+}
+
 export async function prepareFilmImport(
   input: z.infer<typeof FilmPreviewInputSchema>,
   userId: string | null,
@@ -90,6 +134,28 @@ export async function prepareFilmImport(
       message:
         'Preview exceeds 10,000 films. Use a smaller source; nothing was imported.',
     })
+  const provider = options.kind === 'nfo' ? 'nfo' : options.format
+  const sourceId = reviewItemId(
+    'film-import',
+    provider,
+    JSON.stringify([
+      collected.records.map((row) => [
+        row.result.normalized.mediaPatch?.title,
+        row.result.normalized.mediaPatch?.releaseDate,
+        filmCandidateKeys(row),
+      ]),
+      collected.issues,
+    ]),
+  )
+  const pending = collected.issues.map((issue) =>
+    warningReview(
+      provider,
+      sourceId,
+      issue.position,
+      issue.reason,
+      issue.title,
+    ),
+  )
   const matches = await matchFilmCandidates(collected.records)
   const state = await loadFilmImportState([
     ...new Set(
@@ -108,6 +174,18 @@ export async function prepareFilmImport(
     if (!identifiers.length) identifiers.push(unidentifiedFilmId(record))
     if (match?.error || identifiers.some((key) => seen.has(key))) {
       skipped++
+      const patch = record.result.normalized.mediaPatch
+      pending.push(
+        warningReview(
+          record.provider,
+          sourceId,
+          collected.positions[index] ?? index + 1,
+          match?.error ? 'ambiguous-identifiers' : 'duplicate-row',
+          patch?.title,
+          match?.libraryIds,
+          patch?.releaseDate,
+        ),
+      )
       if (warnings.length < 20)
         warnings.push(
           `${record.result.normalized.mediaPatch?.title ?? 'Film'}: ${match?.error ?? 'duplicate row'}`,
@@ -136,6 +214,7 @@ export async function prepareFilmImport(
       ),
     )
   await db.transaction(async (tx) => {
+    await storeReviewItems(tx, pending)
     await tx.insert(filmImportPreview).values({
       id,
       requestedByUserId: userId,
@@ -256,6 +335,17 @@ export async function confirmFilmImport(
             }
           } catch (error) {
             failed++
+            await db.transaction((tx) =>
+              storeReviewItems(tx, [
+                warningReview(
+                  record.provider,
+                  preview.id,
+                  index + 1,
+                  'import-failed',
+                  record.result.normalized.mediaPatch?.title,
+                ),
+              ]),
+            )
             if (warnings.length < 20)
               warnings.push(
                 `${record.result.normalized.mediaPatch?.title ?? 'Film'}: ${jobErrorDetails(error, jobLogSecrets({})).message}`,

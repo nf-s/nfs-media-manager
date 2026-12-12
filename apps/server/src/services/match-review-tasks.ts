@@ -41,15 +41,19 @@ export function taskLookups(
   const saved = sql`
  select r.id, r.identity->>'title' title, r.job_id, r.provider, r.observed_at created_at,
  r.reason, jsonb_array_length(r.candidates) candidate_count, r.step,
- r.source_id, r.revision, r.identity, r.candidates, p.name source_name
+ r.source_id, r.revision, r.identity, r.candidates, coalesce(p.name,i.title,m.title) source_name
  from match_review_item r
  left join playlist p on p.id=r.source_id and r.step='collection-member'
+ left join subscription_item i on i.id=r.source_id and r.step='mix-billing'
+ left join media_item m on m.id=r.source_id and m.in_library and r.step in ('film-person','film-collection')
  where r.library=${kind} and r.target_id is null and
    (case when r.step='id-pass' then
       (case when r.library='artist' then exists(select from artist a where a.id=r.source_id and a.merged_into_id is null)
        else exists(select from media_item m where m.id=r.source_id and m.in_library) end)
       and not exists(select from musicbrainz_core_match core where core.status in ('manual','dismissed') and
         (case when r.library='artist' then core.artist_id else core.media_item_id end)=r.source_id)
+    when r.step='mix-billing' then i.id is not null
+    when r.step in ('film-person','film-collection') then m.id is not null
     when r.step='collection-member' then p.id is not null else true end)`
   if (kind === 'album')
     return sql`${saved}

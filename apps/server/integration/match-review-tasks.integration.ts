@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm'
 import { randomUUID } from 'node:crypto'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { readMigrationFiles } from 'drizzle-orm/migrator'
@@ -328,4 +329,121 @@ it('links one unlinked release to a saved album in its series', async () => {
   expect(await fixture.select().from(schema.typedSeriesMember)).toMatchObject([
     { albumId: 'a' },
   ])
+})
+
+it('keeps mix choices per billing in both directions, even after a refresh', async () => {
+  const { retainMixBillings } = await import('@/services/match-aliases')
+  const { mixPageMetadata } = await import('@/services/mix-library-metadata')
+  const { countMixesNamingArtist } =
+    await import('@/services/subscription-library')
+  await pool.query(`
+ insert into artist(id,name,sort_name) values('performer','An artist','An artist');
+ insert into media_credit(media_item_id,artist_id,role,billing_order) values('t','performer','artist',0);
+ insert into subscription_source(id,type,title,subscribed) values('nts.series','nts','Fixture show',true);
+ insert into subscription_item(id,source_id,type,title,artists,published_at,search) values
+ ('nts.mix','nts.series','nts','Fixture mix','["A. Artist","An artist"]',now(),to_tsvector('simple','Fixture mix')),
+ ('nts.mix2','nts.series','nts','Other mix','["A. Artist"]',now(),to_tsvector('simple','Other mix'))`)
+  const refresh = () =>
+    fixture.transaction((tx) => retainMixBillings(tx, ['nts.mix', 'nts.mix2']))
+  await refresh()
+  const read = () =>
+    listNeedsMatch({ kind: 'artist', provider: 'nts', page: 1, size: 10 })
+  const page = await read()
+  expect(page.totalCount).toBe(2)
+  const row = page.items.find((r) => r.review?.sourceId === 'nts.mix2')
+  if (!row?.review) throw new Error('Missing billing')
+  expect(row.review.sourceName).toBe('Other mix')
+  const choice = {
+    id: row.id,
+    revision: row.review.revision,
+    targetId: 'performer',
+  }
+  await chooseReviewTarget(choice, 'owner')
+  await expect(chooseReviewTarget(choice, 'owner')).rejects.toThrow()
+  await refresh()
+  expect((await read()).totalCount).toBe(1)
+  const result = await fixture.execute(
+    mixPageMetadata(sql`(select 'nts.mix2' id)`),
+  )
+  expect(result.rows[0]?.artists).toEqual([
+    { id: 'performer', name: 'An artist', matchedName: 'a. artist' },
+  ])
+  expect(await countMixesNamingArtist('An artist', [], 'performer')).toBe(2)
+})
+
+it('keeps a film billing and collection separate from the name-only identities', async () => {
+  const { retainFilmRelations } = await import('@/services/match-aliases')
+  await pool.query(`
+ insert into media_item (id,slug,media_type,title) values ('f','f','film','A film');
+ insert into artist(id,name,sort_name,catalog_provider,catalog_external_id) values('legacy','A person','A person',null,null),('person','A person','A person','tmdb','451');
+ insert into media_credit(media_item_id,artist_id,role,billing_order) values('f','legacy','actor',0),('f','legacy','director',0);
+ insert into catalog_observation(id,target_kind,target_id,provider,operation,subject_kind,subject_id) values ('credit','person','person','tmdb','film-details','film','f');
+ insert into playlist(id,kind,name) values('original','collection','Original'),('replacement','collection','Replacement');
+ insert into playlist_item(playlist_id,media_item_id) values('original','f'),('replacement','f')`)
+  const refresh = () =>
+    fixture.transaction((tx) =>
+      retainFilmRelations(tx, 'f', 'tmdb', [
+        {
+          filmId: 'f',
+          provider: 'tmdb',
+          role: 'actor',
+          name: 'A person',
+          externalId: '451',
+          observedId: 'person',
+          position: 0,
+        },
+        {
+          filmId: 'f',
+          provider: 'tmdb',
+          role: 'collection',
+          name: 'Original',
+          observedId: 'original',
+          position: 0,
+        },
+      ]),
+    )
+  await refresh()
+  const read = () =>
+    listNeedsMatch({ kind: 'film', provider: 'tmdb', page: 1, size: 10 })
+  const page = await read()
+  expect(page.totalCount).toBe(2)
+  for (const row of page.items) {
+    if (!row.review?.target) throw new Error('Missing review')
+    const targetId =
+      row.review.target === 'collection' ? 'replacement' : 'person'
+    const targets = await listReviewTargets({
+      target: row.review.target,
+      page: 1,
+      size: 10,
+      q: targetId,
+    })
+    expect(targets.items.some((t) => t.id === targetId)).toBe(true)
+    await chooseReviewTarget(
+      { id: row.id, revision: row.review.revision, targetId },
+      'owner',
+    )
+  }
+  await refresh()
+  expect((await read()).totalCount).toBe(0)
+  expect(
+    (
+      await pool.query(
+        "select artist_id,role from media_credit where media_item_id='f' order by role",
+      )
+    ).rows,
+  ).toEqual([
+    { artist_id: 'person', role: 'actor' },
+    { artist_id: 'legacy', role: 'director' },
+  ])
+  expect(
+    (
+      await pool.query(
+        "select playlist_id from playlist_item where media_item_id='f'",
+      )
+    ).rows,
+  ).toEqual([{ playlist_id: 'replacement' }])
+  expect(
+    (await listMatchDecisions({ page: 1, size: 10, library: 'film' }))
+      .totalCount,
+  ).toBe(2)
 })

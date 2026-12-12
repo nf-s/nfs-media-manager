@@ -413,6 +413,28 @@ export function MatchReview({
                 Provider{' '}
                 <Select {...field('provider')}>
                   <option value="">All</option>
+                  {[
+                    ...new Set([
+                      'nfo',
+                      'imdb-ratings',
+                      'imdb-watchlist',
+                      'rinse',
+                      'nts',
+                      'lotradio',
+                      ...query.slots.flatMap(({ item }) =>
+                        item ? [item.provider] : [],
+                      ),
+                      ...(field('provider').value
+                        ? [String(field('provider').value)]
+                        : []),
+                    ]),
+                  ]
+                    .filter((id) => !catalog.data?.some((p) => p.id === id))
+                    .map((id) => (
+                      <option key={id} value={id}>
+                        {id}
+                      </option>
+                    ))}
                   {catalog.data?.map((provider) => (
                     <option key={provider.id} value={provider.id}>
                       {provider.displayName}

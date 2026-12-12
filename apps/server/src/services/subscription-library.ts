@@ -601,7 +601,11 @@ export async function listSubscriptionItems(
  * original search-vector condition for names with searchable words.
  */
 /** Mixes naming any of the names: an artist's own and the names it keeps. */
-function artistMixes(names: string[], query: ArtistMixQuery) {
+function artistMixes(
+  names: string[],
+  query: ArtistMixQuery,
+  artistId?: string,
+) {
   const keys = sql.join(
     names.map((name) => nameKey(sql`${name}::text`)),
     sql`, `,
@@ -617,9 +621,20 @@ function artistMixes(names: string[], query: ArtistMixQuery) {
     page: query.page,
     size: query.size,
   })
+  const aliases = sql`select r.source_id,r.source_key,coalesce(a.merged_into_id,a.id) artist_id
+      from match_review_item r join artist a on a.id=r.target_id where r.step='mix-billing'`
   const candidateIds = sql`
     select i.id from subscription_item i
     where subscription_artist_name_keys(i.artists) && array[${keys}]
+    ${
+      artistId
+        ? sql`and exists(select from jsonb_array_elements_text(i.artists) n(name)
+     where lower(trim(name)) in (${keys}) and not exists(select from (${aliases}) x
+       where x.source_id=i.id and x.source_key=lower(trim(n.name))))
+    union select i.id from subscription_item i join (${aliases}) x on x.source_id=i.id
+      where x.artist_id=${artistId} and x.source_key=any(subscription_artist_name_keys(i.artists))`
+        : sql``
+    }
     union
     select i.id from subscription_source s
     join subscription_item i on i.source_id = s.id
@@ -629,7 +644,7 @@ function artistMixes(names: string[], query: ArtistMixQuery) {
     join subscription_source s on s.id = i.source_id
     where i.added_to_library and not s.subscribed
       and ${nameKey(sql`s.title`)} in (${keys})`
-  if (names.every((name) => name.match(WORD_PARTS)))
+  if (!artistId && names.every((name) => name.match(WORD_PARTS)))
     search.conditions.push(
       sql`(${sql.join(
         names.map(
@@ -649,21 +664,29 @@ export async function listMixesNamingArtist(
   name: string,
   query: ArtistMixQuery,
   keptNames: string[] = [],
+  artistId?: string,
 ) {
-  return subscriptionItemPage(artistMixes([name, ...keptNames], query))
+  return subscriptionItemPage(
+    artistMixes([name, ...keptNames], query, artistId),
+  )
 }
 
 export async function countMixesNamingArtist(
   name: string,
   keptNames: string[] = [],
+  artistId?: string,
 ) {
   const { readCount } = await subscriptionSearchQueries(
-    artistMixes([name, ...keptNames], {
-      page: 1,
-      size: 1,
-      sortBy: 'publishedAt',
-      direction: 'desc',
-    }),
+    artistMixes(
+      [name, ...keptNames],
+      {
+        page: 1,
+        size: 1,
+        sortBy: 'publishedAt',
+        direction: 'desc',
+      },
+      artistId,
+    ),
   )
   return readCount()
 }

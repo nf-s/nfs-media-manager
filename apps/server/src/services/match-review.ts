@@ -398,7 +398,8 @@ export async function listNeedsMatch(
             ? (row.candidates?.flatMap((candidate) =>
                 'id' in candidate
                   ? [candidate.id]
-                  : candidate.referenceType === 'library-album' &&
+                  : (candidate.referenceType === 'library-album' ||
+                        candidate.referenceType === 'library-film') &&
                       candidate.externalId
                     ? [candidate.externalId]
                     : [],
@@ -425,7 +426,9 @@ export async function listNeedsMatch(
                 reason: entry.reason ?? row.reason,
               })
             const identity =
-              entry.externalId && entry.referenceType === 'library-album'
+              entry.externalId &&
+              (entry.referenceType === 'library-album' ||
+                entry.referenceType === 'library-film')
                 ? subjects.get(entry.externalId)?.identity
                 : undefined
             return { ...entry, ...identity }
@@ -451,13 +454,22 @@ export async function listNeedsMatch(
               row.step === 'scrobble-track-match'
                 ? JSON.parse(row.revision)
                 : undefined,
-            target: [
-              'series-member',
-              'collection-member',
-              'scrobble-album-link',
-            ].includes(row.step)
-              ? 'album'
-              : null,
+            target:
+              row.step === 'mix-billing'
+                ? 'artist'
+                : row.step === 'film-person'
+                  ? 'person'
+                  : row.step === 'film-collection'
+                    ? 'collection'
+                    : row.step === 'film-import'
+                      ? 'film'
+                      : [
+                            'series-member',
+                            'collection-member',
+                            'scrobble-album-link',
+                          ].includes(row.step)
+                        ? 'album'
+                        : null,
             candidates,
           },
         }

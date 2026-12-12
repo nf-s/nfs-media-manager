@@ -25,9 +25,17 @@ function mixMetadataCtes(rows: SQL) {
       where ${albumSeriesCreditKey(sql`billed.name`)} = any(array(
         select distinct ${albumSeriesCreditKey(sql`key`)} from billed_keys))
         and lower(btrim(billed.name)) in (select key from billed_keys) and ${visibleArtist}
+    ), aliases as materialized (
+      select n.id,n.key,artist.id artist_id,artist.name from names n
+      join match_review_item r on r.step='mix-billing' and r.source_id=n.id and r.source_key=n.key
+      join artist chosen on chosen.id=r.target_id
+      join artist on artist.id=coalesce(chosen.merged_into_id,chosen.id)
+      where ${visibleArtist}
     ), matches as materialized (
+      select * from aliases union all
       select n.id, n.key, a.artist_id, a.name
       from names n join identities a using (key)
+      where not exists(select from aliases x where x.id=n.id and x.key=n.key)
     ), tracklist as (
       select distinct on (o.subject_id, o.position) o.subject_id as id, t.id as track_id
       from mix_rows m join catalog_observation o on o.subject_kind = 'subscription-item'
@@ -42,9 +50,9 @@ function mixMetadataCtes(rows: SQL) {
       join tag t on t.id = tt.tag_id and not t.hidden
       group by l.id, ${normalizedTagSql(sql`t.name`)}
     ), fallback_artists as materialized (
-      select distinct m.id, a.artist_id from mix_rows m join names n using (id)
-      join (select key, min(artist_id) as artist_id from identities
-        group by key having count(*) = 1) a using (key)
+      select distinct m.id, a.artist_id from mix_rows m
+      join (select id,key,min(artist_id) as artist_id from matches
+        group by id,key having count(*) = 1) a using (id)
       where m.tags = '[]'::jsonb
         and not exists (select 1 from track_tags t where t.id = m.id)
     ), inherited as (

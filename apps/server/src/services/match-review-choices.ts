@@ -11,6 +11,7 @@ import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { matchReviewItem, mediaItem, playlistItem } from '@/schemas/db'
 import { lockLibraryTrackWrites } from './library-write-coordination'
+import { aliasScope, chooseAlias } from './match-aliases'
 import { previousScanReviews } from './match-review-tasks'
 import { observeCatalogOccurrences } from './catalog-discoveries'
 import {
@@ -30,30 +31,41 @@ const changed = () =>
 export async function listReviewTargets(
   input: z.infer<typeof ReviewTargetsQuerySchema>,
 ) {
-  const { page, size, q } = ReviewTargetsQuerySchema.parse(input)
-  const scope = sql`from media_item m where m.in_library and m.media_type='album'
-   and m.metadata->>'legacyHidden' is distinct from 'true'
-   and (strpos(lower(m.title),lower(${q}))>0 or m.id=${q})`
+  const { page, size, q, target } = ReviewTargetsQuerySchema.parse(input)
+  const scope = sql`from (${aliasScope(target)}) m where strpos(lower(m.title),lower(${q}))>0 or m.id=${q}`
   const [result] = z
-    .array(z.object({ total: z.coerce.number(), ids: z.array(z.string()) }))
+    .array(
+      z.object({
+        total: z.coerce.number(),
+        items: z.array(z.object({ id: z.string(), title: z.string() })),
+      }),
+    )
     .parse(
       (
         await db.execute(sql`
-   select (select count(*) ${scope}) total,array(select m.id ${scope} order by lower(m.title),m.id limit ${size} offset ${(page - 1) * size}) ids
- `)
+ select (select count(*) ${scope}) total,coalesce(json_agg(t),'[]') items from (
+   select id,title ${scope} order by lower(title),id limit ${size} offset ${(page - 1) * size}
+ ) t`)
       ).rows,
     )
   const totalCount = result?.total ?? 0
-  const found = await mediaItemSubjects(db, result?.ids ?? [])
+  const rows = result?.items ?? []
+  const found =
+    target === 'album' || target === 'film'
+      ? await mediaItemSubjects(
+          db,
+          rows.map((r) => r.id),
+        )
+      : undefined
   return ReviewTargetsPageSchema.parse({
     page,
     size,
     totalCount,
     pageCount: Math.ceil(totalCount / size),
-    items: (result?.ids ?? []).flatMap((id) => {
-      const row = found.get(id)
-      return row ? [{ id, identity: row.identity }] : []
-    }),
+    items: rows.map(({ id, title }) => ({
+      id,
+      identity: found?.get(id)?.identity ?? matchIdentity({ title }),
+    })),
   })
 }
 
@@ -212,6 +224,8 @@ export async function chooseReviewTarget(input: ReviewChoice, userId: string) {
   const choice = ReviewChoiceSchema.parse(input)
   return db.transaction(async (tx) => {
     await lockLibraryTrackWrites(tx)
+    const alias = await chooseAlias(tx, choice, userId)
+    if (alias) return alias
     const [target] = await tx
       .select({ id: mediaItem.id })
       .from(mediaItem)

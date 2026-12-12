@@ -23,6 +23,10 @@ export const MatchDecisionSubjectKindSchema = z.enum([
   'similar-suggestion',
   'collection-member',
   'series-member',
+  'film-person',
+  'film-collection',
+  'mix-billing',
+  'film-import',
 ])
 export type MatchDecisionSubjectKind = z.infer<
   typeof MatchDecisionSubjectKindSchema

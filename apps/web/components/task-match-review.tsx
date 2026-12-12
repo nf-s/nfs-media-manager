@@ -96,6 +96,12 @@ export function TaskMatchReview({
       'collection',
       'history',
       'albums',
+      'films',
+      'film',
+      'people',
+      'person',
+      'mixes',
+      'artist',
       'artists',
     ])
       void client.invalidateQueries({ queryKey: [key] })
@@ -201,7 +207,16 @@ export function TaskMatchReview({
       {target && (
         <>
           <label>
-            Search saved albums
+            Search saved{' '}
+            {
+              {
+                album: 'albums',
+                artist: 'artists',
+                person: 'people',
+                collection: 'collections',
+                film: 'films',
+              }[target]
+            }
             <Input
               value={text}
               maxLength={200}
@@ -228,7 +243,7 @@ export function TaskMatchReview({
                   .join(' · ')
                 return (
                   <div className="ds-actions" key={id}>
-                    <DetailLink kind="album" id={id} onClick={onClose}>
+                    <DetailLink kind={target} id={id} onClick={onClose}>
                       {name}
                     </DetailLink>
                     {action(id, name)}

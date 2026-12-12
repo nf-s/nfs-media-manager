@@ -1,3 +1,4 @@
+import { retainFilmRelations, type FilmRelation } from './match-aliases'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import type { JsonValue, PluginNormalizedResult } from '@repo/media-plugin-sdk'
@@ -357,6 +358,7 @@ async function observePerson(
       },
     },
   )
+  return personId
 }
 
 export async function observeFilmRelations(
@@ -375,8 +377,32 @@ export async function observeFilmRelations(
     await observeCatalogOccurrence(tx, { kind: 'film', id: filmId }, source)
   const origin = { ...source, subjectKind: 'film', subjectId: filmId }
   const data = filmPayload(payload)
-  for (const credit of filmCredits(origin.provider, data, normalized))
-    await observePerson(tx, filmId, film.inLibrary, credit, origin)
+  const review = film.inLibrary && source.operation === 'film-details'
+  const relations: FilmRelation[] = []
+  for (const credit of filmCredits(origin.provider, data, normalized)) {
+    const observedId = await observePerson(
+      tx,
+      filmId,
+      film.inLibrary,
+      credit,
+      origin,
+    )
+    if (
+      review &&
+      (credit.role === 'actor' || credit.role === 'director') &&
+      normalized.credits.some(
+        (c) => c.role === credit.role && c.name === credit.name,
+      )
+    ) {
+      relations.push({
+        ...credit,
+        role: credit.role,
+        provider: source.provider,
+        filmId,
+        observedId,
+      })
+    }
+  }
   const nfoSet =
     origin.provider === 'nfo'
       ? nfoRecord(nfoRecord(data['movie'])?.['set'])
@@ -436,6 +462,16 @@ export async function observeFilmRelations(
       .limit(1)
     const collectionId =
       existing?.id ?? (exact ? nativeId : linked?.id) ?? nativeId
+    if (review && (!exact || (linked && linked.id !== collectionId)))
+      relations.push({
+        filmId,
+        provider: source.provider,
+        role: 'collection',
+        observedId: collectionId,
+        name: entry.name,
+        position,
+        externalId: exact?.id,
+      })
     if (collectionId === nativeId) {
       await tx
         .insert(playlist)
@@ -479,6 +515,7 @@ export async function observeFilmRelations(
       },
     )
   }
+  if (review) await retainFilmRelations(tx, filmId, source.provider, relations)
   for (const [position, trailer] of filmTrailers(data, normalized).entries())
     await observeCatalogOccurrence(
       tx,

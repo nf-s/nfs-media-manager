@@ -244,6 +244,54 @@ describe('media-scoped import history', () => {
   })
 })
 
+it('keeps every duplicate for review without retaining upload names or replaying imports', async () => {
+  const { listNeedsMatch } = await import('@/services/match-review')
+  const { chooseReviewTarget } = await import('@/services/match-review-choices')
+  const preview = () =>
+    previewCsv(
+      'Const,Title,Created\n' +
+        Array.from(
+          { length: 27 },
+          () => 'tt9999753,Duplicate fixture,2026-01-01',
+        ).join('\n'),
+    )
+  await preview()
+  const read = () =>
+    listNeedsMatch({
+      kind: 'film',
+      provider: 'imdb-watchlist',
+      q: 'Duplicate fixture',
+      page: 1,
+      size: 50,
+    })
+  const page = await read()
+  expect(page.totalCount).toBe(26)
+  expect(JSON.stringify(page)).not.toContain('fixture.csv')
+  const [row] = page.items
+  if (!row?.review) throw new Error('Missing warning')
+  await databaseClient
+    .insert(schema.user)
+    .values({ id: 'owner', name: 'Fixture', email: 'fixture@example.test' })
+  await databaseClient
+    .insert(schema.mediaItem)
+    .values({
+      id: 'alias-film',
+      slug: 'alias-film',
+      mediaType: 'film',
+      title: 'Replacement',
+    })
+  await chooseReviewTarget(
+    { id: row.id, revision: row.review.revision, targetId: 'alias-film' },
+    'owner',
+  )
+  await preview()
+  expect((await read()).totalCount).toBe(25)
+  expect(
+    (await pool.query("select title from media_item where id='alias-film'"))
+      .rows,
+  ).toEqual([{ title: 'Replacement' }])
+})
+
 describe('reviewed film import and enrichment', () => {
   it('recognizes retained legacy bookmark membership and dates without rewriting equivalent canonical fields', async () => {
     const { prepareFilmImport, confirmFilmImport } =

@@ -211,6 +211,7 @@ export async function getArtist(
       countMixesNamingArtist(
         summary.name,
         names.map(({ name }) => name),
+        id,
       ),
     ),
     kept,
@@ -523,7 +524,7 @@ export async function listArtistTracks(
   }
 }
 
-/** Stored station mixes naming the artist; station names are matched, not linked. */
+/** Stored station mixes by billing or confirmed artist alias. */
 export async function listArtistMixes(id: string, query: ArtistMixQuery) {
   const { id: artistId, name } = await requireLibraryArtist(id)
   const kept = await listKeptArtistNames(db, artistId)
@@ -531,6 +532,7 @@ export async function listArtistMixes(id: string, query: ArtistMixQuery) {
     name,
     query,
     kept.map((keptName) => keptName.name),
+    artistId,
   )
 }
 

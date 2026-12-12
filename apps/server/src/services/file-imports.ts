@@ -166,8 +166,11 @@ export async function collectFilmRecords(
     requireLocalImportSource()
   const records: FilmImportCandidate[] = []
   const warnings: string[] = []
+  const issues: { position: number; reason: string; title?: string }[] = []
+  const positions: number[] = []
   let skipped = 0
-  const warning = (message: string) => {
+  const warning = (message: string, position: number, reason: string) => {
+    issues.push({ position, reason })
     skipped++
     if (warnings.length < 20) warnings.push(message)
   }
@@ -182,9 +185,17 @@ export async function collectFilmRecords(
   try {
     if (format.kind === 'nfo') {
       let bytes = 0
+      let position = 0
       for await (const file of nfoFiles(path)) {
+        position++
         try {
           const { content, result } = await readNfoFile(file)
+          if (!result.normalized.filmPatch?.dateAdded)
+            issues.push({
+              position,
+              reason: 'missing-added-date',
+              title: result.normalized.mediaPatch?.title ?? undefined,
+            })
           if (!result.normalized.filmPatch?.dateAdded && warnings.length < 20)
             warnings.push(
               `${basename(file)}: file creation timestamp unavailable; no NFO Added date inferred`,
@@ -196,6 +207,7 @@ export async function collectFilmRecords(
               message:
                 'Import exceeds memory safety limit; choose a smaller folder',
             })
+          positions.push(position)
           records.push({
             provider: 'nfo',
             result,
@@ -203,7 +215,11 @@ export async function collectFilmRecords(
           })
         } catch (error) {
           if (error instanceof ServerError) throw error
-          warning(`${basename(file)}: invalid movie XML or missing title`)
+          warning(
+            `${basename(file)}: invalid movie XML or missing title`,
+            position,
+            'invalid-movie',
+          )
         }
         if (records.length >= maximum) break
       }
@@ -242,7 +258,11 @@ export async function collectFilmRecords(
       for (const [index, raw] of parsed.data.entries()) {
         const row = z.record(z.string(), z.string()).safeParse(raw)
         if (!row.success) {
-          warning(`Row ${index + 2}: invalid fields`)
+          warning(
+            `Row ${index + 2}: invalid fields`,
+            index + 2,
+            'invalid-fields',
+          )
           continue
         }
         const result =
@@ -255,9 +275,14 @@ export async function collectFilmRecords(
                 })
               : null
         if (!result) {
-          warning(`Row ${index + 2}: unsupported title type or missing title`)
+          warning(
+            `Row ${index + 2}: unsupported title type or missing title`,
+            index + 2,
+            'unsupported-title',
+          )
           continue
         }
+        positions.push(index + 2)
         records.push({
           provider: plugin?.manifest.id ?? input.format,
           result: PluginResultSchema.parse(result),
@@ -278,7 +303,7 @@ export async function collectFilmRecords(
     warnings.push(
       'Stopped at 10,000 records; import a smaller source to process more.',
     )
-  return { records, skipped, warnings }
+  return { records, skipped, warnings, issues, positions }
 }
 
 export async function previewFileImport(input: FileInput) {
@@ -396,6 +421,11 @@ export async function matchFilmCandidates(
       ...new Set((visible.length ? visible : found).map((row) => row.id)),
     ]
     return {
+      libraryIds: [
+        ...new Set(
+          found.filter((r) => r.inLibrary && !r.hidden).map((r) => r.id),
+        ),
+      ],
       id: ids[0] ?? null,
       inLibrary: found.some((entry) => entry.id === ids[0] && entry.inLibrary),
       error:

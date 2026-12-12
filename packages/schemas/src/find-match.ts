@@ -110,6 +110,7 @@ export const UnresolvedMatchListSchema = z.object({
 export type UnresolvedMatchList = z.infer<typeof UnresolvedMatchListSchema>
 
 const reviewKind = z.enum(['album', 'film', 'artist'])
+const reviewTarget = z.enum(['album', 'artist', 'film', 'person', 'collection'])
 const providerId = z.string().trim().min(1).max(100)
 export const NeedsMatchQuerySchema = PaginationQuerySchema.extend({
   kind: MatchKindSchema,
@@ -136,7 +137,7 @@ export const NeedsMatchPageSchema = PaginatedDataSchema(
         scrobble: z
           .object({ artistKey: z.string(), trackKey: z.string() })
           .optional(),
-        target: z.enum(['album']).nullable(),
+        target: reviewTarget.nullable(),
         candidates: MatchDecisionCandidatesSchema,
       })
       .optional(),
@@ -170,7 +171,7 @@ export const ReviewChoiceSchema = z
   .strict()
 export type ReviewChoice = z.infer<typeof ReviewChoiceSchema>
 export const ReviewTargetsQuerySchema = PaginationQuerySchema.extend({
-  target: z.enum(['album']),
+  target: reviewTarget,
   q: z.string().trim().min(1).max(200),
 }).strict()
 export const ReviewTargetsPageSchema = PaginatedDataSchema(

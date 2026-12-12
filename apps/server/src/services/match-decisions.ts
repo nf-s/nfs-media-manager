@@ -616,8 +616,8 @@ export async function listMatchDecisions(
   const libraries = {
     album: ['album', 'collection-member', 'series-member', 'scrobble-album'],
     track: ['track', 'scrobble-track'],
-    artist: ['artist'],
-    film: ['film'],
+    artist: ['artist', 'mix-billing'],
+    film: ['film', 'film-person', 'film-collection', 'film-import'],
   }
   const where = and(
     filters.library
