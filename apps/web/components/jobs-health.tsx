@@ -106,8 +106,8 @@ export function providerQueues(
 }
 
 /**
- * What the Jobs toolbar counts: running, waiting behind a blocked provider,
- * needing attention and queued, and each busy or blocked provider's queue.
+ * Queue totals for the current library and each busy or blocked provider's
+ * queue. The Waiting toggle reads the count of jobs with an actual hold.
  */
 export function useJobsSummary() {
   const { apiBaseUrl } = useConfig()

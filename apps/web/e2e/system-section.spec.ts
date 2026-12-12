@@ -80,7 +80,9 @@ test('Jobs counts held jobs by library and reuses the filtered table total', asy
       },
     })
   })
-  const waiting = page.getByRole('button', { name: /^Waiting/ })
+  const waiting = page
+    .locator('.ops-toolbar-line')
+    .getByRole('button', { name: /^Waiting/ })
   await page.goto('/jobs?mediaType=album')
   await expect(waiting).toContainText('2')
   expect(counts).toEqual(['album:waiting'])

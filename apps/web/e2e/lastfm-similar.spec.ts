@@ -591,6 +591,46 @@ test('an unmatched Last.fm suggestion is matched by hand and plays after a reloa
   await shot(page, 'matched', testInfo.project.name)
 })
 
+test('a failed refresh leaves the saved list and its failed lookup available', async ({
+  page,
+}) => {
+  const seeds = await lastfmSeeds(page)
+  const saved = '2026-08-15T00:00:00.000Z'
+  const later = '2026-08-16T00:00:00.000Z'
+  const failure: LastfmSimilar['job'] = {
+    jobId: 'saved-lookup',
+    status: 'failed',
+    errorMessage: 'Lookup unavailable',
+    createdAt: saved,
+    finishedAt: saved,
+  }
+  await changeLastfmList(page, seeds.lookups, (similar) => ({
+    ...similar,
+    readAt: saved,
+    job: {
+      ...failure,
+      jobId: 'failed-refresh',
+      errorMessage: 'Refresh unavailable',
+      createdAt: later,
+      finishedAt: later,
+    },
+    lookupJob: failure,
+    lookupJobs: { spotify: failure, sonovault: null },
+  }))
+  await page.goto(
+    `/tracks/${seeds.lookups}?tab=similar&similarSource=lastfm&view=table`,
+  )
+  await expect(suggestionRow(page, 'Drift Atlas')).toBeVisible()
+  await expect(
+    page.getByText('Refresh unavailable', { exact: true }),
+  ).toBeVisible()
+  const lookup = page.getByRole('link', {
+    name: 'Failed. Open job: Spotify lookup',
+  })
+  await expect(lookup).toBeVisible()
+  await expect(lookup).toHaveAttribute('href', /saved-lookup/)
+})
+
 test('the Last.fm list follows its Spotify lookup and a found suggestion plays without a reload', async ({
   page,
   isMobile,

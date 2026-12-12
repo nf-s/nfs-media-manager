@@ -122,7 +122,7 @@ test('Share compares tracks across pages and keeps the filtered recording groups
       albumTags: [],
       playlists: [],
       durationSec: null,
-      dateAdded: null,
+      dateAdded: '2026-09-28T09:00:00.000Z',
       spotifyTrackId: null,
       spotifyMatch: 'unmatched',
       spotifyUrl: null,
@@ -172,6 +172,17 @@ test('Share compares tracks across pages and keeps the filtered recording groups
     '7 scrobbles, most played track 28',
   )
   await expect(share.locator('i')).toHaveAttribute('style', /width:\s*25%/)
+  const added = table
+    .getByRole('cell', { name: '28 Sep 2026', exact: true })
+    .first()
+  await expect(added).toBeVisible()
+  const compact = await added.evaluate((cell) => ({
+    fits: cell.scrollWidth <= cell.clientWidth + 1,
+    row: cell.closest('tr')?.getBoundingClientRect().height,
+    expected: parseFloat(getComputedStyle(cell).getPropertyValue('--ds-row')),
+  }))
+  expect(compact.fits).toBe(true)
+  expect(compact.row).toBe(compact.expected)
   await page
     .getByRole('region', { name: 'tracks table' })
     .evaluate((element) => (element.scrollTop = element.scrollHeight))
@@ -680,4 +691,13 @@ test('the phone filter line is not cut off by Save as smart playlist', async ({
     oneLine: true,
     saveInView: true,
   })
+  // A chip may start beyond the edge. Each one must scroll clear of Save
+  // and receive a pointer event over its own label.
+  const chips = bar.locator('.bi-filter-row .ds-pill-label')
+  await expect(chips).toHaveCount(3)
+  for (const chip of await chips.all()) {
+    await chip.scrollIntoViewIfNeeded()
+    await expect(chip).toBeInViewport({ ratio: 1 })
+    await chip.click({ trial: true })
+  }
 })
