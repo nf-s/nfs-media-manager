@@ -445,6 +445,14 @@ const writes: { table: string; one: string; many: string }[] = [
     many: 'update playlist set checked_at = now()',
   },
   {
+    table: 'playlist_pending_addition',
+    one: `insert into playlist_pending_addition (id, playlist_id, spotify_track_id, batch_id, duplicates)
+      values ('pending-1', 'list-1', 'recording-1', 'batch-1', 'skip')`,
+    many: `insert into playlist_pending_addition (id, playlist_id, spotify_track_id, batch_id, duplicates)
+      select 'pending-' || n, 'list-' || (1 + n % 100), 'recording-' || n, 'batch-1', 'skip'
+      from (${bulk(2000)}) s`,
+  },
+  {
     table: 'playlist_item',
     one: "insert into playlist_item (playlist_id, media_item_id) values ('list-1', 'album-1')",
     many: `delete from playlist_item where playlist_id in (select 'list-' || n from (${bulk(10)}) s)`,
