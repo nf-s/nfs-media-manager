@@ -10,6 +10,7 @@ import {
   CoverageSchema,
 } from '@repo/schemas/coverage'
 import { ListeningSeriesSchema } from '@repo/schemas/lastfm'
+import { PlaylistDuplicateSettingsSchema } from '@repo/schemas/playlist-sync'
 import {
   PlaylistAlbumAdditionInputSchema,
   PlaylistAlbumAdditionSchema,
@@ -35,7 +36,7 @@ import {
   type AppEnv,
 } from '@/lib/openapi'
 import { generateJsonResponse } from '@/lib/response'
-import { authMiddleware } from '@/middlewares/auth'
+import { authMiddleware, requireOwnerUser } from '@/middlewares/auth'
 import {
   countPlaylists,
   listPlaylistBrowsePage,
@@ -53,6 +54,7 @@ import {
   queueSpotifyPlaylistAddition,
 } from '@/services/spotify-playlist-additions'
 import { getPlaylistListeningSeries } from '@/services/listening-series'
+import { updatePlaylistDuplicatePolicy } from '@/services/spotify-playlist-pending-additions'
 import {
   getPlaylistArtistCoverage,
   getPlaylistCoverage,
@@ -108,6 +110,48 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
         await listPlaylists(c.req.valid('query'), userId(c)),
         200,
       ),
+  )
+  .openapi(
+    createRoute({
+      method: 'put',
+      path: '/:id/duplicate-policy',
+      middleware: [authMiddleware(), sameOrigin],
+      request: {
+        params: PlaylistParamsSchema,
+        body: {
+          required: true,
+          content: {
+            'application/json': { schema: PlaylistDuplicateSettingsSchema },
+          },
+        },
+      },
+      responses: {
+        200: {
+          description:
+            'Set what adding to an imported Spotify playlist does with tracks it already holds; returns the playlist',
+          content: {
+            'application/json': {
+              schema: createResponseSchema(PlaylistSummarySchema),
+            },
+          },
+        },
+        401: jsonErrorResponse('Unauthorized'),
+        403: jsonErrorResponse('Request origin is not allowed'),
+        404: jsonErrorResponse('Playlist not found'),
+        422: validationErrorResponse,
+      },
+    }),
+    async (c) => {
+      requireOwnerUser(c)
+      return generateJsonResponse(
+        c,
+        await updatePlaylistDuplicatePolicy(
+          c.req.valid('param').id,
+          c.req.valid('json').duplicatePolicy,
+        ),
+        200,
+      )
+    },
   )
   .openapi(
     createRoute({

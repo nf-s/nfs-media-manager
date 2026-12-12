@@ -36,6 +36,7 @@ import {
 } from '@/lib/spotify-api'
 import {
   playlist,
+  playlistPendingAddition,
   providerResponse,
   scrapeJob,
   spotifyPlaylistCapture,
@@ -156,6 +157,7 @@ type Preparation =
   | { kind: 'stopped' }
   | {
       kind: 'unchanged'
+      total?: number
       spotifyId: string
       snapshotId: string
       admitTracks: boolean
@@ -241,6 +243,18 @@ export async function markPlaylistNotEditable(
     .update(playlist)
     .set({ spotifyEditable: false })
     .where(eq(playlist.spotifyId, spotifyId))
+  await database
+    .update(playlistPendingAddition)
+    .set({
+      state: 'not-sent',
+      error: 'The account can no longer edit this playlist.',
+    })
+    .where(
+      and(
+        sql`${playlistPendingAddition.playlistId} in (select id from playlist where spotify_id = ${spotifyId})`,
+        eq(playlistPendingAddition.state, 'pending'),
+      ),
+    )
 }
 
 function normalizePageItems(items: TrackPage['items'], offset: number) {
@@ -349,6 +363,8 @@ async function readStoredPlaylist(options: Options) {
     .select({
       snapshotId: playlist.snapshotId,
       importedAt: playlist.importedAt,
+      pending: sql<boolean>`exists (select 1 from playlist_pending_addition pending
+        where pending.playlist_id = ${playlist.id} and pending.state = 'pending')`,
     })
     .from(playlist)
     .where(
@@ -892,6 +908,7 @@ async function finishReading(
             return {
               kind: 'unchanged',
               spotifyId: options.spotifyId,
+              total: details.total,
               snapshotId: stored.snapshotId,
               admitTracks: !options.observeOnly,
             }
@@ -1140,7 +1157,13 @@ export async function prepareSpotifyPlaylistPages(
   }
   if (options.source === 'spotify' && options.publicSnapshot)
     return preparePublicSpotifyPlaylistPages(context, options, capture, stored)
-  if (!capture) {
+  // A retry with additions needs the current Spotify version to reconcile
+  // an uncertain POST. A prior job's complete capture can predate that POST.
+  if (
+    !capture &&
+    (!stored?.pending ||
+      (options.source === 'spotify' && options.savedPagesOnly))
+  ) {
     const reused = await findRetryCapture(context, job, options, stored)
     if (reused?.kind === 'waiting') return { kind: 'checking-saved-pages' }
     if (reused?.kind === 'complete') {

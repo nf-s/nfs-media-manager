@@ -77,7 +77,10 @@ const IdentityRowsSchema = z.array(
   z.object({ id: z.string(), spotify_track_id: z.string().nullable() }),
 )
 
-async function resolvedAdditionTrackIds(trackId: string, spotifyIds: string[]) {
+export async function resolvedAdditionTrackIds(
+  trackId: string,
+  spotifyIds: string[],
+) {
   if (!spotifyIds.length) return new Map<string, string | null>()
   const rows = IdentityRowsSchema.parse(
     (
@@ -226,7 +229,7 @@ async function similarRowLinks(
  * reference, a stored ISRC lookup, or the Similar or Two hops row it was
  * played from. Never searches Spotify.
  */
-async function trackSpotifyReference(
+export async function trackSpotifyReference(
   trackId: string,
   {
     playlistEntryKey,

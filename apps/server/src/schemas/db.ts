@@ -1054,6 +1054,9 @@ export const playlist = pgTable(
     syncUserId: text('sync_user_id').references(() => user.id, {
       onDelete: 'set null',
     }),
+    // skip, again or ask: what adding to this Spotify playlist does with a
+    // track its stored copy already holds.
+    duplicatePolicy: text('duplicate_policy').notNull().default('skip'),
     // Whether the account owns or collaborates on the Spotify playlist, as
     // last seen by a listing, import or album addition.
     spotifyEditable: boolean('spotify_editable').notNull().default(true),
@@ -1111,6 +1114,103 @@ export const playlistItem = pgTable(
     index('playlist_item_musicbrainz_core_snapshot_idx')
       .on(table.musicBrainzCoreSnapshotId)
       .where(sql`${table.musicBrainzCoreSnapshotId} is not null`),
+  ],
+)
+
+// A track or album added in the app to an imported Spotify playlist, waiting
+// for the playlist's sync to send it. Rows that were sent, skipped or not sent
+// stay as the record of the addition.
+export const playlistPendingAddition = pgTable(
+  'playlist_pending_addition',
+  {
+    id: text('id').primaryKey(),
+    playlistId: text('playlist_id')
+      .notNull()
+      .references(() => playlist.id, { onDelete: 'cascade' }),
+    // Order added, across every playlist.
+    sequence: bigint('sequence', { mode: 'number' })
+      .notNull()
+      .generatedAlwaysAsIdentity(),
+    // Expanded tracks share the unlisted album's place in the queue.
+    albumPosition: integer('album_position').notNull().default(0),
+    // Revalidate the original player or playlist selection before writing.
+    trackSelection: jsonb('track_selection'),
+    // The library recording, where one exists.
+    mediaItemId: text('media_item_id').references(() => mediaItem.id, {
+      onDelete: 'set null',
+    }),
+    // Null only for an album whose tracks the sync has not listed yet.
+    spotifyTrackId: text('spotify_track_id'),
+    // The album the addition came from.
+    albumMediaItemId: text('album_media_item_id').references(
+      () => mediaItem.id,
+      { onDelete: 'set null' },
+    ),
+    spotifyAlbumId: text('spotify_album_id'),
+    // The addition that created the row; Undo removes a batch.
+    batchId: text('batch_id').notNull(),
+    // skip or again: the Duplicates choice in force when it was added.
+    duplicates: text('duplicates').notNull(),
+    // pending, sent, skipped or not-sent.
+    state: text('state').notNull().default('pending'),
+    // The addition created the playlist_item membership row.
+    membershipCreated: boolean('membership_created').notNull().default(false),
+    addedByUserId: text('added_by_user_id').references(() => user.id, {
+      onDelete: 'set null',
+    }),
+    addedAt: timestamp('added_at').defaultNow().notNull(),
+    // The job whose request may have sent the row, and the copies of the
+    // track the playlist held just before that request.
+    attemptJobId: text('attempt_job_id').references(() => scrapeJob.id, {
+      onDelete: 'set null',
+    }),
+    attemptedAt: timestamp('attempted_at'),
+    heldBefore: integer('held_before'),
+    sentJobId: text('sent_job_id').references(() => scrapeJob.id, {
+      onDelete: 'set null',
+    }),
+    sentAt: timestamp('sent_at'),
+    // Why a row was skipped or not sent, or the error of a failed attempt.
+    error: text('error'),
+  },
+  (table) => [
+    index('playlist_pending_addition_playlist_state_idx').on(
+      table.playlistId,
+      table.state,
+      table.sequence,
+      table.albumPosition,
+    ),
+    index('playlist_pending_addition_batch_idx').on(
+      table.batchId,
+      table.playlistId,
+    ),
+    index('playlist_pending_addition_media_item_idx')
+      .on(table.mediaItemId, table.playlistId)
+      .where(sql`${table.mediaItemId} is not null`),
+    index('playlist_pending_addition_album_idx')
+      .on(table.albumMediaItemId)
+      .where(sql`${table.albumMediaItemId} is not null`),
+    index('playlist_pending_addition_spotify_track_idx')
+      .on(table.playlistId, table.spotifyTrackId)
+      .where(sql`${table.spotifyTrackId} is not null`),
+    index('playlist_pending_addition_attempt_job_idx')
+      .on(table.attemptJobId)
+      .where(sql`${table.attemptJobId} is not null`),
+    index('playlist_pending_addition_sent_job_idx')
+      .on(table.sentJobId)
+      .where(sql`${table.sentJobId} is not null`),
+    check(
+      'playlist_pending_addition_state_check',
+      sql`${table.state} in ('pending', 'sent', 'skipped', 'not-sent')`,
+    ),
+    check(
+      'playlist_pending_addition_duplicates_check',
+      sql`${table.duplicates} in ('skip', 'again')`,
+    ),
+    check(
+      'playlist_pending_addition_spotify_check',
+      sql`${table.spotifyTrackId} is not null or ${table.spotifyAlbumId} is not null`,
+    ),
   ],
 )
 

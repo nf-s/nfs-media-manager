@@ -77,7 +77,7 @@ const AlbumRowsSchema = z.array(
 )
 
 /** The album's Spotify ID: its Spotify URL, then a Spotify album reference. */
-async function albumSpotifyReference(albumId: string) {
+export async function albumSpotifyReference(albumId: string) {
   const [row] = AlbumRowsSchema.parse(
     (
       await db.execute(sql`
@@ -194,7 +194,7 @@ const creatorColumn = (mediaItemId: SQL) => sql`
  * list is stored, the library recordings linked to the album stand in for it:
  * `listed` is false and their number says nothing of the album's length.
  */
-async function albumPositions(
+export async function albumPositions(
   albumId: string,
   spotifyAlbumId: string,
 ): Promise<{ positions: AlbumPosition[]; listed: boolean }> {
@@ -240,7 +240,7 @@ async function albumPositions(
  * the playlist holds. The copy is what the playlist detail shows; nothing is
  * read from Spotify.
  */
-async function storedAlbumPresence(
+export async function storedAlbumPresence(
   playlistId: string,
   positions: AlbumPosition[],
 ) {
@@ -330,7 +330,7 @@ const titleKey = (title: string) =>
  * title, taken when the title is unique or sits at the same place in a list
  * of the same length.
  */
-function albumRecordings(
+export function albumRecordings(
   positions: AlbumPosition[],
   listed: boolean,
   read: AlbumTrack[],
@@ -365,10 +365,10 @@ function albumRecordings(
  * The album's tracks in album order: its stored track list when it has one
  * and every track has a Spotify ID, otherwise read from Spotify.
  */
-async function albumTracks(
+export async function albumTracks(
   request: SpotifyRequest,
   token: string,
-  options: Options,
+  options: Pick<Options, 'spotifyAlbumId'>,
   album: { positions: AlbumPosition[]; listed: boolean },
 ): Promise<{ ids: string[]; read: AlbumTrack[] }> {
   const ids = album.positions.flatMap((position) =>
@@ -401,7 +401,9 @@ async function albumTracks(
       )
     tracks.push(...page.items)
     offset += page.items.length
-    if (page.next === null || !page.items.length || offset >= page.total) break
+    if (offset === page.total && page.next === null) break
+    if (page.next === null || !page.items.length || offset >= page.total)
+      throw refused('Incomplete Spotify album track listing.')
   }
   const read = tracks
     .sort(
@@ -476,7 +478,7 @@ async function saveAttempt(context: TaskJobContext, attempt: Attempt) {
  * never sent, or Spotify refused it with a 4xx answer. A 5xx answer or none
  * can come after Spotify made the change.
  */
-function notApplied(error: unknown) {
+export function notApplied(error: unknown) {
   if (error instanceof SpotifyResponseError) return error.status < 500
   if (!(error instanceof ProviderRequestError)) return false
   const diagnostics = error.diagnostics
@@ -692,7 +694,7 @@ export async function appendStoredPlaylistTracks(
 }
 
 /** The library recordings for appended Spotify IDs, where the library has one. */
-async function storedRecordings(
+export async function storedRecordings(
   addedIds: string[],
   positions: AlbumPosition[],
   recordings: ReadonlyMap<string, string>,

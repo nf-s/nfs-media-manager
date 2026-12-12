@@ -55,6 +55,10 @@ import {
 import { wakeJobProvider } from './job-dispatch-context'
 import { advanceSpotifyPlaylistImportWrites } from './spotify-playlist-import-writes'
 import { advanceSpotifyPlaylistLinks } from './spotify-playlist-links'
+import {
+  exportSpotifyPlaylistAdditions,
+  hasPendingAdditions,
+} from './spotify-playlist-export'
 import { loadPlaylistSummaries } from './playlist-directory'
 import { publicPlaylistSource } from './public-playlist-source'
 import { fetchPublicPlaylist } from './soundcharts'
@@ -210,6 +214,10 @@ export async function prepareSpotifyPlaylistImport(
     ...target,
     userId,
     groupKey: groupKey(target),
+    syncTrigger: z
+      .enum(['schedule', 'pending', 'manual'])
+      .default('manual')
+      .parse(input.syncTrigger),
     ...(savedPagesOnly ? { savedPagesOnly: true } : {}),
   }
 }
@@ -844,6 +852,7 @@ const ReconciliationOptionsSchema = z.object({
 
 const UnchangedPlaylistSchema = z.object({
   kind: z.literal('unchanged'),
+  total: z.number().int().nonnegative().optional(),
   spotifyId: z.string().min(1),
   snapshotId: z.string().min(1),
   admitTracks: z.boolean(),
@@ -877,11 +886,17 @@ async function saveUnchangedPlaylist(
       update playlist_item pi set admits_to_library = true
       from library_track lt where pi.playlist_id = ${stored.id}
         and pi.media_item_id = lt.media_item_id and not pi.admits_to_library
+        and not exists (select 1 from playlist_pending_addition waiting
+          where waiting.playlist_id = pi.playlist_id and waiting.media_item_id = pi.media_item_id
+            and waiting.state in ('pending','not-sent') and waiting.membership_created)
       returning pi.media_item_id as id
     ), promoted as (
       update media_item mi set in_library = true
       from playlist_item pi join library_track lt on lt.media_item_id = pi.media_item_id
       where pi.playlist_id = ${stored.id} and mi.id = lt.media_item_id
+        and not exists (select 1 from playlist_pending_addition waiting
+          where waiting.playlist_id = pi.playlist_id and waiting.media_item_id = pi.media_item_id
+            and waiting.state in ('pending','not-sent') and waiting.membership_created)
         and not mi.in_library and mi.metadata->>'legacyHidden' is distinct from 'true'
       returning mi.id
     )
@@ -926,6 +941,14 @@ export async function runSpotifyPlaylistImport(
     const options = OptionsSchema.parse(input)
     const publicImport =
       options.source === 'spotify' && !!options.publicSnapshot
+    const exporting =
+      options.source === 'spotify' &&
+      !options.publicSnapshot &&
+      !options.observeOnly &&
+      !options.savedPagesOnly &&
+      context.requestedByUserId === options.userId
+        ? options
+        : null
     await context.assertActive()
     const savedCheck = UnchangedPlaylistSchema.safeParse(
       input.unchangedPlaylist,
@@ -984,6 +1007,19 @@ export async function runSpotifyPlaylistImport(
           noProviderRequests: publicImport || pending !== undefined,
         }
       }
+      if (
+        exporting &&
+        fetched.total !== undefined &&
+        (await hasPendingAdditions(db, exporting.spotifyId))
+      ) {
+        preparing = true
+        return await exportSpotifyPlaylistAdditions(
+          context,
+          exporting,
+          fetched.total,
+          fetched.snapshotId,
+        )
+      }
       return {
         outcome: 'complete',
         message: added
@@ -1006,6 +1042,7 @@ export async function runSpotifyPlaylistImport(
         ? fetched.target.name
         : LIKED_SONGS_NAME
     let wakeReconciliation = false
+    let exportPending = false
     const stored = await advanceSpotifyPlaylistImportWrites(
       context,
       fetched,
@@ -1039,7 +1076,7 @@ export async function runSpotifyPlaylistImport(
             : []),
           ...(removed ? [`${removed} tracks left the track library.`] : []),
         ].join(' ')
-        await completeTaskJobCheckpoint(tx, context.jobId, message, {
+        const result = {
           playlistId,
           trackCount,
           captureJobId,
@@ -1048,7 +1085,18 @@ export async function runSpotifyPlaylistImport(
             fetched.target.publicSnapshot && {
               publicSourceRevision: fetched.target.publicSourceRevision ?? null,
             }),
-        })
+        }
+        exportPending =
+          !!exporting && (await hasPendingAdditions(tx, exporting.spotifyId))
+        if (exportPending) {
+          await tx
+            .update(scrapeJob)
+            .set({
+              options: sql`${scrapeJob.options} || ${JSON.stringify(result)}::jsonb`,
+            })
+            .where(eq(scrapeJob.id, context.jobId))
+        } else
+          await completeTaskJobCheckpoint(tx, context.jobId, message, result)
         wakeReconciliation = reconciliationJobId !== null
       },
     )
@@ -1058,6 +1106,15 @@ export async function runSpotifyPlaylistImport(
     // The job is already durable. Scheduled dispatch recovers a missed wake.
     if (wakeReconciliation)
       await wakeJobProvider(LIBRARY_JOB_PROVIDER).catch(() => undefined)
+    if (exportPending && exporting && fetched.target.source === 'spotify') {
+      preparing = true
+      return await exportSpotifyPlaylistAdditions(
+        context,
+        exporting,
+        fetched.total,
+        fetched.target.snapshotId,
+      )
+    }
     return { outcome: 'checkpoint-complete' }
   } catch (error) {
     if (error instanceof JobExecutionControlError) throw error

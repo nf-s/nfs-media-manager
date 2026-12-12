@@ -21,6 +21,7 @@ import {
   TrackSpotifyAlternateSchema,
   TrackSpotifyMatchSchema,
   TrackTagGroupsSchema,
+  PlaylistEntryPendingStateSchema,
   type PlaylistAlbum,
   type PlaylistDetail,
   type PlaylistDetailQuery,
@@ -643,6 +644,8 @@ const EntryRowsSchema = z.array(
     kind: z.enum(['track', 'album']),
     position: z.number().int(),
     added_at: z.string().nullable(),
+    // Only the stored copy of an imported playlist has additions waiting.
+    pending_state: PlaylistEntryPendingStateSchema.nullable().optional(),
   }),
 )
 const CountRowsSchema = z.array(z.object({ count: z.coerce.number() }))
@@ -743,7 +746,7 @@ function playlistEntriesQuery(
     const includeTracks = !kinds.length || kinds.includes('track')
     return {
       members: sql`from (${publicEntries}) pi where pi.media_item_id is not null and ${includeTracks}`,
-      columns: sql`pi.media_item_id as id, pi.position, 'track' as kind, null::text as added_at`,
+      columns: sql`pi.media_item_id as id, pi.position, 'track' as kind, null::text as added_at, null::text as pending_state`,
       order: sql`pi.position ${direction}, pi.media_item_id`,
     }
   }
@@ -781,7 +784,8 @@ function playlistEntriesQuery(
     members,
     columns: sql`pi.media_item_id as id, pi.position,
       case when lt.media_item_id is null then 'album' else 'track' end as kind,
-      ${isoTimestamp(sql`pi.added_at`)} as added_at`,
+      ${isoTimestamp(sql`pi.added_at`)} as added_at,
+      ${publicEntries ? sql`null::text` : sql`pi.pending_state`} as pending_state`,
     order: sql`${entryOrder}, lt.media_item_id is null, pi.position, pi.media_item_id`,
   }
 }
@@ -932,7 +936,16 @@ export async function readPlaylistDetail(
           return album ? [{ kind: 'album', ...base, album }] : []
         }
         const track = tracks.get(row.id)
-        return track ? [{ kind: 'track', ...base, track }] : []
+        return track
+          ? [
+              {
+                kind: 'track',
+                ...base,
+                track,
+                ...(row.pending_state && { pendingState: row.pending_state }),
+              },
+            ]
+          : []
       }),
     },
   })

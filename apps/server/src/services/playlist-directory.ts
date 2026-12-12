@@ -35,7 +35,10 @@ import {
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { checksumJson } from '@/lib/media-utils'
-import { playlistScheduleMinutes } from '@/lib/playlist-sync'
+import {
+  PENDING_PLAYLIST_MINUTES,
+  playlistScheduleMinutes,
+} from '@/lib/playlist-sync'
 import { queryBrowseCount } from './browse'
 import { catalogScopeCondition } from './catalog-scope'
 import { listedEntry } from './library-playlist-entries'
@@ -83,6 +86,9 @@ const PlaylistRowsSchema = z.array(
     checked_at: z.string().nullable(),
     sync_schedule: z.string(),
     spotify_editable: z.boolean(),
+    duplicate_policy: z.string(),
+    pending_additions: z.number().int(),
+    last_pending_at: z.string().nullable(),
     track_count: z.number().int(),
     linked_track_count: z.number().int(),
     album_count: z.number().int(),
@@ -227,6 +233,8 @@ export const playlistGroup = sql`case
   when p.source = 'spotify' and nullif(p.spotify_id, '') is not null then ${PLAYLIST_KEY_PREFIX} || p.spotify_id
   end`
 const playlistLastCheck = sql`coalesce(p.checked_at, p.imported_at)`
+const lastPendingAt = sql`(select max(pending.added_at) from playlist_pending_addition pending
+  where pending.playlist_id = p.id and pending.state = 'pending')`
 const playlistAdded = sql`case when ${playlistMember} then p.created_at end`
 const playlistImportJobs = sql`
   left join (
@@ -270,7 +278,8 @@ export const playlistSortColumns = {
   added: sql`p.created_at`,
   description: sql`lower(p.description)`,
   nextSync: sql`case when (${playlistGroup}) is not null and coalesce(job.status, 'succeeded') = 'succeeded'
-    then ${playlistLastCheck} + make_interval(mins => ${scheduleDelay}) end`,
+    then least(${playlistLastCheck} + make_interval(mins => ${scheduleDelay}),
+      ${lastPendingAt} + make_interval(mins => ${PENDING_PLAYLIST_MINUTES}::int)) end`,
 }
 
 /**
@@ -444,7 +453,10 @@ async function readPlaylistSummaries(
           ${isoTimestamp(sql`p.imported_at`)} as imported_at,
           ${isoTimestamp(playlistAdded)} as created_at,
           ${isoTimestamp(sql`p.checked_at`)} as checked_at,
-          p.sync_schedule, p.spotify_editable,
+          p.sync_schedule, p.spotify_editable, p.duplicate_policy,
+          (select count(*)::int from playlist_pending_addition pending
+            where pending.playlist_id = p.id and pending.state = 'pending') as pending_additions,
+          ${isoTimestamp(lastPendingAt)} as last_pending_at,
           ${counts},
           coalesce(p.presentation_override, ${automaticPlaylistPresentation}) as presentation,
           p.presentation_override
@@ -497,6 +509,9 @@ async function readPlaylistSummaries(
           spotifyId: row.spotify_id,
           snapshotId: row.snapshot_id,
           syncSchedule: row.sync_schedule,
+          duplicatePolicy: row.duplicate_policy,
+          pendingAdditions: row.pending_additions,
+          lastPendingAt: optionalDate(row.last_pending_at),
           checkedAt: optionalDate(row.checked_at),
           importedAt: optionalDate(row.imported_at),
           publicSnapshot: row.public_snapshot,

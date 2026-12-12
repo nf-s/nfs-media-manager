@@ -666,6 +666,9 @@ async function publishMembership(
   await tx.execute(sql`
     delete from playlist_item pi using library_track lt
     where pi.playlist_id = ${id} and lt.media_item_id = pi.media_item_id
+      and not exists (select 1 from playlist_pending_addition pending
+        where pending.playlist_id = pi.playlist_id and pending.media_item_id = pi.media_item_id
+          and pending.state in ('pending', 'not-sent'))
       and not exists (select 1 from spotify_playlist_import_track staged
         where staged.job_id = ${state.jobId} and staged.spotify_id = lt.spotify_track_id)`)
   const members = MemberIdsSchema.parse(
@@ -688,6 +691,27 @@ async function publishMembership(
     throw refused(
       'The library changed while this playlist was imported. The previous playlist was kept.',
     )
+  // A remote removal can leave a local repeat as the only membership.
+  // Its Undo must own that membership until Spotify holds the track again.
+  await tx.execute(sql`
+    with waiting as (
+      select a.id, a.media_item_id, row_number() over (
+        partition by a.media_item_id order by a.sequence, a.album_position) as ordinal
+      from playlist_pending_addition a where a.playlist_id = ${id}
+        and a.state in ('pending','not-sent') and a.media_item_id is not null
+    ), local_only as (
+      update playlist_item pi set admits_to_library = false
+      from waiting w
+      where pi.playlist_id = ${id} and pi.media_item_id = w.media_item_id
+        and w.ordinal = 1 and not exists (
+          select 1 from spotify_playlist_import_track staged
+          join library_track lt on lt.spotify_track_id = staged.spotify_id
+          where staged.job_id = ${state.jobId} and lt.media_item_id = w.media_item_id)
+      returning pi.media_item_id
+    )
+    update playlist_pending_addition a set membership_created =
+      (w.ordinal = 1 and exists (select 1 from local_only where media_item_id = w.media_item_id))
+    from waiting w where a.id = w.id`)
   if (!observeOnly)
     await tx.execute(sql`
       with admitted as (

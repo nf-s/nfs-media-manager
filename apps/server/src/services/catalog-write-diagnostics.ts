@@ -16,6 +16,7 @@ const writers = z.enum([
   'playlist-reread',
   'playlist-checkpoint',
   'tidal-observation',
+  'playlist-addition',
 ])
 export type CatalogLockWriter = z.infer<typeof writers>
 const observation = z.object({

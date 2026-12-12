@@ -627,7 +627,11 @@ export type DeviceArtistRow = z.infer<typeof DeviceArtistRowSchema>
  * when that job exists and has not succeeded.
  */
 export const DevicePlaylistItemSchema = PlaylistSummarySchema.extend({
-  sync: PlaylistSyncSchema.omit({ job: true }),
+  sync: PlaylistSyncSchema.omit({
+    job: true,
+    duplicatePolicy: true,
+    pendingAdditions: true,
+  }),
 })
 
 /** The directory has no text filters; `q` and `name` match `search`. */

@@ -132,6 +132,11 @@ import {
 } from '@/services/spotify-playlist-additions'
 import { queueDueSpotifyPlaylistSyncs } from '@/services/spotify-playlist-sync'
 import {
+  addPendingAdditions,
+  listPendingAdditions,
+  undoPendingAddition,
+} from '@/services/spotify-playlist-pending-additions'
+import {
   bulkCancelJobs,
   getJob,
   processQueuedJobById,
@@ -2896,6 +2901,329 @@ describe('Spotify playlist imports', () => {
     ).toEqual(done)
   })
 
+  describe('pending playlist sync', () => {
+    const selection = {
+      playlists: [chosen(OWNED, 'Morning')],
+      likedSongs: false,
+    }
+    const header = `/v1/playlists/${OWNED}`
+    const items = `${header}/items`
+    const mediaItemId = 'pending-fixture'
+    const spotifyTrackId = spotifyId('pending')
+    const one = { trackId: mediaItemId }
+    const uri = `spotify:track:${spotifyTrackId}`
+    let id = ''
+    beforeEach(async () => {
+      await importAll(selection)
+      id = await playlistId('Morning')
+      await databaseClient.insert(schema.mediaItem).values({
+        id: mediaItemId,
+        slug: mediaItemId,
+        mediaType: 'track',
+        title: 'Pending',
+        inLibrary: false,
+      })
+      await databaseClient
+        .insert(schema.libraryTrack)
+        .values({ mediaItemId, spotifyTrackId })
+      catalog.set(spotifyTrackId, track('pending'))
+      request.mockClear()
+    })
+
+    const queue = async () => {
+      await queueSpotifyPlaylistImports(selection, USER_ID)
+      const queued = (await tasks(SPOTIFY_PLAYLIST_IMPORT_TASK)).find(
+        (job) => job.status === 'queued',
+      )
+      if (!queued) throw new Error('Expected a queued playlist sync')
+      return queued.id
+    }
+    const sync = async () => {
+      const jobId = await queue()
+      await processQueuedJobs()
+      return getJob(jobId)
+    }
+    const stored = () =>
+      databaseClient.query.playlist.findFirst({
+        where: eq(schema.playlist.id, id),
+      })
+    const repeat = (copies: number) =>
+      addPendingAdditions(USER_ID, id, {
+        tracks: Array.from({ length: copies }, () => one),
+        duplicates: 'again',
+      })
+    const externalEdit = (contents: Entry[]) => {
+      playlists[0] = { ...playlists[0], snapshot_id: 'external-edit' }
+      entries[OWNED] = contents
+    }
+
+    it('sends 250 repeats in three requests after the last addition with scheduling off', async () => {
+      await repeat(250)
+      expect(request).not.toHaveBeenCalled()
+      const { sync: block } = await getPlaylistDetail(id, detailQuery())
+      const due = Date.parse(block.nextScheduledAt ?? '')
+      expect(block).toMatchObject({ schedule: 'off', pendingAdditions: 250 })
+      expect(await queueDueSpotifyPlaylistSyncs(due - 1)).toBe(false)
+      expect(await queueDueSpotifyPlaylistSyncs(due)).toBe(true)
+      const job = (await tasks(SPOTIFY_PLAYLIST_IMPORT_TASK)).find(
+        (row) => row.status === 'queued',
+      )
+      expect(job?.options.syncTrigger).toBe('pending')
+      await processQueuedJobs()
+      expect(await getJob(job?.id ?? '')).toMatchObject({
+        status: 'succeeded',
+        options: { exportedTracks: 250 },
+      })
+      expect(requestedPaths()).toEqual([header, items, items, items, header])
+      expect(addedUris().map((batch) => batch.length)).toEqual([100, 100, 50])
+      expect((await listPendingAdditions(id, ['sent'])).additions).toHaveLength(
+        250,
+      )
+      expect((await stored())?.snapshotId).toBe(playlists[0]?.snapshot_id)
+      request.mockClear()
+      expect(await sync()).toMatchObject({
+        status: 'succeeded',
+        options: { syncTrigger: 'manual' },
+      })
+      expect(requestedPaths()).toEqual([header])
+      externalEdit([track('closing')])
+      request.mockClear()
+      expect(await sync()).toMatchObject({ status: 'succeeded' })
+      expect(requestedPaths()).toEqual([header, items])
+      expect((await getPlaylistDetail(id, detailQuery())).trackCount).toBe(1)
+    })
+
+    it('imports a concurrent addition first and applies skip and again separately', async () => {
+      await addPendingAdditions(USER_ID, id, { tracks: [one] })
+      await repeat(1)
+      externalEdit([track('pending'), track('closing')])
+      expect(await sync()).toMatchObject({ status: 'succeeded' })
+      expect(requestedPaths()).toEqual([header, items, items, header])
+      expect(addedUris()).toEqual([[uri]])
+      expect(
+        (await listPendingAdditions(id, ['sent', 'skipped'])).additions.map(
+          (row) => row.state,
+        ),
+      ).toEqual(['skipped', 'sent'])
+      expect(
+        (await getPlaylistDetail(id, detailQuery())).items.items.map(
+          (row) => row.position,
+        ),
+      ).toEqual([1, 2, 3])
+    })
+
+    it('preserves local additions through a remote reorder and a mid-send 429', async () => {
+      await repeat(101)
+      externalEdit([track('closing'), track('opening')])
+      additionFailure = (call) =>
+        call === 2
+          ? { status: 429, applied: false }
+          : { status: 201, applied: true }
+      expect(await sync()).toMatchObject({ status: 'failed' })
+      expect(requestedPaths()).toEqual([header, items, items, items])
+      expect((await listPendingAdditions(id, ['sent'])).additions).toHaveLength(
+        100,
+      )
+      expect((await listPendingAdditions(id)).additions).toMatchObject([
+        { state: 'pending', attemptedAt: null },
+      ])
+      expect((await stored())?.snapshotId).toBeNull()
+      expect(await queueDueSpotifyPlaylistSyncs(Date.now() + DAY)).toBe(false)
+      request.mockClear()
+      expect(await sync()).toMatchObject({ status: 'succeeded' })
+      expect(addedUris()).toEqual([[uri]])
+      expect((await listPendingAdditions(id, ['sent'])).additions).toHaveLength(
+        101,
+      )
+    })
+
+    it.each([false, true])(
+      'settles a lost answer for repeats when applied is %s',
+      async (applied) => {
+        await repeat(2)
+        additionFailure = () => ({ status: 503, applied })
+        expect(await sync()).toMatchObject({ status: 'failed' })
+        expect(requestedPaths()).toEqual([header, items])
+        expect((await listPendingAdditions(id)).additions).toHaveLength(2)
+        request.mockClear()
+        additionFailure = () => ({ status: 201, applied: true })
+        expect(await sync()).toMatchObject({ status: 'succeeded' })
+        expect(requestedPaths()).toEqual(
+          applied ? [header, items] : [header, items, header],
+        )
+        expect(addedUris()).toEqual(applied ? [] : [[uri, uri]])
+        expect(
+          (await listPendingAdditions(id, ['sent'])).additions,
+        ).toHaveLength(2)
+      },
+    )
+
+    it.each([1, 100])(
+      'reconciles a lost POST after Undo removes the occurrence before %i later repeats',
+      async (later) => {
+        await repeat(100)
+        const earlier = await repeat(1)
+        if (earlier.outcome !== 'added') throw new Error('Missing Undo batch')
+        await repeat(later)
+        const send = request.getMockImplementation()
+        if (!send) throw new Error('Missing mock provider')
+        // The first POST is already claimed. Undo #101 before its batch
+        // is claimed, then lose the answer for the last accepted POST.
+        const lostAt = later === 1 ? 2 : 3
+        additionFailure = (call) => ({
+          status: call === lostAt ? 503 : 201,
+          applied: true,
+        })
+        let undone = 0
+        request.mockImplementation(async (input, init) => {
+          const response = await send(input, init)
+          if (init?.method === 'POST' && !undone)
+            undone = (await undoPendingAddition(id, earlier.batchId)).removed
+          return response
+        })
+        expect(await sync()).toMatchObject({ status: 'failed' })
+        expect(undone).toBe(1)
+        expect(addedUris().map((batch) => batch.length)).toEqual(
+          later === 1 ? [100, 1] : [100, 99, 1],
+        )
+        const pending =
+          await databaseClient.query.playlistPendingAddition.findMany({
+            where: eq(schema.playlistPendingAddition.state, 'pending'),
+          })
+        expect.soft(pending.map((row) => row.heldBefore)).toEqual([99 + later])
+        request.mockClear()
+        expect(await sync()).toMatchObject({ status: 'succeeded' })
+        expect.soft(addedUris()).toEqual([])
+        expect(
+          entryIds(entries[OWNED] ?? []).filter(
+            (trackId) => trackId === spotifyTrackId,
+          ),
+        ).toHaveLength(100 + later)
+        expect((await listPendingAdditions(id)).additions).toHaveLength(0)
+      },
+    )
+
+    it.each([201, 503])(
+      'expands a missing album in place and imports unlinked tracks after HTTP %i',
+      async (status) => {
+        const first = spotifyId('unlistedA')
+        const second = spotifyId('unlistedB')
+        await addAlbum('pending-album', 'Pending album', {
+          spotifyAlbumId: ADDED_ALBUM,
+        })
+        albumTracks[ADDED_ALBUM] = [
+          albumTrack(first, 'First', 1),
+          albumTrack(second, 'Second', 2),
+        ]
+        await addPendingAdditions(USER_ID, id, {
+          albumId: 'pending-album',
+          duplicates: 'again',
+        })
+        await repeat(1)
+        additionFailure = () => ({ status, applied: true })
+        expect(await sync()).toMatchObject({
+          status: status === 201 ? 'succeeded' : 'failed',
+        })
+        expect(addedUris()).toEqual([
+          [`spotify:track:${first}`, `spotify:track:${second}`, uri],
+        ])
+        expect(requestedPaths()).toEqual([
+          header,
+          `/v1/albums/${ADDED_ALBUM}/tracks`,
+          items,
+          ...(status === 201 ? [header] : []),
+        ])
+        if (status === 201) expect((await stored())?.snapshotId).toBeNull()
+        request.mockClear()
+        expect(await sync()).toMatchObject({ status: 'succeeded' })
+        expect(requestedPaths()).toEqual([header, items])
+        expect(
+          (await listPendingAdditions(id, ['sent'])).additions,
+        ).toHaveLength(3)
+        expect((await listPendingAdditions(id)).additions).toHaveLength(0)
+        expect(entryIds(entries[OWNED] ?? []).slice(-3)).toEqual([
+          first,
+          second,
+          spotifyTrackId,
+        ])
+      },
+    )
+
+    it('stops after a cancellation during a successful request and keeps the unsent tail', async () => {
+      await repeat(101)
+      const jobId = await queue()
+      const send = request.getMockImplementation()
+      if (!send) throw new Error('Missing mock provider')
+      request.mockImplementation(async (input, init) => {
+        const result = await send(input, init)
+        if (init?.method === 'POST')
+          await bulkCancelJobs(
+            { jobIds: [jobId], confirmRunning: true },
+            USER_ID,
+          )
+        return result
+      })
+      await processQueuedJobs()
+      expect(await getJob(jobId)).toMatchObject({ status: 'cancelled' })
+      expect(requestedPaths()).toEqual([header, items])
+      expect((await listPendingAdditions(id, ['sent'])).additions).toHaveLength(
+        100,
+      )
+      expect((await listPendingAdditions(id)).additions).toHaveLength(1)
+    })
+
+    it('does not send when Spotify removes editing access', async () => {
+      await repeat(1)
+      playlists[0] = { ...playlists[0], owner: { id: 'another' } }
+      expect(await sync()).toMatchObject({ status: 'failed' })
+      expect(requestedPaths()).toEqual([header])
+      expect((await stored())?.spotifyEditable).toBe(false)
+      expect((await listPendingAdditions(id)).additions).toMatchObject([
+        { state: 'not-sent', error: expect.any(String) },
+      ])
+    })
+
+    it('does not send a recording that no longer matches the selection', async () => {
+      await repeat(1)
+      await databaseClient
+        .update(schema.libraryTrack)
+        .set({ spotifyTrackId: spotifyId('different') })
+        .where(eq(schema.libraryTrack.mediaItemId, mediaItemId))
+      expect(await sync()).toMatchObject({ status: 'succeeded' })
+      expect(requestedPaths()).toEqual([header])
+      expect((await listPendingAdditions(id)).additions).toMatchObject([
+        { state: 'not-sent', error: expect.any(String) },
+      ])
+    })
+
+    it('honours the header total when the playlist has reached its limit', async () => {
+      await repeat(1)
+      entries[OWNED] = Array.from({ length: SPOTIFY_PLAYLIST_ITEM_LIMIT }, () =>
+        track('opening'),
+      )
+      expect(await sync()).toMatchObject({ status: 'succeeded' })
+      expect(requestedPaths()).toEqual([header])
+      expect((await listPendingAdditions(id)).additions).toMatchObject([
+        { state: 'not-sent', error: expect.stringContaining('limit') },
+      ])
+    })
+
+    it('leaves a mismatched confirmation for a full import and never resends the accepted row', async () => {
+      await repeat(1)
+      additionFailure = () => {
+        entries[OWNED]?.push(track('concurrent'))
+        return { status: 201, applied: true }
+      }
+      expect(await sync()).toMatchObject({ status: 'succeeded' })
+      expect(requestedPaths()).toEqual([header, items, header])
+      expect((await stored())?.snapshotId).toBeNull()
+      request.mockClear()
+      expect(await sync()).toMatchObject({ status: 'succeeded' })
+      expect(requestedPaths()).toEqual([header, items])
+      expect((await listPendingAdditions(id)).additions).toHaveLength(0)
+    })
+  })
+
   it('imports a playlist again on its schedule and counts an unchanged playlist as checked', async () => {
     await importAll({ playlists: [chosen(OWNED, 'Morning')], likedSongs: true })
     const morning = await playlistId('Morning')
@@ -2930,6 +3258,7 @@ describe('Spotify playlist imports', () => {
       (job) => job.status === 'queued',
     )
     if (!waiting) throw new Error('Missing scheduled playlist check')
+    expect(waiting.options.syncTrigger).toBe('schedule')
     const blocker = await pool.connect()
     try {
       await blocker.query('select pg_advisory_lock(614106)')

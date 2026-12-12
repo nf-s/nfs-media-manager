@@ -2,6 +2,8 @@ import type { z } from 'zod'
 import type { JobStatusSchema } from '@repo/schemas/job'
 import type { PlaylistSyncSchedule } from '@repo/schemas/tracks'
 
+export const PENDING_PLAYLIST_MINUTES = 5
+
 export const playlistScheduleMinutes: Record<
   PlaylistSyncSchedule,
   number | null
@@ -25,11 +27,18 @@ export function nextPlaylistSyncAt(input: {
   schedule: PlaylistSyncSchedule
   checkedAt: Date | null
   importedAt: Date | null
+  lastPendingAt?: Date | null
   jobStatus: z.infer<typeof JobStatusSchema> | null
 }): Date | null {
   const minutes = playlistScheduleMinutes[input.schedule]
   const from = input.checkedAt ?? input.importedAt
-  if (!input.syncable || minutes === null || !from) return null
+  if (!input.syncable) return null
   if (input.jobStatus !== null && input.jobStatus !== 'succeeded') return null
-  return new Date(from.getTime() + minutes * 60 * 1000)
+  const scheduled =
+    minutes !== null && from ? from.getTime() + minutes * 60 * 1000 : Infinity
+  const pending = input.lastPendingAt
+    ? input.lastPendingAt.getTime() + PENDING_PLAYLIST_MINUTES * 60 * 1000
+    : Infinity
+  const next = Math.min(scheduled, pending)
+  return Number.isFinite(next) ? new Date(next) : null
 }

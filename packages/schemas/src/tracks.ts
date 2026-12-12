@@ -76,6 +76,21 @@ export const SpotifyPlaylistJobSchema = z.object({
 })
 export type SpotifyPlaylistJob = z.infer<typeof SpotifyPlaylistJobSchema>
 
+/**
+ * What adding to a Spotify playlist does with a track its stored copy already
+ * holds: leave it out, add it again, or ask each time.
+ */
+export const PlaylistDuplicatePolicySchema = z.enum(['skip', 'again', 'ask'])
+export type PlaylistDuplicatePolicy = z.infer<
+  typeof PlaylistDuplicatePolicySchema
+>
+
+/** An entry added in the app that the playlist's sync has not sent. */
+export const PlaylistEntryPendingStateSchema = z.enum(['pending', 'not-sent'])
+export type PlaylistEntryPendingState = z.infer<
+  typeof PlaylistEntryPendingStateSchema
+>
+
 /** A playlist's scheduled import. */
 export const PlaylistSyncSchema = z.object({
   /** Imported Spotify playlists and Liked Songs can be synced; legacy-only playlists cannot. */
@@ -89,6 +104,10 @@ export const PlaylistSyncSchema = z.object({
   nextScheduledAt: z.string().datetime().nullable(),
   /** The latest import job, whatever its status. */
   job: SpotifyPlaylistJobSchema.nullable(),
+  /** The playlist's Duplicates setting; set for every stored playlist. */
+  duplicatePolicy: PlaylistDuplicatePolicySchema.optional(),
+  /** Additions waiting for the playlist's next sync. */
+  pendingAdditions: z.number().int().nonnegative().optional(),
 })
 export type PlaylistSync = z.infer<typeof PlaylistSyncSchema>
 
@@ -829,6 +848,8 @@ export const PlaylistEntrySchema = z.discriminatedUnion('kind', [
     position: z.number().int().nonnegative(),
     addedAt: z.string().datetime().nullable(),
     track: TrackListItemSchema,
+    /** Set on an entry added in the app that is not on Spotify yet. */
+    pendingState: PlaylistEntryPendingStateSchema.optional(),
   }),
   z.object({
     kind: z.literal('album'),

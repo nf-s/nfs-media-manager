@@ -1,11 +1,11 @@
-import { and, eq, isNotNull, ne } from 'drizzle-orm'
+import { and, desc, eq, isNotNull, ne, or } from 'drizzle-orm'
 import {
   SPOTIFY_PLAYLIST_IMPORT_TASK,
   type PlaylistSyncSchedule,
 } from '@repo/schemas/tracks'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
-import { playlist } from '@/schemas/db'
+import { playlist, playlistPendingAddition } from '@/schemas/db'
 import { createTaskJob } from './jobs'
 import { storedImportTarget } from './spotify-playlists'
 import {
@@ -54,29 +54,53 @@ export async function setPlaylistSyncSchedule(
 export async function queueDueSpotifyPlaylistSyncs(
   now = Date.now(),
 ): Promise<boolean> {
+  const pending = db
+    .selectDistinctOn([playlistPendingAddition.playlistId], {
+      playlistId: playlistPendingAddition.playlistId,
+      addedAt: playlistPendingAddition.addedAt,
+      userId: playlistPendingAddition.addedByUserId,
+    })
+    .from(playlistPendingAddition)
+    .where(eq(playlistPendingAddition.state, 'pending'))
+    .orderBy(
+      playlistPendingAddition.playlistId,
+      desc(playlistPendingAddition.addedAt),
+    )
+    .as('pending')
   const rows = await db
-    .select()
+    .select({
+      row: playlist,
+      lastPendingAt: pending.addedAt,
+      addedBy: pending.userId,
+    })
     .from(playlist)
+    .leftJoin(pending, eq(playlist.id, pending.playlistId))
     .where(
       and(
         isNotNull(playlist.source),
-        ne(playlist.syncSchedule, 'off'),
-        isNotNull(playlist.syncUserId),
+        or(
+          and(ne(playlist.syncSchedule, 'off'), isNotNull(playlist.syncUserId)),
+          isNotNull(pending.userId),
+        ),
       ),
     )
   if (!rows.length) return false
   const jobs = await latestSpotifyJobs(SPOTIFY_PLAYLIST_IMPORT_TASK)
   let queued = false
-  for (const row of rows) {
+  for (const { row, lastPendingAt, addedBy } of rows) {
     const key = storedGroupKey(row)
     const target = storedImportTarget(row)
-    if (!key || !target || !row.syncUserId) continue
-    const next = playlistSync(row, jobs.get(key)?.job ?? null).nextScheduledAt
+    const userId = addedBy ?? row.syncUserId
+    if (!key || !target || !userId) continue
+    const job = jobs.get(key)?.job ?? null
+    const next = playlistSync({ ...row, lastPendingAt }, job).nextScheduledAt
     if (!next || Date.parse(next) > now) continue
+    const scheduled = playlistSync(row, job).nextScheduledAt
+    const syncTrigger = scheduled && scheduled === next ? 'schedule' : 'pending'
     try {
-      await createTaskJob(SPOTIFY_PLAYLIST_IMPORT_TASK, row.syncUserId, {
+      await createTaskJob(SPOTIFY_PLAYLIST_IMPORT_TASK, userId, {
         scheduled: true,
-        taskOptions: target,
+        taskOptions: { ...target, syncTrigger },
       })
       queued = true
     } catch (error) {

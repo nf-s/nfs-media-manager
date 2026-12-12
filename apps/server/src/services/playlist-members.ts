@@ -103,7 +103,11 @@ export function publicPlaylistAlbumMembers(entries: SQL) {
 
 /**
  * Every occurrence in the stored copy of an imported playlist: the latest
- * complete import's positions, with local appends after it.
+ * complete import's positions, with local appends after it, then additions
+ * made in the app that the sync has not sent, in the order added.
+ * `pending_state` is null for a stored entry and `pending` or `not-sent` for
+ * an addition. The membership row an addition created is read through the
+ * addition, not as a stored entry.
  */
 export function storedSpotifyPlaylistEntries(id: string | SQL) {
   return sql`
@@ -112,19 +116,54 @@ export function storedSpotifyPlaylistEntries(id: string | SQL) {
       where target_kind = 'playlist' and target_id = ${id}
         and provider = 'spotify' and operation = 'playlist-contents' and details->'complete' = 'true'::jsonb
       order by observed_at desc, id desc limit 1
+    ), waiting as not materialized (
+      select pending.playlist_id, pending.media_item_id, pending.sequence, pending.album_position,
+        pending.added_at, pending.state, pending.membership_created
+      from playlist_pending_addition pending
+      where pending.playlist_id = ${id} and pending.state in ('pending', 'not-sent')
+        and pending.media_item_id is not null
+    ), stored as (
+      select stored_entry.playlist_id, stored_entry.media_item_id, stored_entry.position, stored_entry.added_at
+      from playlist_item stored_entry
+      where stored_entry.playlist_id = ${id}
+        and (not exists (select 1 from latest)
+          or not exists (select 1 from library_track lt where lt.media_item_id = stored_entry.media_item_id))
+        and not exists (select 1 from waiting
+          where waiting.membership_created and waiting.media_item_id = stored_entry.media_item_id)
+      union all
+      select o.subject_id, coalesce(o.media_item_id, o.target_id), o.position,
+        (o.details->>'addedAt')::timestamptz at time zone 'UTC'
+      from catalog_observation o
+      where o.subject_kind = 'playlist' and o.subject_id = ${id}
+        and o.details->>'version' = coalesce((select version from latest), 'local-append')
+        and o.provider = 'spotify' and o.operation = 'playlist-contents' and o.target_kind = 'track'
+        and o.relationship_role = 'playlist_entry' and o.position is not null
     )
-    select stored_entry.playlist_id, stored_entry.media_item_id, stored_entry.position, stored_entry.added_at
-    from playlist_item stored_entry
-    where stored_entry.playlist_id = ${id}
-      and (not exists (select 1 from latest)
-        or not exists (select 1 from library_track lt where lt.media_item_id = stored_entry.media_item_id))
+    select stored.playlist_id, stored.media_item_id, stored.position, stored.added_at,
+      null::text as pending_state
+    from stored
     union all
-    select o.subject_id, coalesce(o.media_item_id, o.target_id), o.position,
-      (o.details->>'addedAt')::timestamptz at time zone 'UTC'
-    from catalog_observation o
-    where o.subject_kind = 'playlist' and o.subject_id = ${id}
-      and o.details->>'version' = coalesce((select version from latest), 'local-append')
-      and o.provider = 'spotify' and o.operation = 'playlist-contents' and o.target_kind = 'track'
-      and o.relationship_role = 'playlist_entry' and o.position is not null
+    select waiting.playlist_id, waiting.media_item_id,
+      (
+        -- After the last stored position: read once, and only when an
+        -- addition is waiting, so a playlist with none reads as before.
+        (select greatest(
+          (select max(o.position) from catalog_observation o
+            where o.subject_kind = 'playlist' and o.subject_id = ${id}
+              and o.details->>'version' = coalesce((select version from latest), 'local-append')
+              and o.provider = 'spotify' and o.operation = 'playlist-contents'
+              and o.target_kind = 'track' and o.relationship_role = 'playlist_entry'),
+          (select max(member.position) from playlist_item member
+            where member.playlist_id = ${id}
+              and not exists (select 1 from waiting created
+                where created.membership_created and created.media_item_id = member.media_item_id)),
+          0))
+        + (select count(*) from playlist_pending_addition earlier
+          where earlier.playlist_id = waiting.playlist_id
+            and earlier.state in ('pending', 'not-sent') and earlier.media_item_id is not null
+            and (earlier.sequence, earlier.album_position) <= (waiting.sequence, waiting.album_position))
+      )::int,
+      waiting.added_at, waiting.state
+    from waiting
   `
 }

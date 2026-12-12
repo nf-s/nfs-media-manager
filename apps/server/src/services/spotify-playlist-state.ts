@@ -6,6 +6,7 @@ import {
   LIBRARY_JOB_PROVIDER,
 } from '@repo/schemas/job'
 import {
+  PlaylistDuplicatePolicySchema,
   PlaylistSyncScheduleSchema,
   SPOTIFY_PLAYLIST_IMPORT_TASK,
   SpotifyPlaylistJobSchema,
@@ -56,6 +57,10 @@ type SyncRow = {
   importedAt: Date | null
   /** A public playlist kept outside the library's imports, read through its selected source. */
   publicSnapshot?: boolean
+  duplicatePolicy?: string
+  /** Additions waiting for the next sync. */
+  pendingAdditions?: number
+  lastPendingAt?: Date | null
 }
 
 /** The import job group of a stored playlist; null for a legacy-only playlist. */
@@ -110,9 +115,18 @@ export function playlistSync(
         schedule,
         checkedAt: row.checkedAt,
         importedAt: row.importedAt,
+        lastPendingAt: row.lastPendingAt,
         jobStatus: job?.status ?? null,
       })?.toISOString() ?? null,
     job,
+    ...(row.duplicatePolicy !== undefined && {
+      duplicatePolicy: PlaylistDuplicatePolicySchema.catch('skip').parse(
+        row.duplicatePolicy,
+      ),
+    }),
+    ...(row.pendingAdditions !== undefined && {
+      pendingAdditions: row.pendingAdditions,
+    }),
   }
 }
 

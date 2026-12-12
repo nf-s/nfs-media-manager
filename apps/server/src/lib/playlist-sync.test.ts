@@ -29,6 +29,29 @@ const waiting: Array<Partial<Input>> = [
 ]
 
 describe('nextPlaylistSyncAt', () => {
+  it('allows five minutes for a burst of additions, including with the schedule off', () => {
+    const lastPendingAt = new Date('2026-05-01T11:00:00Z')
+    expect(
+      nextPlaylistSyncAt({
+        ...base,
+        schedule: 'off',
+        lastPendingAt,
+      })?.toISOString(),
+    ).toBe('2026-05-01T11:05:00.000Z')
+    expect(
+      nextPlaylistSyncAt({
+        ...base,
+        schedule: '1h',
+        lastPendingAt,
+      })?.toISOString(),
+    ).toBe('2026-05-01T11:00:00.000Z')
+    expect(
+      nextPlaylistSyncAt({ ...base, lastPendingAt, jobStatus: 'failed' }),
+    ).toBeNull()
+    expect(
+      nextPlaylistSyncAt({ ...base, lastPendingAt, jobStatus: 'cancelled' }),
+    ).toBeNull()
+  })
   it.each(intervals)(
     'measures %s from the last check',
     (schedule, expected) => {

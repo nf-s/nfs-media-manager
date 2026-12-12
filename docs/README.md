@@ -9,6 +9,7 @@ Start with [getting started](getting-started.md) for installation or [applicatio
 - [Importing a library](importing.md): CSV, NFO, Spotify and legacy JSON workflows.
 - [Spotify account setup](spotify-album-imports.md) covers callbacks, saved album scans, automatic imports and read-only access.
 - [Tracks and Spotify playlists](tracks-and-playlists.md): importing playlists, Liked Songs and stored Last.fm tracks, source filters, album links, playback matching, merging tracks and albums, possible duplicates and undoing a change.
+- [Two-way sync of Spotify playlists](requirements/playlist-sync.md): pending additions, the Duplicates setting and how the playlist's sync sends them.
 - [Match diagnostics](match-diagnostics.md) for comparing provider identities and correcting matches in each library.
 - [How Media Manager matches music](music-identity-flows.md) includes a [per-service ID inventory](music-identity-flows.md#identifiers-by-service), matching priorities and flowcharts for searches, imports, scrapes and manual decisions. See also [film, subscription, mix and playback IDs](provider-ids-outside-music.md).
 - [Automatic provider requests](music-provider-request-paths.md) traces direct ID reads, code-filtered searches, text fallback, pagination and replay.

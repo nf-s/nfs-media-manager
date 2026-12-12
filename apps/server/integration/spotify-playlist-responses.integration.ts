@@ -75,6 +75,7 @@ vi.mock('@/services/spotify-oauth', async (importOriginal) => ({
   spotifyPlaylistChangeToken: async () => 'fixture-access-token',
 }))
 import {
+  createTaskJob,
   getJob,
   processQueuedJobById,
   processQueuedJobs,
@@ -107,6 +108,7 @@ import { getPlaylistDetail, getTrackDetail } from '@/services/tracks'
 import { observePlaybackCatalog } from '@/services/playback-catalog'
 import { recordTrackIsrcs } from '@/services/track-isrcs'
 import { queueSpotifyPlaylistAddition } from '@/services/spotify-playlist-additions'
+import { addPendingAdditions } from '@/services/spotify-playlist-pending-additions'
 import { backfillMusicCatalog } from '@/services/music-catalog-backfill'
 import { promoteCatalogMedia } from '@/services/catalog-discoveries'
 import {
@@ -486,6 +488,91 @@ describe('Spotify playlist job responses', () => {
     )
     expect(request.mock.calls).toHaveLength(calls)
   })
+})
+
+it('reads back both headers and the accepted POST from the same sync job', async () => {
+  const playlistId = 'pending-response-playlist'
+  const spotifyId = 'syncresponse'.padEnd(22, '0')
+  const trackId = 'pending-response-track'
+  const spotifyTrackId = 'syncitem'.padEnd(22, '0')
+  const original = request.getMockImplementation()
+  let sent = false
+  request.mockImplementation(async (input, init) => {
+    const { pathname } = new URL(String(input))
+    if (pathname === `/v1/playlists/${spotifyId}`)
+      return Response.json({
+        ...playlist,
+        id: spotifyId,
+        snapshot_id: sent ? 'after' : 'before',
+        items: { total: sent ? 1 : 0 },
+      })
+    if (
+      pathname === `/v1/playlists/${spotifyId}/items` &&
+      init?.method === 'POST'
+    ) {
+      sent = true
+      return Response.json({ snapshot_id: 'after' }, { status: 201 })
+    }
+    throw new Error('Unexpected offline request')
+  })
+  try {
+    await databaseClient.delete(schema.providerRequestState)
+    await databaseClient.insert(schema.playlist).values({
+      id: playlistId,
+      name: 'Pending response',
+      kind: 'playlist',
+      source: 'spotify',
+      spotifyId,
+      snapshotId: 'before',
+      spotifyEditable: true,
+    })
+    await databaseClient
+      .insert(schema.mediaItem)
+      .values({
+        id: trackId,
+        slug: trackId,
+        title: 'Pending',
+        mediaType: 'track',
+      })
+    await databaseClient
+      .insert(schema.libraryTrack)
+      .values({ mediaItemId: trackId, spotifyTrackId })
+    await addPendingAdditions(USER_ID, playlistId, { tracks: [{ trackId }] })
+    const job = await createTaskJob(SPOTIFY_PLAYLIST_IMPORT_TASK, USER_ID, {
+      taskOptions: {
+        source: 'spotify',
+        spotifyId,
+        name: 'Pending response',
+        snapshotId: null,
+        ownerName: null,
+        description: null,
+        artworkUrl: null,
+      },
+    })
+    await processQueuedJobs()
+    expect(await getJob(job.id)).toMatchObject({ status: 'succeeded' })
+    const page = await listJobProviderResponses(job.id, { page: 1, size: 10 })
+    expect(page.items.map((row) => [row.method, row.status])).toEqual([
+      ['GET', 200],
+      ['POST', 201],
+      ['GET', 200],
+    ])
+    const versions = []
+    for (const row of page.items) {
+      const { body } = ProviderResponseSchema.parse(
+        await getJobProviderResponse(job.id, row.id),
+      )
+      if (body.state !== 'captured') throw new Error('Missing saved response')
+      expect(body.text).not.toContain('"owner"')
+      versions.push(
+        z.object({ snapshot_id: z.string() }).parse(JSON.parse(body.text))
+          .snapshot_id,
+      )
+    }
+    expect(versions).toEqual(['before', 'after', 'after'])
+  } finally {
+    if (original) request.mockImplementation(original)
+  }
 })
 
 it('retries an album addition without reading the playlist and saves the retry’s request', async () => {
