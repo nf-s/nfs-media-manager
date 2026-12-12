@@ -225,6 +225,12 @@ Job creation refuses an item that has none of a provider's identifier types (`Ne
 
 ### Reading unmatched lookups
 
+Needs match must include stored task outcomes and ties, show why a candidate was declined and open the existing review for the recording. A collection, list or series member can be linked to a saved album without changing that album's provider identifiers. Repeating a scan must respect the choice. Reviewing a stored result must never run a provider search. Each manual choice and its evidence must commit together.
+
+Tracks lists the latest owner-scoped Spotify task with nothing linked, Last.fm exact ties, TIDAL reviews, pending Sonovault candidates and unresolved MusicBrainz ID pass results. Albums includes scrobbled album ties, reviewed collection entries, unlinked Discogs list entries and MusicBrainz series releases and release groups. Artists and Albums include their own ID pass misses. Use the item's Sources for MusicBrainz and **Review saved results** for a track search. The source gates on a Spotify candidate are recorded when the search runs. A public playlist observation keeps the outcome of pairing the entry with its album credit.
+
+The upgrade leaves existing links alone. Earlier jobs, series, scrobbled album ties and retained collection scans are read in place. Earlier recording ties, ID pass misses and artist credit outcomes that were never stored first appear on the next ordinary run. No refresh or provider request is scheduled by the migration.
+
 `GET /api/v1/find-match/unresolved?kind=album|film|artist&id=…` lists the providers whose latest lookup for the item is a classified failure, from stored jobs and without a provider request. A newer job for the same provider replaces the older one. Job detail adds `jobId` to inspect that particular attempt.
 
 `GET /api/v1/find-match/needs-match` pages through the same failures for one library, with provider, reason and title filters. `POST /api/v1/find-match/availability` accepts `no-match` with the subject kind, ID, provider and failed job ID, or `restore-automatic` with the active decision ID. A stale request returns 409.

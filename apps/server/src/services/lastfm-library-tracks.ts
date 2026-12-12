@@ -651,6 +651,8 @@ export async function importLastfmTrackSources(
       standaloneId,
       manualId,
       choice,
+      candidateIds:
+        !choice && matches.length > 1 ? matches.map(({ id }) => id) : null,
       owner: owners.get(nameKey),
     }
   })
@@ -663,7 +665,7 @@ export async function importLastfmTrackSources(
     ),
   )
   const records = chosen.map(
-    ({ group, standaloneId, manualId, choice, owner }) => {
+    ({ group, standaloneId, manualId, choice, owner, candidateIds }) => {
       const albumId = scrobbledAlbumId(group)
       if (scope?.separate || manualId !== undefined)
         return {
@@ -674,6 +676,7 @@ export async function importLastfmTrackSources(
           matched: !scope?.separate,
           id: scope?.separate ? standaloneId : (manualId ?? standaloneId),
           manuallyMatched: true,
+          candidateIds: null,
           rule: null,
         }
       // A name stays where it is rather than move between tracks the owner
@@ -693,6 +696,7 @@ export async function importLastfmTrackSources(
         matched: id !== standaloneId || (!stays && choice !== undefined),
         id,
         manuallyMatched: false,
+        candidateIds: stays ? null : candidateIds,
         rule: stays ? null : (choice?.rule ?? null),
       }
     },
@@ -746,7 +750,8 @@ export async function importLastfmTrackSources(
     await tx
       .insert(lastfmTrackSource)
       .values(
-        batch.map(({ id, group, manuallyMatched }) => ({
+        batch.map(({ id, group, manuallyMatched, candidateIds }) => ({
+          candidateIds,
           username: account,
           artistKey: group.artist_key,
           trackKey: group.track_key,
@@ -763,6 +768,7 @@ export async function importLastfmTrackSources(
         set: {
           trackMediaItemId: sql`excluded.track_media_item_id`,
           manuallyMatched: sql`excluded.manually_matched`,
+          candidateIds: sql`excluded.candidate_ids`,
         },
       })
   }

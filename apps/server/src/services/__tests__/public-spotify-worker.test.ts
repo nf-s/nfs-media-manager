@@ -34,7 +34,7 @@ const mocks = vi.hoisted(() => {
     selects: new Array<unknown[]>(),
     lookUp: vi.fn(async () => {
       events.push('lookup')
-      return albumCredits
+      return { credits: albumCredits, outcomes: new Map(), unavailable: null }
     }),
   }
 })
@@ -73,7 +73,7 @@ vi.mock('../provider-response-history', () => ({
   saveProviderResponseCapture: async () => undefined,
 }))
 vi.mock('../public-spotify-album-credits', () => ({
-  lookUpListingAlbumCredits: mocks.lookUp,
+  lookUpListingAlbumAnswers: mocks.lookUp,
 }))
 vi.mock('../public-spotify-recordings', () => ({
   observeSpotifyListingRecordings: async () => {

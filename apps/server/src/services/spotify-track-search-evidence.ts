@@ -102,7 +102,7 @@ function displaySpotifyId(id: string) {
 }
 
 export async function spotifySearchRecordingEvidence(
-  tx: Transaction,
+  tx: Pick<Transaction, 'execute'>,
   id: string,
   { includeScrobbles = true }: { includeScrobbles?: boolean } = {},
 ) {
@@ -604,6 +604,26 @@ export function spotifySearchSourceReasons(
   checkSpotifySearchSource(recording, candidate, audit)
   checkSpotifySearchAlternateVersion(recording, candidate, candidates, audit)
   return audit.reasons
+}
+
+export async function withSpotifyDeclineReasons(
+  database: Pick<Transaction, 'execute'>,
+  trackId: string,
+  candidates: SpotifyTrackSearchCandidate[],
+) {
+  if (!candidates.length) return candidates
+  const source = await spotifySearchRecordingEvidence(database, trackId)
+  if (!source) return candidates
+  return candidates.map((candidate) => ({
+    ...candidate,
+    declineReasons: [
+      ...new Set(
+        spotifySearchSourceReasons(source, candidate, candidates).map(
+          (reason) => reason.code,
+        ),
+      ),
+    ].slice(0, 50),
+  }))
 }
 
 function displayIsrc(value: string | null) {

@@ -1,8 +1,8 @@
-import { sql } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { ALBUM_COLLECTION_SCAN_TASK } from '@repo/schemas/album-collections'
 import type { db } from '@/lib/db'
-import { playlistItem } from '@/schemas/db'
+import { matchReviewItem, playlistItem } from '@/schemas/db'
 import {
   observeCatalogOccurrences,
   type CatalogOccurrence,
@@ -124,24 +124,48 @@ export async function refreshStoredDiscogsAlbumMemberships(
 
   const touchedKeys = new Set(rows.flatMap(({ key }) => (key ? [key] : [])))
   const matches = await matchDiscogsListItems(tx, [...touchedKeys])
+  const manual = await tx
+    .select()
+    .from(matchReviewItem)
+    .where(
+      and(
+        eq(matchReviewItem.step, 'collection-member'),
+        inArray(matchReviewItem.sourceId, [...lists.keys()]),
+        sql`${matchReviewItem.targetId} is not null`,
+      ),
+    )
+  const chosen = new Map(
+    manual.map((item) => [
+      JSON.stringify([item.sourceId, item.sourceKey]),
+      item.targetId,
+    ]),
+  )
   const observations: CatalogOccurrence[] = []
   // Affected albums can move to a later entry when their earlier match becomes
   // ambiguous. A newly matched album may still have an earlier untouched entry.
   const exact: (typeof playlistItem.$inferInsert)[] = []
   const additions: (typeof playlistItem.$inferInsert)[] = []
   const stale: { playlistId: string; mediaItemId: string }[] = []
+  const resolved: { collectionId: string; key: string }[] = []
 
   for (const [collectionId, list] of lists) {
     const positions = new Map<string, number>()
     for (const [key, entry] of list.entries) {
       const albums = matches.get(key)
+      const choice = chosen.get(JSON.stringify([collectionId, key]))
       const albumId =
-        albums?.size === 1 ? albums.values().next().value : undefined
-      if (!albumId || (albumId === mediaItemId && !incoming.has(key))) continue
+        choice ??
+        (albums?.size === 1 ? albums.values().next().value : undefined)
+      if (
+        !albumId ||
+        (!choice && albumId === mediaItemId && !incoming.has(key))
+      )
+        continue
       positions.set(
         albumId,
         Math.min(entry.position, positions.get(albumId) ?? entry.position),
       )
+      if (!choice) resolved.push({ collectionId, key })
       if (entry.observedAlbums.has(albumId)) continue
       observations.push({
         target: { kind: 'album', id: albumId },
@@ -157,7 +181,9 @@ export async function refreshStoredDiscogsAlbumMemberships(
           page: 1,
           position: entry.position,
           details: {
-            reason: 'Matched a saved Discogs identifier.',
+            reason: choice
+              ? 'Chosen manually.'
+              : 'Matched a saved Discogs identifier.',
             sourceItem: key,
           },
         },
@@ -178,12 +204,19 @@ export async function refreshStoredDiscogsAlbumMemberships(
     }
   }
 
+  if (resolved.length)
+    await tx.execute(sql`delete from match_review_item r
+    using jsonb_to_recordset(${JSON.stringify(resolved)}::jsonb) as s("collectionId" text,key text)
+    where r.source_id=s."collectionId" and r.source_key=s.key and r.step='collection-member'
+    and r.target_id is null and r.provider='discogs'`)
   if (stale.length)
     await tx.execute(sql`
     delete from playlist_item p
     using jsonb_to_recordset(${JSON.stringify(stale)}::jsonb) as s("playlistId" text, "mediaItemId" text)
     where p.playlist_id = s."playlistId" and p.media_item_id = s."mediaItemId"
       and not p.admits_to_library
+      and not exists(select from match_review_item r where r.step='collection-member'
+        and r.source_id=p.playlist_id and r.target_id=p.media_item_id)
   `)
   for (const { rows: updates, position } of [
     { rows: exact, position: sql`excluded.position` },

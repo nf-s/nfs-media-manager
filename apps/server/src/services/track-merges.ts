@@ -18,6 +18,7 @@ import { ServerError } from '@/lib/error'
 import { albumNameKey } from '@/lib/album-import-candidates'
 import { lastfmScrobble, lastfmTrackSource, libraryTrack } from '@/schemas/db'
 import {
+  matchCandidate,
   matchIdentity,
   mediaItemSubject,
   mediaItemSubjects,
@@ -98,6 +99,7 @@ const MergeTracksSchema = z.array(
 
 const ScrobbleMatchSourcesSchema = z.array(
   z.object({
+    candidate_ids: z.array(z.string()).nullish(),
     username: z.string(),
     recording_id: z.string(),
     standalone: z.boolean(),
@@ -144,7 +146,7 @@ async function getScrobbleMatchSource(
   const [source, otherAccount] = ScrobbleMatchSourcesSchema.parse(
     (
       await tx.execute(sql`
-          select s.username, s.track_media_item_id as recording_id, selection.displayed,
+          select s.username, s.candidate_ids, s.track_media_item_id as recording_id, selection.displayed,
             (mi.source_label is not distinct from 'lastfm' and lt.spotify_track_id is null) as standalone
           from lastfm_track_source s
           join library_track lt on lt.media_item_id = s.track_media_item_id
@@ -336,6 +338,8 @@ export async function matchScrobbleTrack(
     ]
     const draft = await beginTrackChange(tx, { names })
     const target = await mediaItemSubject(tx, targetId)
+    const tied = source.candidate_ids?.slice(0, 50) ?? []
+    const subjects = await mediaItemSubjects(tx, tied)
     // An identical retry can arrive after the source row stopped showing the match.
     if (source.displayed)
       await assignScrobbleNames(
@@ -358,7 +362,21 @@ export async function matchScrobbleTrack(
           externalId: targetId,
           identity: target?.identity ?? null,
         },
-        origin: 'unspecified',
+        origin: tied.includes(targetId) ? 'stored-candidates' : 'unspecified',
+        matcher: tied.length
+          ? {
+              classification: 'ambiguous',
+              reasonCode: 'several-exact-tracks',
+              candidates: tied.map((id, index) =>
+                matchCandidate(index + 1, {
+                  ...subjects.get(id)?.identity,
+                  referenceType: 'library-track',
+                  externalId: id,
+                  reason: 'several-exact-tracks',
+                }),
+              ),
+            }
+          : null,
         details: {
           previousExternalId: source.recording_id,
           libraryChangeId: changeId,

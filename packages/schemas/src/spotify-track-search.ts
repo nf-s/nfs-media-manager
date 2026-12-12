@@ -122,6 +122,7 @@ export const SpotifyTrackSearchInputSchema =
     )
 
 export const SpotifyTrackSearchCandidateSchema = z.object({
+  declineReasons: z.array(z.string().min(1).max(100)).max(50).optional(),
   spotifyTrackId: spotifyId,
   catalogMediaItemId: trackId.optional(),
   inLibrary: z.boolean().optional(),

@@ -872,6 +872,7 @@ export function SpotifyTrackSearchCandidates({
           by={[
             candidate.artists.join(', '),
             candidate.albumName,
+            candidate.declineReasons?.join(', '),
             candidate.durationSec !== null
               ? formatTrackDuration(candidate.durationSec)
               : null,

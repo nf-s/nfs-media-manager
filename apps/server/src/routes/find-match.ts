@@ -6,6 +6,9 @@ import {
   MatchAvailabilitySchema,
   NeedsMatchPageSchema,
   NeedsMatchQuerySchema,
+  ReviewChoiceSchema,
+  ReviewTargetsPageSchema,
+  ReviewTargetsQuerySchema,
   MatchSearchInputSchema,
   MatchSearchResultSchema,
   UnresolvedMatchListSchema,
@@ -36,6 +39,10 @@ import {
   searchMatchCandidates,
 } from '@/services/find-match'
 import { listNeedsMatch, setMatchAvailability } from '@/services/match-review'
+import {
+  chooseReviewTarget,
+  listReviewTargets,
+} from '@/services/match-review-choices'
 import {
   chooseCoreMatch,
   chooseLiveRecording,
@@ -232,7 +239,67 @@ app.openapi(
     },
   }),
   async (c) =>
-    generateJsonResponse(c, await listNeedsMatch(c.req.valid('query')), 200),
+    generateJsonResponse(
+      c,
+      await listNeedsMatch(c.req.valid('query'), requireOwnerUser(c).id),
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/targets',
+    middleware: [authMiddleware()],
+    request: { query: ReviewTargetsQuerySchema },
+    responses: {
+      200: {
+        description: 'Stored library matches',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(ReviewTargetsPageSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(c, await listReviewTargets(c.req.valid('query')), 200),
+)
+
+app.openapi(
+  createRoute({
+    method: 'post',
+    path: '/choose',
+    middleware: [authMiddleware()],
+    request: {
+      body: {
+        required: true,
+        content: { 'application/json': { schema: ReviewChoiceSchema } },
+      },
+    },
+    responses: {
+      200: {
+        description: 'Recorded match',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(MatchAvailabilityResultSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      409: jsonErrorResponse('Match changed'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await chooseReviewTarget(c.req.valid('json'), requireOwnerUser(c).id),
+      200,
+    ),
 )
 
 app.openapi(

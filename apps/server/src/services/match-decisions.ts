@@ -613,7 +613,16 @@ export async function listMatchDecisions(
   query: MatchDecisionListQuery,
 ): Promise<MatchDecisionPage> {
   const { page, size, ...filters } = MatchDecisionListQuerySchema.parse(query)
+  const libraries = {
+    album: ['album', 'collection-member', 'series-member', 'scrobble-album'],
+    track: ['track', 'scrobble-track'],
+    artist: ['artist'],
+    film: ['film'],
+  }
   const where = and(
+    filters.library
+      ? inArray(matchDecision.subjectKind, libraries[filters.library])
+      : undefined,
     filters.q
       ? sql`strpos(lower(${matchDecision.subjectIdentity}->>'title'),lower(${filters.q})) > 0`
       : undefined,

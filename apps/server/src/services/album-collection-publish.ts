@@ -31,6 +31,7 @@ import {
   artist,
   catalogMediaAlias,
   catalogObservation,
+  matchReviewItem,
   mediaCredit,
   mediaItem,
   mediaItemTag,
@@ -44,6 +45,12 @@ import {
 import { readAlbumMatchRejectionsForItems } from './album-match-rejections'
 import { orderedCollectionMembers } from './album-collection-members'
 import { matchDiscogsListItems } from './discogs-list-matches'
+import { matchIdentity, matchCandidate } from './match-decisions'
+import {
+  reviewItemId,
+  storeReviewItems,
+  type ReviewItem,
+} from './match-review-items'
 import {
   matchesAlbumReleaseReference,
   readAlbumReleaseHint,
@@ -1232,6 +1239,66 @@ export async function publishAlbumCollectionScan(
   if (prior) return prior
   await claimCollection(tx, input)
 
+  const step = 'collection-member'
+  const scope = and(
+    eq(matchReviewItem.step, step),
+    eq(matchReviewItem.sourceId, collectionId),
+  )
+  const choices = await tx
+    .select({ key: matchReviewItem.sourceKey, id: mediaItem.id })
+    .from(matchReviewItem)
+    .innerJoin(mediaItem, eq(mediaItem.id, matchReviewItem.targetId))
+    .where(
+      and(
+        scope,
+        eq(mediaItem.mediaType, 'album'),
+        eq(mediaItem.inLibrary, true),
+      ),
+    )
+  const manual = new Map(choices.map((row) => [row.key, row.id]))
+  await tx
+    .delete(matchReviewItem)
+    .where(
+      and(
+        scope,
+        sql`(${matchReviewItem.targetId} is null or not exists (select from media_item m where m.id=${matchReviewItem.targetId} and m.in_library))`,
+      ),
+    )
+  const reviews: ReviewItem[] = []
+  function retain(
+    entry: GroupEntry,
+    previousId: string | null,
+    reason: string,
+    checked: { id: string; reason: string }[],
+  ) {
+    const { group, position } = entry
+    reviews.push({
+      id: reviewItemId(step, collectionId, group.externalId),
+      library: 'album',
+      provider,
+      step,
+      sourceId: collectionId,
+      sourceKey: group.externalId,
+      identity: matchIdentity({
+        title: group.title,
+        credits: group.artists,
+        year: group.year,
+      }),
+      reason,
+      previousId,
+      position,
+      jobId,
+      revision: jobId,
+      candidates: checked.slice(0, 20).map((candidate, index) =>
+        matchCandidate(index + 1, {
+          referenceType: 'library-album',
+          externalId: candidate.id,
+          reason: candidate.reason,
+        }),
+      ),
+    })
+  }
+
   if (provider === 'discogs') {
     if (first.referenceType !== 'discogs-list-item')
       throw new Error('Invalid Discogs list entry type.')
@@ -1244,8 +1311,16 @@ export async function publishAlbumCollectionScan(
     let needsReview = 0
     for (const entry of releases) {
       const ids = found.get(entry.group.externalId)
-      const id = ids?.size === 1 ? ids.values().next().value : undefined
+      const chosen = manual.get(entry.group.externalId)
+      const id =
+        chosen ?? (ids?.size === 1 ? ids.values().next().value : undefined)
       if (!id) {
+        retain(
+          entry,
+          null,
+          ids?.size ? 'several-matches' : 'no-match',
+          [...(ids ?? [])].map((id) => ({ id, reason: 'several-matches' })),
+        )
         needsReview++
         continue
       }
@@ -1264,7 +1339,9 @@ export async function publishAlbumCollectionScan(
           page: entry.page,
           position: entry.position,
           details: {
-            reason: 'Matched a saved Discogs identifier.',
+            reason: chosen
+              ? 'Chosen manually.'
+              : 'Matched a saved Discogs identifier.',
             sourceItem: entry.group.externalId,
           },
         },
@@ -1277,6 +1354,7 @@ export async function publishAlbumCollectionScan(
       reusedShadow: 0,
       needsReview,
     }
+    await storeReviewItems(tx, reviews)
     await refreshMemberships(tx, input, [...memberships.values()])
     await tx
       .update(playlist)
@@ -1387,27 +1465,40 @@ export async function publishAlbumCollectionScan(
     name: first.name,
     url: sourceUrl(input, externalId, first.name),
   }
-  await refreshMemberships(tx, input, planned)
+  const selected = new Map<string, GroupEntry & { id: string }>()
+  for (const entry of planned) {
+    const chosen = manual.get(entry.group.externalId)
+    if (!chosen && entry.decision.review)
+      retain(entry, entry.id, entry.decision.reason, entry.decision.checked)
+    const id = chosen ?? entry.id
+    if (!selected.has(id)) selected.set(id, { ...entry, id })
+  }
+  await storeReviewItems(tx, reviews)
+  await refreshMemberships(tx, input, [...selected.values()])
   const observations: CatalogOccurrence[] = planned.map(
     ({ id, origin, group, decision, representation }) => {
       const basis = discoveryCoreBasis(representation, id)
-      const outcome = known.get(id)?.inLibrary
-        ? 'matchedLibrary'
-        : known.has(id)
-          ? 'reusedShadow'
-          : 'newShadow'
+      const chosen = manual.get(group.externalId)
+      const outcome =
+        chosen || known.get(id)?.inLibrary
+          ? 'matchedLibrary'
+          : known.has(id)
+            ? 'reusedShadow'
+            : 'newShadow'
       counts[outcome]++
-      if (decision.review) counts.needsReview++
+      if (!chosen && decision.review) counts.needsReview++
       return {
-        target: { kind: 'album', id },
+        target: { kind: 'album', id: chosen ?? id },
         origin: {
           ...origin,
           details: {
             decision: outcome,
             ...(basis && { musicbrainzCore: basis }),
-            reason: decision.reason,
-            needsReview: decision.review,
-            spotifyAlbumId: decision.candidate?.spotifyId ?? null,
+            reason: chosen ? 'Chosen manually.' : decision.reason,
+            needsReview: !chosen && decision.review,
+            spotifyAlbumId: chosen
+              ? null
+              : (decision.candidate?.spotifyId ?? null),
             candidates: decision.checked.slice(0, 20),
             candidateCount: decision.checked.length,
             source: {

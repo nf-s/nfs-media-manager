@@ -453,6 +453,11 @@ function identify(
 
 /** A decision, with the held-MBID rule's outcome when that rule ran. */
 export type MusicBrainzIdPassDecided = MusicBrainzIdPassDecision & {
+  review?: {
+    title: string | null
+    artist: string | null
+    targets: MusicBrainzIdPassMatch['target'][]
+  }
   heldMbid?: MusicBrainzIdPassHeldMbidOutcome
 }
 
@@ -522,6 +527,15 @@ export function decideMusicBrainzIdPass(
       basis: null,
       identity: null,
       unresolved: found.unresolved,
+      review: {
+        title: item.title,
+        artist: item.artist,
+        targets: [
+          ...new Map(
+            resolution.matches.map(({ target }) => [target.mbid, target]),
+          ).values(),
+        ].slice(0, 20),
+      },
       evidence: [],
       selections: [],
       ...held,

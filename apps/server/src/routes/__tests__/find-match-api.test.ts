@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   search: vi.fn(),
   unresolved: vi.fn(),
   review: vi.fn(),
+  choose: vi.fn(),
   availability: vi.fn(),
   preview: vi.fn(),
   chooseCore: vi.fn(),
@@ -25,6 +26,10 @@ vi.mock('@/services/find-match', () => ({
 vi.mock('@/services/match-review', () => ({
   listNeedsMatch: mocks.review,
   setMatchAvailability: mocks.availability,
+}))
+vi.mock('@/services/match-review-choices', () => ({
+  chooseReviewTarget: mocks.choose,
+  listReviewTargets: vi.fn(),
 }))
 vi.mock('@/services/album-candidate-preview', () => ({
   previewAlbumCandidate: mocks.preview,
@@ -53,6 +58,26 @@ describe('find match API', () => {
       user: { id: 'owner', email: 'owner@example.com', role: 'admin' },
       session: { id: 'session', userId: 'owner' },
     })
+  })
+
+  it('keeps stored review targets owner-only and rejects invented choice fields', async () => {
+    const input = { id: 'entry', revision: 'one', targetId: 'album' }
+    const choose = (body: unknown) =>
+      findMatch.request('/choose', {
+        method: 'POST',
+        headers: {
+          origin: 'http://localhost:3001',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      })
+    mocks.session.mockResolvedValueOnce(null)
+    expect((await choose(input)).status).toBe(401)
+    expect((await choose({ ...input, provider: 'other' })).status).toBe(422)
+    expect(mocks.choose).not.toHaveBeenCalled()
+    mocks.choose.mockResolvedValue({ decisionId: 'chosen' })
+    expect((await choose(input)).status).toBe(200)
+    expect(mocks.choose).toHaveBeenCalledWith(input, 'owner')
   })
 
   it('requires an authenticated owner and a trusted mutation origin', async () => {

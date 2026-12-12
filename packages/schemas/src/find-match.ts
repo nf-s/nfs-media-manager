@@ -6,6 +6,7 @@ import {
 } from './common'
 import {
   MatchClassificationSchema,
+  MatchDecisionCandidatesSchema,
   MatchDecisionIdentitySchema,
 } from './match-decisions'
 import { ProviderSiteUrlSchema } from './provider'
@@ -111,7 +112,7 @@ export type UnresolvedMatchList = z.infer<typeof UnresolvedMatchListSchema>
 const reviewKind = z.enum(['album', 'film', 'artist'])
 const providerId = z.string().trim().min(1).max(100)
 export const NeedsMatchQuerySchema = PaginationQuerySchema.extend({
-  kind: reviewKind,
+  kind: MatchKindSchema,
   q: z.string().trim().min(1).max(200).optional(),
   sortBy: z
     .enum(['item', 'provider', 'reason', 'candidates', 'when'])
@@ -126,7 +127,19 @@ export const NeedsMatchPageSchema = PaginatedDataSchema(
   z.object({
     id: z.string(),
     identity: MatchDecisionIdentitySchema,
-    jobId: z.string(),
+    jobId: z.string().nullable(),
+    review: z
+      .object({
+        revision: z.string(),
+        sourceId: z.string(),
+        sourceName: z.string().nullable(),
+        scrobble: z
+          .object({ artistKey: z.string(), trackKey: z.string() })
+          .optional(),
+        target: z.enum(['album']).nullable(),
+        candidates: MatchDecisionCandidatesSchema,
+      })
+      .optional(),
     provider: z.string(),
     step: z.string(),
     outcome: MatchClassificationSchema,
@@ -143,10 +156,26 @@ export const NeedsMatchPageSchema = PaginatedDataSchema(
           .max(20),
       })
       .optional(),
-    attemptedAt: z.string().datetime(),
+    attemptedAt: z.string().datetime().nullable(),
   }),
 )
 export type NeedsMatchPage = z.infer<typeof NeedsMatchPageSchema>
+
+export const ReviewChoiceSchema = z
+  .object({
+    id: z.string().min(1).max(500),
+    revision: z.string().min(1).max(500),
+    targetId: z.string().min(1).max(500),
+  })
+  .strict()
+export type ReviewChoice = z.infer<typeof ReviewChoiceSchema>
+export const ReviewTargetsQuerySchema = PaginationQuerySchema.extend({
+  target: z.enum(['album']),
+  q: z.string().trim().min(1).max(200),
+}).strict()
+export const ReviewTargetsPageSchema = PaginatedDataSchema(
+  z.object({ id: z.string(), identity: MatchDecisionIdentitySchema }),
+)
 
 export const MatchAvailabilitySchema = z.discriminatedUnion('action', [
   z

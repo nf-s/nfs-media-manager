@@ -58,6 +58,7 @@ import {
 } from './secondary-table'
 import { MatchAvailabilityAction } from './find-match'
 import { JobMatchReview } from './job-match-review'
+import { TaskMatchReview } from './task-match-review'
 import { useConfig } from './providers'
 import { useSourceCatalog } from './provider-sources'
 import { ReadButton } from './read-button'
@@ -100,14 +101,7 @@ export function MatchViews({
       wrap
       options={[
         { value: 'diagnostics', label: 'Matches' },
-        ...(library === 'track'
-          ? []
-          : [
-              { value: 'needs', label: 'Needs match' } satisfies {
-                value: View
-                label: string
-              },
-            ]),
+        { value: 'needs', label: 'Needs match' },
         { value: 'decisions', label: 'Decisions' },
       ]}
       onChange={(next) => {
@@ -243,7 +237,11 @@ function cell(row: Row, key: string, open: () => void) {
     case 'action':
       return decision ? row.action : EMPTY_VALUE
     case 'when':
-      return formatDateTime(decision ? row.decidedAt : row.attemptedAt)
+      return decision
+        ? formatDateTime(row.decidedAt)
+        : row.attemptedAt
+          ? formatDateTime(row.attemptedAt)
+          : EMPTY_VALUE
   }
 }
 
@@ -268,7 +266,7 @@ export function MatchReview({
   const q = useDeferredValue(search.trim())
   const applied = Object.entries(filters).filter(([, value]) => value.trim())
   const params = matchReviewParams(applied)
-  params.set(decisions ? 'subjectKind' : 'kind', kind)
+  params.set(decisions ? 'library' : 'kind', kind)
   params.set('sortBy', sort.key)
   params.set('direction', sort.direction)
   if (q) params.set('q', q)
@@ -299,8 +297,8 @@ export function MatchReview({
   const artists = kind === 'artist' && !decisions
   const client = useQueryClient()
   const eligible = query.slots.flatMap(({ item }) =>
-    item && 'recordingMatch' in item && item.recordingMatch
-      ? [{ ...item, recordingMatch: item.recordingMatch }]
+    item && 'recordingMatch' in item && item.recordingMatch && item.jobId
+      ? [{ ...item, jobId: item.jobId, recordingMatch: item.recordingMatch }]
       : [],
   )
   const selection = useRowSelection(
@@ -372,6 +370,17 @@ export function MatchReview({
   const row = selected?.row
   const subject = row && ('subject' in row ? row.subject : row)
   const jobId = row && ('subject' in row ? row.matcher.jobId : row.jobId)
+  const itemId =
+    row &&
+    ('subject' in row
+      ? row.subject.kind === kind
+        ? row.subject.id
+        : row.chosen?.referenceType === 'library-' + kind
+          ? row.chosen.externalId
+          : null
+      : row.review?.target
+        ? null
+        : (row.review?.sourceId ?? row.id))
   return (
     <ResultSection
       className="browse-workspace"
@@ -524,7 +533,7 @@ export function MatchReview({
                       <TableCell>
                         <RowSelectRow
                           selection={selection}
-                          id={entry.jobId}
+                          id={entry.jobId ?? entry.id}
                           title={entry.identity.title ?? entry.provider}
                           disabled={!entry.recordingMatch || bulk.isPending}
                         />
@@ -574,15 +583,19 @@ export function MatchReview({
         >
           <div className="data-stack">
             <strong>
-              <DetailLink
-                kind={kind}
-                id={subject.id}
-                tab="sources"
-                view={{ sourceProvider: row.provider }}
-                onClick={close}
-              >
-                {identityText(subject.identity) || 'Open item'}
-              </DetailLink>
+              {itemId ? (
+                <DetailLink
+                  kind={kind}
+                  id={itemId}
+                  tab="sources"
+                  view={{ sourceProvider: row.provider }}
+                  onClick={close}
+                >
+                  {identityText(subject.identity) || 'Open item'}
+                </DetailLink>
+              ) : (
+                identityText(subject.identity)
+              )}
             </strong>
             <span className="ds-actions">
               {row.provider} · {row.step}{' '}
@@ -611,8 +624,16 @@ export function MatchReview({
             )}
             {'subject' in row ? (
               <DecisionEvidence decision={row} />
+            ) : row.review ? (
+              <TaskMatchReview
+                key={row.id + row.step + row.review.revision}
+                row={row}
+                review={row.review}
+                onClose={close}
+              />
             ) : (
-              kind !== 'track' && (
+              kind !== 'track' &&
+              row.jobId && (
                 <JobMatchReview
                   key={JSON.stringify([row.id, row.jobId])}
                   scope={{ kind, id: row.id }}

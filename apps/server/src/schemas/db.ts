@@ -2583,6 +2583,35 @@ export const matchDecision = pgTable(
   ],
 )
 
+/** Current evidence for matches without a job failure. History lives in match_decision. */
+export const matchReviewItem = pgTable(
+  'match_review_item',
+  {
+    id: text('id').primaryKey(),
+    library: text('library').notNull(),
+    provider: text('provider').notNull(),
+    step: text('step').notNull(),
+    sourceId: text('source_id').notNull(),
+    sourceKey: text('source_key').notNull(),
+    identity: jsonb('identity').$type<MatchDecisionIdentity>().notNull(),
+    reason: text('reason').notNull(),
+    candidates: jsonb('candidates').$type<MatchDecisionCandidate[]>().notNull(),
+    jobId: text('job_id'),
+    position: integer('position'),
+    previousId: text('previous_id'),
+    targetId: text('target_id'),
+    revision: text('revision').notNull(),
+    observedAt: timestamp('observed_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('match_review_item_pending_idx')
+      .on(table.library, table.observedAt)
+      .where(sql`${table.targetId} is null`),
+    index('match_review_item_source_idx').on(table.step, table.sourceId),
+    index('match_review_item_target_idx').on(table.step, table.targetId),
+  ],
+)
+
 export const musicBrainzCoreMatch = pgTable(
   'musicbrainz_core_match',
   {
@@ -2841,6 +2870,7 @@ export const lastfmTrackLink = pgTable(
 export const lastfmTrackSource = pgTable(
   'lastfm_track_source',
   {
+    candidateIds: text('candidate_ids').array(),
     username: text('username').notNull(),
     artistKey: text('artist_key').notNull(),
     trackKey: text('track_key').notNull(),

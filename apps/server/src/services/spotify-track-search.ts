@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, gt, inArray, or, sql } from 'drizzle-orm'
 import { requireTrackSelectionScope } from './catalog-scope'
+import { withSpotifyDeclineReasons } from './spotify-track-search-evidence'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
 import { checksumJson } from '@/lib/media-utils'
@@ -666,14 +667,18 @@ export async function searchSpotifyTrackInRequest(
       trackTitle: target.trackTitle,
       trackArtists: target.trackArtists,
       query: input.query,
-      candidates: unchangedKeys
-        ? [
-            ...exactItems,
-            ...items.filter(
-              ({ spotifyTrackId }) => !exactIds.has(spotifyTrackId),
-            ),
-          ]
-        : items,
+      candidates: await withSpotifyDeclineReasons(
+        tx,
+        trackId,
+        unchangedKeys
+          ? [
+              ...exactItems,
+              ...items.filter(
+                ({ spotifyTrackId }) => !exactIds.has(spotifyTrackId),
+              ),
+            ]
+          : items,
+      ),
       ...(unchangedKeys && exact
         ? { exactSpotifySnapshotId: exact.evidence.snapshotId }
         : {}),
@@ -1117,10 +1122,13 @@ export async function runSpotifyTrackSearch(
             context.jobId,
             capture,
           )
-    const candidates =
+    const candidates = await withSpotifyDeclineReasons(
+      db,
+      options.trackId,
       lookup.kind === 'isrc'
         ? results.filter(({ isrc }) => validIsrc(isrc) === lookup.value)
-        : results
+        : results,
+    )
     if (!(await context.isActive())) return { outcome: 'stopped' }
     return {
       outcome: 'complete',

@@ -55,7 +55,7 @@ export function JobMatchReview({
       </Notice>
     )
   if (query.isPending) return <Skeleton height={48} />
-  if (!lookup)
+  if (!lookup || scope.kind === 'track')
     return onClose ? (
       <Notice>This lookup is no longer unresolved.</Notice>
     ) : null

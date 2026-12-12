@@ -85,7 +85,12 @@ export function seriesMemberFromRow(row: MemberRow): SeriesMember {
     ended: row.ended,
     savedAlbumId: row.albumId,
     matchId: seriesMemberMatchId(row),
-    matchReason: row.albumId ? linkReasons[row.linkBasis ?? ''] : undefined,
+    matchReason:
+      row.albumId && row.linkRunId?.startsWith('manual-')
+        ? 'Chosen manually.'
+        : row.albumId
+          ? linkReasons[row.linkBasis ?? '']
+          : undefined,
     localTrackId: row.localTrackId ?? undefined,
     localArtistId: row.localArtistId ?? undefined,
   })

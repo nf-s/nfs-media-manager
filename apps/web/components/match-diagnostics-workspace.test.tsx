@@ -153,6 +153,13 @@ test('Needs match and Decisions keep saved evidence separate from diagnostics an
     },
   )
   assert.match(html, /Search needs match/)
+  const tracks = await render(
+    'track',
+    emptyPage,
+    new URLSearchParams({ matchView: 'needs' }),
+  )
+  assert.match(tracks, /Search needs match/)
+  assert.match(tracks, /Decisions/)
   assert.match(html, /Fixture album/)
   assert.match(html, /title-mismatch/)
   assert.match(html, /Decisions/)

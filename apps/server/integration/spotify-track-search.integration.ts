@@ -2686,7 +2686,9 @@ it('returns manual matches in one request and keeps direct and legacy results re
   await processQueuedJobs()
   expect(await getSpotifyTrackSearch(recordingId, userId)).toMatchObject({
     query: 'Older API search',
-    candidates: [{ spotifyTrackId: otherCandidateId }],
+    candidates: [
+      { spotifyTrackId: otherCandidateId, declineReasons: expect.any(Array) },
+    ],
     interactiveResults: [{ query: 'Search terms' }],
   })
 

@@ -642,6 +642,7 @@ export function spotifyMatchCandidates(
     matchCandidate(index + 1, {
       referenceType: 'track',
       externalId: candidate.spotifyTrackId,
+      reason: candidate.declineReasons?.join(', '),
       title: candidate.title,
       credits: candidate.artists,
       year: candidate.releaseDate,
@@ -690,6 +691,9 @@ export async function acceptSpotifyTrackSearch(input: AcceptanceInput) {
         origin: 'jobId' in input ? 'job-candidates' : 'search',
         matcher: {
           jobId: 'jobId' in input ? input.jobId : null,
+          reasonCode:
+            accepted.candidate.declineReasons?.[0] ??
+            (listed?.length ? 'manual-selection' : null),
           candidates: listed ? spotifyMatchCandidates(listed) : null,
         },
         details: {

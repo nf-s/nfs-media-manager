@@ -14,7 +14,9 @@ import {
 import {
   MATCH_DECISION_CANDIDATE_LIMIT,
   MatchClassificationSchema,
+  MatchDecisionCandidatesSchema,
 } from '@repo/schemas/match-decisions'
+import { taskLookups } from './match-review-tasks'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { matchDecision } from '@/schemas/db'
@@ -28,6 +30,7 @@ import {
   candidatesFromDiagnostics,
   jobMatchEvidence,
   matchIdentity,
+  matchCandidate,
   mediaItemSubject,
   mediaItemSubjects,
   recordMatchDecision,
@@ -307,7 +310,37 @@ export async function verifyBulkArtistChoice(
   return verified
 }
 
-export async function listNeedsMatch(query: NeedsMatchQuery) {
+const taskRowSchema = z.object({
+  id: z.string(),
+  title: z.string().nullable(),
+  job_id: z.string().nullable(),
+  provider: z.string(),
+  created_at: z.coerce.date().nullable(),
+  reason: z.string(),
+  candidate_count: z.coerce.number(),
+  step: z.string(),
+  source_id: z.string(),
+  revision: z.string(),
+  identity: z
+    .object({
+      title: z.string().nullable(),
+      credits: z.array(z.string()),
+      year: z.number().nullable(),
+    })
+    .nullable(),
+  source_name: z.string().nullable(),
+  candidates: z
+    .union([
+      MatchDecisionCandidatesSchema,
+      z.array(z.object({ id: z.string(), reason: z.string().optional() })),
+    ])
+    .nullable(),
+})
+const reviewRowSchema = z.union([taskRowSchema, failureSchema])
+export async function listNeedsMatch(
+  query: NeedsMatchQuery,
+  userId: string | null = null,
+) {
   const { kind, provider, reason, page, size, q, sortBy, direction } =
     NeedsMatchQuerySchema.parse(query)
   const order = {
@@ -317,18 +350,29 @@ export async function listNeedsMatch(query: NeedsMatchQuery) {
     candidates: sql`candidate_count`,
     when: sql`coalesce(finished_at,created_at)`,
   }[sortBy ?? 'when']
-  const ordering = sql`${order} ${direction === 'asc' ? sql`asc` : sql`desc`} nulls last, job_id desc, id`
+  const ordering = sql`${order} ${direction === 'asc' ? sql`asc` : sql`desc`} nulls last, job_id desc, id, step, source_name`
   const [result] = z
     .array(
       z.object({
         total: z.coerce.number(),
-        items: z.array(failureSchema).nullable(),
+        items: z.array(reviewRowSchema).nullable(),
       }),
     )
     .parse(
       (
         await db.execute(sql`
-    with failures as (${failedLookups(kind, { provider, countCandidates: sortBy === 'candidates' })}),
+    with failures as (
+      select t.*,null::timestamp finished_at, 'needs-review' outcome, null::jsonb diagnostics
+      from (${taskLookups(kind, userId)}) t
+      ${provider ? sql`where provider=${provider}` : sql``}
+      ${
+        kind === 'track'
+          ? sql``
+          : sql`union all select id,title,job_id,provider,created_at,reason,
+         ${sortBy === 'candidates' ? sql`candidate_count` : sql`0`},null,null,null,null,null,null,finished_at,outcome,diagnostics
+         from (${failedLookups(kind, { provider, countCandidates: sortBy === 'candidates' })}) f`
+      }
+    ),
     filtered as (select *
       from failures where true
         ${reason ? sql`and coalesce(reason,outcome) = ${reason}` : sql``}
@@ -338,10 +382,29 @@ export async function listNeedsMatch(query: NeedsMatchQuery) {
       ).rows,
     )
   const rows = result?.items ?? []
-  const recordings = await recordingMatches(db, kind === 'artist' ? rows : [])
+  const recordings = await recordingMatches(
+    db,
+    kind === 'artist'
+      ? rows.filter((row): row is Failure => !('step' in row))
+      : [],
+  )
   const subjects = await mediaItemSubjects(
     db,
-    kind === 'artist' ? [] : rows.map((row) => row.id),
+    kind === 'artist'
+      ? []
+      : rows.flatMap((row) => [
+          row.id,
+          ...('step' in row
+            ? (row.candidates?.flatMap((candidate) =>
+                'id' in candidate
+                  ? [candidate.id]
+                  : candidate.referenceType === 'library-album' &&
+                      candidate.externalId
+                    ? [candidate.externalId]
+                    : [],
+              ) ?? [])
+            : []),
+        ]),
   )
   const totalCount = result?.total ?? 0
   return NeedsMatchPageSchema.parse({
@@ -350,6 +413,55 @@ export async function listNeedsMatch(query: NeedsMatchQuery) {
     totalCount,
     pageCount: Math.ceil(totalCount / size),
     items: rows.map((row) => {
+      if ('step' in row) {
+        const candidates =
+          row.candidates?.map((entry, index) => {
+            if ('id' in entry)
+              return matchCandidate(index + 1, {
+                ...subjects.get(entry.id)?.identity,
+                referenceType:
+                  kind === 'album' ? 'library-album' : 'library-track',
+                externalId: entry.id,
+                reason: entry.reason ?? row.reason,
+              })
+            const identity =
+              entry.externalId && entry.referenceType === 'library-album'
+                ? subjects.get(entry.externalId)?.identity
+                : undefined
+            return { ...entry, ...identity }
+          }) ?? []
+        return {
+          id: row.id,
+          identity: row.identity
+            ? matchIdentity(row.identity)
+            : (subjects.get(row.id)?.identity ??
+              matchIdentity({ title: row.title })),
+          jobId: row.job_id,
+          provider: row.provider,
+          step: row.step,
+          outcome: 'needs-review',
+          reason: row.reason,
+          candidateCount: row.candidate_count,
+          attemptedAt: row.created_at?.toISOString() ?? null,
+          review: {
+            sourceId: row.source_id,
+            revision: row.revision,
+            sourceName: row.source_name,
+            scrobble:
+              row.step === 'scrobble-track-match'
+                ? JSON.parse(row.revision)
+                : undefined,
+            target: [
+              'series-member',
+              'collection-member',
+              'scrobble-album-link',
+            ].includes(row.step)
+              ? 'album'
+              : null,
+            candidates,
+          },
+        }
+      }
       const evidence = candidatesFromDiagnostics(row.diagnostics ?? [])
       return {
         id: row.id,

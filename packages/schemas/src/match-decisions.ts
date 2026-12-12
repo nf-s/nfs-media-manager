@@ -21,6 +21,8 @@ export const MatchDecisionSubjectKindSchema = z.enum([
   'scrobble-track',
   /** One recommendation in a track's or album's Similar tab. */
   'similar-suggestion',
+  'collection-member',
+  'series-member',
 ])
 export type MatchDecisionSubjectKind = z.infer<
   typeof MatchDecisionSubjectKindSchema
@@ -253,6 +255,7 @@ export type MatchDecision = z.infer<typeof MatchDecisionSchema>
 const filter = z.string().trim().min(1).max(200).optional()
 
 export const MatchDecisionListQuerySchema = PaginationQuerySchema.extend({
+  library: z.enum(['track', 'album', 'artist', 'film']).optional(),
   q: filter,
   sortBy: z
     .enum([

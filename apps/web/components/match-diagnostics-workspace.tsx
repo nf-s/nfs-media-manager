@@ -614,10 +614,7 @@ export default function MatchDiagnosticsWorkspace({
   library: LibraryView
 }) {
   const view = useSearchParams().get('matchView')
-  if (
-    library !== 'subscription' &&
-    (view === 'decisions' || (view === 'needs' && library !== 'track'))
-  )
+  if (library !== 'subscription' && (view === 'decisions' || view === 'needs'))
     return (
       <>
         <MatchReview key={library + view} kind={library} view={view} />

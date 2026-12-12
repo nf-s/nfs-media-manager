@@ -585,6 +585,14 @@ describe('decideMusicBrainzIdPass identification', () => {
       basis: null,
       identity: null,
       unresolved: 'ids-disagree',
+      review: {
+        title: album().title,
+        artist: album().artist,
+        targets: [
+          { entityType: 'release-group', mbid: group },
+          { entityType: 'release-group', mbid: otherGroup },
+        ],
+      },
       evidence: [],
       selections: [],
     })
@@ -645,6 +653,7 @@ describe('decideMusicBrainzIdPass identification', () => {
       ),
     )
     expect(decision.unresolved).toBe('ambiguous-name')
+    expect(decision.review?.targets).toHaveLength(2)
   })
 
   it('reports no match', () => {

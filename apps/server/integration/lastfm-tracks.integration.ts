@@ -1769,6 +1769,19 @@ describe('Last.fm tracks library', () => {
     expect(edition?.listening.total).toBe(1)
     expect(edition?.lastfmSources).toEqual([])
     const standalone = unmatched.find((item) => item.title === 'Ambiguous Song')
+    const { listNeedsMatch } = await import('@/services/match-review')
+    const ties = await listNeedsMatch({
+      kind: 'track',
+      provider: 'lastfm',
+      page: 1,
+      size: 10,
+    })
+    expect(
+      ties.items
+        .find((row) => row.id === standalone?.id)
+        ?.review?.candidates.map((c) => c.externalId)
+        .sort(),
+    ).toEqual(['editiona', 'editionb'])
     expect((await getTrackDetail(standalone?.id ?? ''))?.lastfmSources).toEqual(
       [
         {

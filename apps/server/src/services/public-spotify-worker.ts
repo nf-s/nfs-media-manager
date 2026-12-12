@@ -40,7 +40,8 @@ import {
   publicPlaylistSource,
 } from './public-playlist-source'
 import {
-  lookUpListingAlbumCredits,
+  lookUpListingAlbumAnswers,
+  type ListingAlbumAnswers,
   type ListingAlbumCredits,
 } from './public-spotify-album-credits'
 import { observeSpotifyListingRecordings } from './public-spotify-recordings'
@@ -138,6 +139,7 @@ export async function stageSpotifyListingPage(
   state: State,
   responseId: string,
   albumCredits: ListingAlbumCredits = new Map(),
+  answers?: ListingAlbumAnswers,
 ) {
   const { playlistId, provider } = options
   const observedAt = new Date()
@@ -194,6 +196,14 @@ export async function stageSpotifyListingPage(
         position: entry.position,
         details: {
           ...entry,
+          ...(answers && entry.spotifyId
+            ? {
+                creditOutcome:
+                  answers.outcomes.get(entry.spotifyId) ??
+                  answers.unavailable ??
+                  'not-checked',
+              }
+            : {}),
           artist: entry.artists.join(', ') || null,
           recordingId: null,
           version: jobId,
@@ -380,7 +390,7 @@ export async function runSpotifyListing(
     if (!(await listingRequested(db, playlistId, provider, jobId)))
       return { outcome: 'stopped', stoppedMessage: 'Playlist source changed.' }
     // Asked before the page's transaction, which holds the library's write lock.
-    const albumCredits = await lookUpListingAlbumCredits(page.entries)
+    const answers = await lookUpListingAlbumAnswers(page.entries)
     if (!page.nextCursor)
       return {
         outcome: 'complete',
@@ -394,7 +404,8 @@ export async function runSpotifyListing(
             page,
             state,
             receipt.id,
-            albumCredits,
+            answers.credits,
+            answers,
           ),
       }
     await context.checkpoint(async (tx) => {
@@ -430,7 +441,8 @@ export async function runSpotifyListing(
         page,
         state,
         receipt.id,
-        albumCredits,
+        answers.credits,
+        answers,
       )
     }, progress)
     await context.log('info', message)

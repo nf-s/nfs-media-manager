@@ -13,6 +13,7 @@ import { spotifyAlbumIdSql } from '@/lib/spotify-album-id-sql'
 import { musicBrainzLocalIdentity, providerReference } from '@/schemas/db'
 import { readAlbumMatchRejectionsForItems } from '@/services/album-match-rejections'
 import { recordTrackIsrcs } from '@/services/track-isrcs'
+import { retainIdPassReviews } from '../match-review-items'
 import {
   heldKey,
   musicBrainzIdPassNativeColumns,
@@ -571,6 +572,7 @@ export async function persistMusicBrainzIdPassDecisions(
   run: MusicBrainzIdPassRun,
 ): Promise<MusicBrainzIdPassWriteCounts> {
   const counts = emptyCounts()
+  await retainIdPassReviews(tx, decisions, run.jobId)
   const evidence = evidenceRows(decisions, run)
   for (let start = 0; start < evidence.length; start += 500) {
     const inserted = await tx
