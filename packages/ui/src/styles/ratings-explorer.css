@@ -37,6 +37,13 @@
     position: relative;
     padding: var(--ds-2) var(--ds-gutter) 0;
   }
+  /* Keep the count beside the controls when it fits, with Select all
+     matching free to wrap. The sort retains its shared minimum width. */
+  .ratings-controls + .ds-toolbar {
+    column-gap: var(--ds-1);
+    padding-inline: var(--ds-4);
+    padding-block-end: calc(var(--ds-4) - var(--ds-1) / 2);
+  }
   .ratings-views {
     display: none;
   }

@@ -654,7 +654,7 @@ test('the results start right under the header', async ({ page }, info) => {
     ? {
         '/albums': 162,
         '/films': 162,
-        '/tracks': undefined,
+        '/tracks': 180,
         '/albums/ratings': 211,
         '/films/ratings': 211,
       }
@@ -675,6 +675,13 @@ test('the results start right under the header', async ({ page }, info) => {
       const results = page.locator(selector).first()
       await expect(results).toBeVisible()
       await expect(page.locator('.ds-toolbar-count').first()).toBeVisible()
+      if (path === '/tracks')
+        await expect(
+          page.getByRole('button', {
+            name: 'Select all matching',
+            exact: true,
+          }),
+        ).toBeVisible()
       await page.evaluate(() => document.fonts.ready.then(() => undefined))
       const { top, withinWorkspace } = await results.evaluate((element) => {
         const top = element.getBoundingClientRect().top
@@ -687,36 +694,48 @@ test('the results start right under the header', async ({ page }, info) => {
       )
       if (width !== 320 && limit !== undefined)
         expect.soft(top, path).toBeLessThanOrEqual(limit)
-      if (width !== 320) continue
-      const label = await page
-        .getByRole('combobox', { name: 'Library', exact: true })
-        .evaluate((element) => {
-          const style = getComputedStyle(element)
-          if (!(element instanceof HTMLSelectElement))
-            throw new Error('Library select missing')
+      if (!phone) continue
+      const labels = await page
+        .locator('select[aria-label="Library"], select[aria-label="Page"]')
+        .evaluateAll((elements) => {
           const context = document.createElement('canvas').getContext('2d')
           if (!context) throw new Error('Canvas unavailable')
-          context.font = style.font
-          const available =
-            element.clientWidth -
-            parseFloat(style.paddingLeft) -
-            parseFloat(style.paddingRight)
-          const needed = context.measureText(
-            element.selectedOptions[0]?.text ?? '',
-          ).width
-          return {
-            available,
-            needed,
-            overflow: document.documentElement.scrollWidth - window.innerWidth,
-          }
+          return elements.map((element) => {
+            const style = getComputedStyle(element)
+            if (!(element instanceof HTMLSelectElement))
+              throw new Error('Phone navigation select missing')
+            context.font = [
+              style.fontStyle,
+              style.fontWeight,
+              style.fontSize,
+              style.fontFamily,
+            ].join(' ')
+            const available =
+              element.clientWidth -
+              parseFloat(style.paddingLeft) -
+              parseFloat(style.paddingRight)
+            const needed = context.measureText(
+              element.selectedOptions[0]?.text ?? '',
+            ).width
+            return {
+              name: element.getAttribute('aria-label'),
+              available,
+              needed,
+              overflow:
+                document.documentElement.scrollWidth - window.innerWidth,
+            }
+          })
         })
-      expect.soft(label.overflow, path).toBeLessThanOrEqual(0)
-      expect
-        .soft(label.available, `${path} library label`)
-        .toBeGreaterThanOrEqual(label.needed)
-      measured.push(
-        `${width} ${path} library label: ${label.available}px available, ${label.needed}px needed`,
-      )
+      expect.soft(labels.map(({ name }) => name)).toEqual(['Library', 'Page'])
+      for (const label of labels) {
+        expect.soft(label.overflow, path).toBeLessThanOrEqual(0)
+        expect
+          .soft(label.available, `${path} ${label.name} label`)
+          .toBeGreaterThanOrEqual(label.needed)
+        measured.push(
+          `${width} ${path} ${label.name} label: ${label.available}px available, ${label.needed}px needed`,
+        )
+      }
     }
   }
   info.annotations.push({

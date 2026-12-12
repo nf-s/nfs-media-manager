@@ -507,6 +507,13 @@
 
 /* Phone: search and its leading buttons share the first line. */
 @media (max-width: 700px) {
+  /* The panel's top border counts toward the space above the results. */
+  .app-shell:has(.shell-page-select)
+    .app-main
+    :is(.browse-column, .browse-main)
+    > .ds-toolbar {
+    padding-block-start: calc(var(--ds-4) - var(--ds-1) / 2);
+  }
   .browse-toolbar-start {
     display: flex;
     align-items: center;

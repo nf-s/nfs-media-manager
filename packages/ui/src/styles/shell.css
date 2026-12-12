@@ -227,6 +227,20 @@
     flex: none;
   }
 }
+/* At 340px the Albums label first clips beside the Page select and actions. */
+@media (max-width: 340px) {
+  .rail-head:has(.shell-page-select) {
+    gap: var(--ds-1);
+    padding-inline-start: var(--ds-2);
+  }
+  .app-shell:has(.shell-page-select) .rail-foot {
+    gap: var(--ds-1);
+    padding-inline: 0 var(--ds-2);
+  }
+  .app-shell:has(.shell-page-select) .rail-user-actions {
+    gap: var(--ds-1);
+  }
+}
 .mix-player-row {
   display: flex;
   align-items: center;
