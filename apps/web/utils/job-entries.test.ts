@@ -18,6 +18,7 @@ import {
   batchTitle,
   formatWhen,
   jobBatchHref,
+  jobResult,
   jobStatus,
   jobTitle,
   spotifyTrackSearchResult,
@@ -135,6 +136,26 @@ test('batch cells name the count and say when work resumes and what failed', () 
 test('past times read as clock time today and a date before', () => {
   assert.equal(formatWhen('2026-11-16T09:05:00', now), '09:05')
   assert.equal(formatWhen('2026-11-15T09:05:00', now), '15 Nov 2026')
+})
+
+test('generated retry times use local dates without rewriting raw evidence', () => {
+  const at = new Date(2026, 7, 15, 14, 20).toISOString()
+  const message = `Request ${at}. Retry after ${at}. Stored videos are kept; the schedule resumes the sync after ${at}.`
+  const job: Parameters<typeof jobResult>[0] = {
+    status: 'failed',
+    items: [],
+    options: {},
+    errorMessage: message,
+  }
+  assert.equal(
+    jobResult(job),
+    `Request ${at}. Retry after 15 Aug 2026 14:20. Stored videos are kept; the schedule resumes the sync after 15 Aug 2026 14:20.`,
+  )
+  assert.equal(job.errorMessage, message)
+  assert.equal(
+    jobResult({ ...job, errorMessage: `Provider is cooling down until ${at}` }),
+    'Provider is cooling down until 15 Aug 2026 14:20',
+  )
 })
 
 test('provider health identifies blocked queues and providers needing the owner', () => {

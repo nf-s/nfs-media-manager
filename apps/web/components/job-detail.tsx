@@ -39,6 +39,7 @@ import {
   EMPTY_VALUE,
   formatCount,
   formatDateTime,
+  formatRetryTimes,
   formatElapsed,
   formatUntil,
 } from '@repo/ui/lib/format'
@@ -418,7 +419,9 @@ export function JobDetail({
         <TabsContent value="overview">
           <Section flush>
             <Notice tone={tone}>
-              <span className="ops-headline">{summary.headline}</span>
+              <span className="ops-headline">
+                {formatRetryTimes(summary.headline)}
+              </span>
               {summary.code && (
                 <span className="ds-muted"> · Code {summary.code}</span>
               )}
@@ -456,7 +459,9 @@ export function JobDetail({
               </>
             )}
             {retry.variables === id && retry.isError && (
-              <Notice tone="danger">{retry.error.message}</Notice>
+              <Notice tone="danger">
+                {formatRetryTimes(retry.error.message)}
+              </Notice>
             )}
             {retryStatus.data && (
               <span className="ds-actions">
@@ -533,9 +538,15 @@ export function JobDetail({
                           {formatCount(item.attemptCount)}{' '}
                           {item.attemptCount === 1 ? 'attempt' : 'attempts'}
                         </TableCell>
-                        <TableCell title={item.message ?? undefined}>
+                        <TableCell
+                          title={
+                            item.message
+                              ? formatRetryTimes(item.message)
+                              : undefined
+                          }
+                        >
                           {item.message && item.message !== job.errorMessage
-                            ? item.message
+                            ? formatRetryTimes(item.message)
                             : EMPTY_VALUE}
                         </TableCell>
                       </TableRow>

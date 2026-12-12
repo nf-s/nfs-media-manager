@@ -4,6 +4,7 @@ import {
   formatCount,
   formatDate,
   formatItemCount,
+  formatRetryTimes,
   formatTime,
 } from '@repo/ui/lib/format'
 import { SONOVAULT_TRACK_LOOKUP_TASK } from '@repo/schemas/sonovault'
@@ -143,13 +144,14 @@ export function jobResult(
   const item = mediaItemId
     ? job.items.find((candidate) => candidate.mediaItemId === mediaItemId)
     : undefined
-  const message =
+  const message = formatRetryTimes(
     item?.message ??
-    job.errorMessage ??
-    job.items
-      .map((entry) => entry.message)
-      .filter(Boolean)
-      .join(' · ')
+      job.errorMessage ??
+      job.items
+        .map((entry) => entry.message)
+        .filter(Boolean)
+        .join(' · '),
+  )
   return item && item.status !== job.status
     ? `This item: ${item.status}${message ? ` · ${message}` : ''}`
     : message

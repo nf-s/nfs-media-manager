@@ -23,7 +23,11 @@ import { Facts, Section } from '@repo/ui/components/ds/facts'
 import { Notice, Skeleton } from '@repo/ui/components/ds/feedback'
 import { Progress } from '@repo/ui/components/ds/meter'
 import { Select } from '@repo/ui/components/ds/toolbar'
-import { formatCount, formatDateTime } from '@repo/ui/lib/format'
+import {
+  formatCount,
+  formatDateTime,
+  formatRetryTimes,
+} from '@repo/ui/lib/format'
 import { useConfig } from './providers'
 import { fetchApiData } from '@/utils/api'
 import { dispatchJobCancellation } from '@/utils/job-bulk-actions'
@@ -39,7 +43,7 @@ const ErrorMessageSchema = z.object({ message: z.string().min(1) })
 
 export function errorMessage(failure: unknown, fallback: string) {
   const parsed = ErrorMessageSchema.safeParse(failure)
-  return parsed.success ? parsed.data.message : fallback
+  return parsed.success ? formatRetryTimes(parsed.data.message) : fallback
 }
 
 /** Refreshes derived data without refetching tracks just removed by a merge. */

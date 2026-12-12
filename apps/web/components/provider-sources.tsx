@@ -36,7 +36,12 @@ import {
 } from '@repo/ui/components/ds/source'
 import { Status } from '@repo/ui/components/ds/status'
 import { Button, type ButtonFeedback } from '@repo/ui/components/ui/button'
-import { formatAge, formatDateTime, formatItemCount } from '@repo/ui/lib/format'
+import {
+  formatAge,
+  formatDateTime,
+  formatItemCount,
+  formatRetryTimes,
+} from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
 import { canCancelJob } from '@/utils/job-selection'
 import { jobDetailOptions } from '@/utils/job-data'
@@ -334,10 +339,11 @@ export function SourceHistory({
             name={`Refresh from ${formatDateTime(job.createdAt)}`}
           />
         ),
-        text:
+        text: formatRetryTimes(
           job.errorMessage ??
-          job.items.find((item) => item.message)?.message ??
-          'Refresh',
+            job.items.find((item) => item.message)?.message ??
+            'Refresh',
+        ),
       }
     }
     const { snapshot } = entry
@@ -466,7 +472,7 @@ function SourceState({
   if (!unavailable) return null
   const state = unavailableState(unavailable)
   if (!state) return null
-  return <Status state={state}>{unavailable}</Status>
+  return <Status state={state}>{formatRetryTimes(unavailable)}</Status>
 }
 
 export function ProviderSources({
