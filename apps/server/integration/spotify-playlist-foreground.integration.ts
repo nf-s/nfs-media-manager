@@ -92,10 +92,12 @@ vi.mock('@/services/spotify-oauth', async (importOriginal) => ({
   spotifyPlaylistToken: async () => 'fixture-access-token',
 }))
 
+const providerPaths: string[] = []
 let created = false
 beforeAll(async () => {
   vi.stubGlobal('fetch', async (input: string | URL | Request) => {
     const url = new URL(String(input))
+    providerPaths.push(url.pathname)
     if (url.hostname === 'accounts.spotify.com')
       return Response.json(spotifyTokenFixture)
     const id =
@@ -343,15 +345,26 @@ async function seedForeground(
       ],
     })
   const exercise = async (pendingMerge = merge()) => {
+    const before = providerPaths.length
+    const navigation = await send('catalog/spotify-album-reference', {
+      trackId,
+    })
+    expect(navigation.status).toBe(200)
+    expect(await navigation.json()).toMatchObject({
+      data: { mediaItemId: albumId },
+    })
+    expect(providerPaths).toHaveLength(before)
+
     const [playback, album] = await Promise.all([
       savePlayback(),
-      send('catalog/spotify-album-reference', { trackId }),
+      send('catalog/spotify-album-reference', { trackId, read: true }),
     ])
     expect({
       playback: playback.status,
       album: album.status,
     }).toEqual({ playback: 200, album: 200 })
     expect(await album.json()).toMatchObject({ data: { mediaItemId: albumId } })
+    expect(providerPaths.slice(before)).toContain(`/v1/albums/${releaseId}`)
     const merged = await pendingMerge
     expect(merged.status).toBe(200)
     expect(await merged.json()).toMatchObject({

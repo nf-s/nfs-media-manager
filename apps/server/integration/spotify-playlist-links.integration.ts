@@ -226,6 +226,7 @@ it('resumes an older listening checkpoint using its own capture after the playli
         username: account,
         trackMediaItemId: manualId,
         manuallyMatched: true,
+        candidateIds: null,
       })),
     ),
   )
