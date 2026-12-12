@@ -380,6 +380,14 @@ function collectionSourceCondition(
   )
 }
 
+function hasCollectionMetadata(
+  detail: typeof album | typeof film,
+  provider: string,
+) {
+  const key = `plugin.${provider}.details`
+  return sql`coalesce(${mediaItem.metadata}->${key}, ${detail.metadata}->${key})->'collections' is not null`
+}
+
 async function collectionLinks(
   mediaType: CollectionMediaType,
   collections: readonly Pick<
@@ -454,9 +462,8 @@ async function collectionLinks(
         ),
         collectionNames,
       )
-  const metadataKey = `plugin.${metadataProvider}.details`
   const hasMetadata = metadataProvider
-    ? sql`coalesce(${mediaItem.metadata}->${metadataKey}, ${detail.metadata}->${metadataKey})->'collections' is not null`
+    ? hasCollectionMetadata(detail, metadataProvider)
     : or(
         sql`${mediaItem.metadata} @? '$.*.collections'`,
         sql`${detail.metadata} @? '$.*.collections'`,
@@ -692,14 +699,34 @@ export async function collectionSourceDetails(
   return result
 }
 
+function metadataOnlyCollectionLinks(plugin: MediaProviderPlugin) {
+  // A stored-response reader or relabelled series can supply links outside metadata.
+  return !plugin.readStoredCollections && plugin.manifest.id !== 'musicbrainz'
+}
+
+/** Only send possible links to the verifier. Name, URL and uniqueness still
+ * need the same checks as a collection opened directly. */
+export function possibleLegacyAlbumCollectionSource(
+  plugin: MediaProviderPlugin,
+) {
+  if (!metadataOnlyCollectionLinks(plugin)) return undefined
+  return exists(
+    collectionMembers('album', {}).where(
+      and(
+        eq(playlistItem.playlistId, playlist.id),
+        visibleMember('album', { libraryScope: 'all' }),
+        hasCollectionMetadata(album, plugin.manifest.id),
+      ),
+    ),
+  )
+}
+
 export async function albumCollectionLinksForVerification(
   collections: Parameters<typeof collectionLinks>[1],
   plugin: MediaProviderPlugin,
 ) {
   const scope = { libraryScope: 'all' } satisfies CatalogScopeQuery
-  // A provider without a reader cannot add links from raw stored responses.
-  // MusicBrainz links can still be relabeled by collection source details.
-  if (!plugin.readStoredCollections && plugin.manifest.id !== 'musicbrainz')
+  if (metadataOnlyCollectionLinks(plugin))
     return collectionLinks('album', collections, scope, plugin.manifest.id)
   const details = await collectionSourceDetails('album', collections, scope)
   return new Map([...details].map(([id, { sourceLinks }]) => [id, sourceLinks]))

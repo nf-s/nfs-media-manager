@@ -245,6 +245,10 @@ async function legacyCollectionSourceIds(
   if (!plugin.manifest.sourceNavigation?.collectionUrlTemplate) return []
   const { verifiedLegacyAlbumCollectionIds } =
     await import('./album-collection-scan')
+  const { possibleLegacyAlbumCollectionSource } = await import('./collections')
+  const candidates = ids
+    ? inArray(playlist.id, ids)
+    : possibleLegacyAlbumCollectionSource(plugin)
   return normalizeBrowseExceptions(
     (after, size) =>
       db
@@ -258,7 +262,7 @@ async function legacyCollectionSourceIds(
         .where(
           and(
             eq(playlist.kind, 'collection'),
-            ids ? inArray(playlist.id, ids) : undefined,
+            candidates,
             after === undefined ? undefined : gt(playlist.id, after),
             sql`(nullif(${playlist.catalogProvider}, '') is null or nullif(${playlist.catalogExternalId}, '') is null)`,
             albumCollectionSourceInactive(

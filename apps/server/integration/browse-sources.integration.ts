@@ -102,6 +102,7 @@ const trackIds = Array.from(
 async function measureBrowseExceptionWork<T>(
   label: string,
   run: () => Promise<T>,
+  maxWindows?: number,
 ) {
   const work = { statements: 0, windowSizes: new Array<number>() }
   browseWork = work
@@ -112,6 +113,8 @@ async function measureBrowseExceptionWork<T>(
       `${label}: ${(performance.now() - started).toFixed(1)} ms, ${work.statements} SQL statements, ${work.windowSizes.length} candidate windows\n`,
     )
     expect(work.windowSizes.length, label).toBeGreaterThanOrEqual(5)
+    if (maxWindows !== undefined)
+      expect(work.windowSizes.length, label).toBeLessThanOrEqual(maxWindows)
     expect(
       work.windowSizes.every((size) => size === 250),
       label,
@@ -827,10 +830,62 @@ it('reads identifier-only albums and legacy collection evidence in bounded batch
     ).ids,
   ).toEqual(['exception-album-0001', 'exception-album-1001'])
 
+  // A missing item key falls back to the album. An explicit empty or malformed
+  // collection list on the item must still shadow the album's matching list.
+  await pool.query(
+    `
+    update album set metadata = jsonb_build_object($1::text, jsonb_build_object(
+      'collections', jsonb_build_array(jsonb_build_object(
+        'name', 'Synthetic exception list ' || right(media_item_id, 4), 'id', '12345'
+      ))))
+    where media_item_id in ('exception-album-0001', 'exception-album-0002', 'exception-album-0004')
+  `,
+    [`plugin.${discogsPlugin.manifest.id}.details`],
+  )
+  await pool.query(
+    `
+    update media_item set metadata = case when id = 'exception-album-0001' then '{}'::jsonb
+      else jsonb_build_object($1::text, jsonb_build_object('collections',
+        case when id = 'exception-album-0002' then '[]'::jsonb else '{}'::jsonb end)) end
+    where id in ('exception-album-0001', 'exception-album-0002', 'exception-album-0004')
+  `,
+    [`plugin.${discogsPlugin.manifest.id}.details`],
+  )
+  await pool.query('analyze media_item, album, playlist, playlist_item')
+  const mergedParams = {
+    ...listParams,
+    library: 'albums',
+    includeCollections: 'true',
+    types: JSON.stringify(['collection', 'series']),
+    size: '1',
+  }
+  const merged = PlaylistBrowseQuerySchema.parse(mergedParams)
+  const dense = await measureBrowseExceptionWork(
+    'Dense merged one-row page',
+    () => listPlaylistBrowsePage(merged, owner),
+    5,
+  )
+  expect(dense.items.map(({ id }) => id)).toEqual(['exception-list-0001'])
+
+  // Real members but no stored links. These collections belong in the directory,
+  // not in a batch sent for legacy link verification.
+  await pool.query(`
+    insert into media_item (id, slug, title, media_type, in_library)
+      values ('without-links', 'without-links', 'Synthetic unlinked album', 'album', true);
+    insert into album (media_item_id) values ('without-links');
+    insert into playlist (id, name, kind, added_to_library)
+      select 'exception-list-' || n, 'Synthetic exception list ' || n, 'collection', true
+      from generate_series(1002, 3001) n;
+    insert into playlist_item (playlist_id, media_item_id, position)
+      select 'exception-list-' || n, 'without-links', 1 from generate_series(1002, 3001) n;
+    analyze media_item, album, playlist, playlist_item;
+  `)
+
   const directoryStarted = performance.now()
   const directory = await measureBrowseExceptionWork(
     'Legacy Album Collections first page',
     () => listAlbumCollectionBrowsePage(directoryQuery),
+    5,
   )
   const directoryPageMs = performance.now() - directoryStarted
   expect(directory.items).toHaveLength(50)
@@ -844,6 +899,7 @@ it('reads identifier-only albums and legacy collection evidence in bounded batch
       await measureBrowseExceptionWork(
         'Legacy Album Collections exact count',
         () => countAlbumCollections(directoryQuery),
+        5,
       )
     ).totalCount,
   ).toBe(501)
@@ -863,4 +919,59 @@ it('reads identifier-only albums and legacy collection evidence in bounded batch
       )
     ).ids,
   ).toEqual(['exception-list-0001', 'exception-list-1001'])
+
+  const all = PlaylistBrowseQuerySchema.parse({
+    ...mergedParams,
+    eligibleOnly: undefined,
+  })
+  const unfilteredStart = performance.now()
+  const unfiltered = await listPlaylistBrowsePage(all, owner)
+  process.stdout.write(
+    `Unfiltered merged page: ${(performance.now() - unfilteredStart).toFixed(1)} ms\n`,
+  )
+  expect(unfiltered.items.map(({ id }) => id)).toEqual(['exception-list-0001'])
+  expect((await countPlaylists(all, owner)).totalCount).toBe(3001)
+  const first = await measureBrowseExceptionWork(
+    'Merged one-row page',
+    () => listPlaylistBrowsePage(merged, owner),
+    5,
+  )
+  expect(first.items.map(({ id }) => id)).toEqual(['exception-list-0001'])
+  expect(first.hasMore).toBe(true)
+  expect(
+    (
+      await measureBrowseExceptionWork(
+        'Merged exact count',
+        () => countPlaylists(merged, owner),
+        5,
+      )
+    ).totalCount,
+  ).toBe(501)
+  const selected = await resolveBrowseSelection(
+    {
+      table: 'albums/playlists',
+      query: mergedParams,
+      ranges: [
+        [0, 0],
+        [500, 500],
+      ],
+      witnesses: [],
+    },
+    owner,
+  )
+  expect(selected.ids).toEqual(['exception-list-0001', 'exception-list-1001'])
+  const preview = await previewBrowseSources(
+    BrowseSourcePreviewInputSchema.parse({
+      target: 'albums/collections',
+      ids: [
+        ...selected.ids,
+        'exception-list-0002',
+        'exception-list-0004',
+        'exception-list-3001',
+      ],
+      libraryScope: 'all',
+    }),
+    owner,
+  )
+  expect(preview.sources.flatMap(({ ids }) => ids)).toEqual(selected.ids)
 })
