@@ -942,22 +942,22 @@ test('without a confirmed Spotify link, selection stays in the table and list', 
   assert.match(row, /aria-label="Select Member 3"/)
 })
 
-test('without a confirmed Spotify link, the Grid keeps its cards with a title checkbox', () => {
+test('without a confirmed Spotify link, Grid keeps the Browse card and its title checkbox', () => {
   const grid = renderView(
     albumClient(true),
     'album',
     new URLSearchParams('view=grid&density=standard&spotifyLink=missing'),
   )
   const card = grid.slice(grid.indexOf('<article class="ds-card"'))
-  // The nested card: the checkbox beside the title link, the artists and
-  // stored position, and the duration.
   assert.match(
     card,
     /<span class="ds-cell-id">.*?Member 3<\/a>.*?<input type="checkbox" class="ds-check" aria-label="Select Member 3"/,
   )
-  assert.match(card, /Mira Kestrel · Position 3 · 2001/)
-  assert.match(card, /25:00/)
-  assert.doesNotMatch(card, /data-place="tile"/)
+  assert.match(card, /<span class="ds-play" data-place="tile">/)
+  assert.match(card, /aria-label="Play Member 3/)
+  assert.match(card, /<span class="ds-card-by">#3.*?Mira Kestrel<\/a>/)
+  assert.match(card, /<span class="ds-card-meta"><span>2001 · 25:00<\/span>/)
+  assert.match(card, /Invented Tag/)
   assert.match(grid, />Select all matching</)
 
   // Without the filter the Grid draws the Albums Browse card, without a checkbox.

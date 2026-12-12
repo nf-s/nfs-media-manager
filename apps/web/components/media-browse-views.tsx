@@ -91,6 +91,7 @@ export function MediaThumbLink({
 export function MediaCard({
   item,
   badge,
+  titleAction,
   play,
   by,
   meta,
@@ -103,6 +104,7 @@ export function MediaCard({
   item: MediaIdentity
   /** One small state badge on the artwork. */
   badge?: string
+  titleAction?: ReactNode
   /** The play group over the artwork. */
   play: ReactNode
   by: ReactNode
@@ -114,6 +116,11 @@ export function MediaCard({
   index?: number
 }) {
   const detail = mediaDetail(item)
+  const title = (
+    <CardTitle>
+      <MediaTitleLink item={item} />
+    </CardTitle>
+  )
   return (
     <Card
       data-item-index={index}
@@ -145,9 +152,14 @@ export function MediaCard({
         </MediaArt>
       }
       title={
-        <CardTitle>
-          <MediaTitleLink item={item} />
-        </CardTitle>
+        titleAction ? (
+          <span className="ds-cell-id">
+            {title}
+            {titleAction}
+          </span>
+        ) : (
+          title
+        )
       }
       by={by}
       meta={meta}

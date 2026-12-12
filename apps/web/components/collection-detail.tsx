@@ -118,11 +118,7 @@ import {
   SeriesCollectionDetail,
   useSeries,
 } from './collection-series'
-import {
-  NestedMediaCard,
-  NestedMediaCards,
-  useNestedMediaView,
-} from './nested-media-view'
+import { NestedMediaCards, useNestedMediaView } from './nested-media-view'
 import {
   SecondaryColumnFilter,
   SecondaryTableHead,
@@ -673,10 +669,6 @@ function CollectionContent({
   const sortOptions = columns.flatMap(({ sort, label }) =>
     sort ? [{ key: sort, label }] : [],
   )
-  // The coordinating chat decided the Spotify lookup's Grid keeps its old
-  // nested cards with a title checkbox, because Browse cards have no
-  // selection control.
-  const selectionCards = missingSpotify && presentation === 'grid'
   const query = useVirtualTable({
     queryKey: memberPageKey(catalogParams, roster?.id),
     pageSize: roster ? 50 : undefined,
@@ -684,7 +676,7 @@ function CollectionContent({
       view: presentation,
       mediaType,
       density,
-      tagsLine: selectionCards ? 'always' : 'above-compact',
+      tagsLine: 'above-compact',
       listHead: true,
     },
     fitDetail: !missingSpotify,
@@ -979,59 +971,9 @@ function CollectionContent({
     )
   }
 
-  /** The member as a nested card with a selection checkbox in its title. */
-  function selectionCard(row: CollectionRow) {
-    const member = seriesMemberOf(row)
-    const destination = memberDestination(row, mediaType, roster?.id)
-    return (
-      <NestedMediaCard
-        view="grid"
-        kind={destination.kind}
-        id={destination.id}
-        detailView={'view' in destination ? destination.view : undefined}
-        title={row.title}
-        artworkUrl={row.artworkUrl}
-        titleAction={
-          <RowSelectRow selection={selection} id={row.id} title={row.title} />
-        }
-        subtitle={(member
-          ? [
-              member.number && `No. ${member.number}`,
-              `Series position ${formatCount(row.position)}`,
-              member.artist,
-              row.releaseDate?.slice(0, 4),
-            ]
-          : [
-              'artists' in row ? row.artists.join(', ') : undefined,
-              `Position ${formatCount(row.position)}`,
-              row.releaseDate?.slice(0, 4),
-            ]
-        )
-          .filter(Boolean)
-          .join(' · ')}
-        metadata={
-          seriesMatch(row) ??
-          ('artists' in row
-            ? row.durationSec === null
-              ? undefined
-              : albumDuration(row.durationSec)
-            : [
-                row.runtimeMinutes === null
-                  ? undefined
-                  : formatRuntime(row.runtimeMinutes),
-                row.watched ? 'Watched' : 'Unwatched',
-              ]
-                .filter(Boolean)
-                .join(' · '))
-        }
-      />
-    )
-  }
-
   /** The member as the Albums or Films Browse card or list row. */
   function renderItem(row: CollectionRow, index: number) {
     const item = row.browseItem
-    if (selectionCards) return selectionCard(row)
     if (grid) {
       const meta = dotted([
         year(row),
@@ -1044,6 +986,15 @@ function CollectionContent({
           playing={playing(row)}
           badge={needsId(row) ? 'Needs ID' : undefined}
           play={playGroup(row, 'tile')}
+          titleAction={
+            missingSpotify && (
+              <RowSelectRow
+                selection={selection}
+                id={row.id}
+                title={row.title}
+              />
+            )
+          }
           by={dotted([...positionParts(row), creators(row) ?? <EmptyValue />])}
           meta={
             <>

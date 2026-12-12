@@ -297,7 +297,6 @@ export function NestedMediaCard({
   title,
   artworkUrl,
   detailView,
-  titleAction,
   mediaType = kind === 'film' || kind === 'subscription' ? kind : 'album',
   subtitle,
   metadata,
@@ -306,7 +305,6 @@ export function NestedMediaCard({
   kind: DetailTarget['kind']
   view: CardView
   title: string
-  titleAction?: ReactNode
   artworkUrl?: string | null
   detailView?: Record<string, string>
   mediaType?: ArtworkType
@@ -339,20 +337,12 @@ export function NestedMediaCard({
     )
   }
   const titleLink = link(title)
-  const label =
+  const heading =
     view === 'list' ? (
       <RowTitle>{titleLink}</RowTitle>
     ) : (
       <CardTitle>{titleLink}</CardTitle>
     )
-  const heading = titleAction ? (
-    <span className="ds-cell-id">
-      {label}
-      {titleAction}
-    </span>
-  ) : (
-    label
-  )
   if (view === 'list')
     return (
       <ListRow
