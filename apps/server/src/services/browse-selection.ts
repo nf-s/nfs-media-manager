@@ -224,8 +224,12 @@ export async function matchBrowseSelection({
 
 function playlistIdentity(ids: string[], table: BrowseSelectionTable) {
   const library = playlistLibrary(table)
+  // The raw union below takes its column names from this first projection.
   const saved = db
-    .select({ id: libraryPlaylist.id, title: libraryPlaylist.name })
+    .select({
+      id: libraryPlaylist.id,
+      title: sql<string>`${libraryPlaylist.name}`.as('title'),
+    })
     .from(libraryPlaylist)
     .where(
       and(

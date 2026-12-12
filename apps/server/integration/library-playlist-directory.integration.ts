@@ -214,6 +214,44 @@ describe('Playlists directory of a library', () => {
     ).toMatchObject([{ name: 'Film box', type: 'collection', itemCount: 1 }])
   })
 
+  it.each(['albums', 'films'])(
+    'returns titles in inspection order across the combined %s directory',
+    async (library) => {
+      const { listBrowseSelectionIdentities } =
+        await import('@/services/browse-selection')
+      const { items } = await directory({
+        library,
+        includeCollections: 'true',
+        libraryScope: 'all',
+        sortBy: 'name',
+        direction: 'asc',
+      })
+      const expected =
+        library === 'albums'
+          ? [
+              'Album list',
+              'Alpha imported',
+              'Bravo box',
+              'Chamber series',
+              'Quiet echo',
+              'Unlinked series',
+            ]
+          : ['Film box', 'Film night', 'Film smart']
+      const inspect = items
+        .filter((item) => expected.includes(item.name))
+        .reverse()
+      expect(names(inspect)).toEqual([...expected].reverse())
+      expect(
+        await listBrowseSelectionIdentities({
+          table: library === 'albums' ? 'albums/playlists' : 'films/playlists',
+          ids: inspect.map(({ id }) => id),
+        }),
+      ).toEqual({
+        items: inspect.map(({ id, name }) => ({ id, title: name })),
+      })
+    },
+  )
+
   it('filters series and collections with the playlist count, scope and Any/Required/Exclude rules', async () => {
     const query = {
       library: 'albums',
