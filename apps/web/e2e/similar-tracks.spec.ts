@@ -1240,10 +1240,7 @@ test('Similar tracks use the same Grid, List and Table as Tracks Browse', async 
   ).toBeVisible()
   await expect(gridCard.getByText('Unavailable', { exact: true })).toBeVisible()
   await gridTitle.click()
-  const openedTitle = page.getByRole('heading', {
-    name: 'Tidal Basin Edit',
-    exact: true,
-  })
+  const openedTitle = page.getByRole('heading', { name: /^Tidal Basin Edit\b/ })
   await expect(openedTitle).toBeVisible()
   await page.goBack()
   await expect(gridView).toHaveAttribute('aria-pressed', 'true')

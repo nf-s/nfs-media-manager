@@ -68,11 +68,15 @@ for (const [playlist, tableName] of [
     await expect(inspector).toHaveCount(0)
     await expect(table).toBeVisible()
     if (playlist === 'Late Shift') {
+      await expect(
+        page.getByRole('button', { name: 'Select all matching', exact: true }),
+      ).toHaveCount(0)
+      await boxes.first().check()
+      await bar.getByRole('button', { name: 'Select range' }).click()
       await page
-        .locator('.ds-section')
-        .filter({ has: table })
-        .getByRole('button', { name: 'Select all matching', exact: true })
-        .click()
+        .getByRole('region', { name: tableName, exact: true })
+        .evaluate((element) => (element.scrollTop = element.scrollHeight))
+      await table.locator('tr[aria-rowindex="28"] input.ds-check').click()
       // Three of the 27 entries repeat earlier tracks.
       await expect(
         bar.getByRole('button', { name: '24 selected', exact: true }),

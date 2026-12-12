@@ -598,7 +598,7 @@ test('a deep source album opens inside the app with cover and pinned evidence in
     await expect(album).toHaveAttribute('data-workspace-href', detailHref)
     if (view === 'Table') {
       await expect(members.locator('time[datetime="1981-03"]')).toHaveText(
-        '1981-03',
+        'Mar 1981',
       )
     }
     const cover = members.locator(`img[src="${seriesArtwork}"]`)
@@ -608,10 +608,10 @@ test('a deep source album opens inside the app with cover and pinned evidence in
     await expect(
       source.getByRole('heading', { name: lastSeriesTitle, exact: true }),
     ).toBeVisible()
-    await expect(
-      source.getByText('The Studio Quartet', { exact: true }),
-    ).toBeVisible()
+    await expect(source.getByText(/by The Studio Quartet/)).toBeVisible()
+    await source.getByRole('tab', { name: 'Overview', exact: true }).click()
     await expect(source.getByText('500', { exact: true })).toBeVisible()
+    await source.getByRole('tab', { name: 'Sources', exact: true }).click()
     await expect(
       source.getByText(seriesRevision, { exact: true }),
     ).toBeVisible()
@@ -637,6 +637,7 @@ test('a deep source album opens inside the app with cover and pinned evidence in
   await expect(
     page.getByRole('heading', { name: lastSeriesTitle, exact: true }),
   ).toBeVisible()
+  await page.getByRole('tab', { name: 'Sources', exact: true }).click()
   await expect(
     page.getByText('Fixture Core album type', { exact: true }),
   ).toBeVisible()
