@@ -185,6 +185,7 @@ export async function getArtist(
       albumCount: sql<number>`count(*) filter (where ${credits.mediaType} = 'album' and ${credits.inLibrary})::int`,
       trackCount: sql<number>`count(*) filter (where ${credits.mediaType} = 'track' and ${credits.inLibrary})::int`,
       heardTrackCount: sql<number>`count(*) filter (where ${credits.inLibrary} and ${credits.scrobbleCount} > 0)::int`,
+      outsideAlbumCount: sql<number>`count(*) filter (where ${credits.mediaType} = 'album' and not ${credits.inLibrary})::int`,
       outsideTrackCount: sql<number>`count(*) filter (where ${credits.mediaType} = 'track' and not ${credits.inLibrary})::int`,
       playlistCount: artistAppearancePlaylistCount(
         id,
