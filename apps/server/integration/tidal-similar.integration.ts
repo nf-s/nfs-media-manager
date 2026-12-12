@@ -1072,6 +1072,7 @@ describe('TIDAL similar items in the request, with offline HTTP', () => {
     const saved = await getTidalSimilar(input)
     expect(saved.job?.status).toBe('succeeded')
     expect(saved.readAt).not.toBeNull()
+    expect(saved.savedReadCreatedAt).toBe(saved.job?.createdAt)
     if (!saved.job) throw new Error('Expected a completed read')
     await databaseClient.delete(schema.tidalSimilar)
     const latest = eq(schema.scrapeJob.id, saved.job.jobId)

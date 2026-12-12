@@ -601,12 +601,13 @@ test('a failed refresh leaves the saved list and its failed lookup available', a
     jobId: 'saved-lookup',
     status: 'failed',
     errorMessage: 'Lookup unavailable',
-    createdAt: saved,
+    createdAt: '2026-08-14T23:59:59.000Z',
     finishedAt: saved,
   }
   await changeLastfmList(page, seeds.lookups, (similar) => ({
     ...similar,
     readAt: saved,
+    savedReadCreatedAt: '2026-08-14T23:59:58.000Z',
     job: {
       ...failure,
       jobId: 'failed-refresh',

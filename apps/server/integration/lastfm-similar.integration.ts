@@ -301,6 +301,7 @@ it('reads one page in the request, stores it with its response and maps it to li
   expect(url?.searchParams.get('track')).toBe('Seed Song')
   expect(result.job?.status).toBe('succeeded')
   expect(result.readAt).not.toBeNull()
+  expect(result.savedReadCreatedAt).toBe(result.job?.createdAt)
   expect(result.response?.jobId).toBe(result.job?.jobId)
   const [stored] = await fixture
     .select()

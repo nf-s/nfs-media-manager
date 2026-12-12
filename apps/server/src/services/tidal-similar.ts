@@ -339,6 +339,7 @@ async function similarTarget(
       items: tidalSimilar.items,
       readAt: tidalSimilar.readAt,
       savedJobId: tidalSimilar.scrapeJobId,
+      savedReadCreatedAt: scrapeJob.createdAt,
       readOptions: scrapeJob.options,
     })
     .from(mediaItem)
@@ -378,6 +379,7 @@ async function similarTarget(
     title: target.title.trim(),
     id,
     savedJobId: target.savedJobId,
+    savedReadCreatedAt: target.savedReadCreatedAt,
     tidalId: source?.tidalId ?? null,
     source,
     items: items.success ? items.data : [],
@@ -1716,6 +1718,7 @@ async function readTidalSimilar(
     lookupJob,
     lookupJobs,
     readAt: target.readAt?.toISOString() ?? null,
+    savedReadCreatedAt: target.savedReadCreatedAt?.toISOString(),
     source: target.readSource,
     items: visibleItems,
   })

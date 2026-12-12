@@ -655,13 +655,14 @@ test('a failed refresh keeps failed lookup indicators for the displayed list onl
   const later = new Date(Date.parse(saved) + 60_000).toISOString()
   const values = {
     readAt: saved,
+    savedReadCreatedAt: new Date(Date.parse(saved) - 2_000).toISOString(),
     job: { ...job('failed'), createdAt: later, finishedAt: later },
     lookupJobs: {
       sonovault: job('failed'),
       spotify: {
         ...job('failed'),
         jobId: 'saved-lookup',
-        createdAt: saved,
+        createdAt: new Date(Date.parse(saved) - 1_000).toISOString(),
         finishedAt: saved,
       },
     },

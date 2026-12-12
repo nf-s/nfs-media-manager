@@ -362,8 +362,10 @@ async function storedPage(database: Reader, id: string) {
       items: tidalSimilar.items,
       readAt: tidalSimilar.readAt,
       jobId: tidalSimilar.scrapeJobId,
+      savedReadCreatedAt: scrapeJob.createdAt,
     })
     .from(tidalSimilar)
+    .leftJoin(scrapeJob, eq(scrapeJob.id, tidalSimilar.scrapeJobId))
     .innerJoin(mediaItem, eq(mediaItem.id, tidalSimilar.mediaItemId))
     .where(
       and(
@@ -379,6 +381,7 @@ async function storedPage(database: Reader, id: string) {
     items: items.success ? items.data : [],
     readAt: row.readAt,
     jobId: row.jobId,
+    savedReadCreatedAt: row.savedReadCreatedAt,
   }
 }
 
@@ -538,6 +541,7 @@ async function readLastfmSimilar(
     lookupJob,
     lookupJobs,
     readAt: page?.readAt.toISOString() ?? null,
+    savedReadCreatedAt: page?.savedReadCreatedAt?.toISOString(),
     response:
       page?.jobId && responseId ? { jobId: page.jobId, responseId } : null,
     items,

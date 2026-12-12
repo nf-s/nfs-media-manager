@@ -312,16 +312,19 @@ const LOOKUP_NAMES = {
  * Keep its lookup failures until a new read replaces the list.
  */
 export function SimilarLookups({
-  lookups,
-  read,
-  readAt,
+  similar: { lookupJobs: lookups, job: read, readAt, savedReadCreatedAt },
 }: {
-  lookups: SimilarLookupJobs
-  read: TidalSimilarJob | null
-  readAt: string | null
+  similar: Pick<
+    TidalSimilar | LastfmSimilar,
+    'lookupJobs' | 'job' | 'readAt' | 'savedReadCreatedAt'
+  >
 }) {
+  // A read can queue its lookups before the list is saved at readAt.
   const start =
-    read?.status === 'succeeded' ? read.createdAt : (readAt ?? read?.createdAt)
+    savedReadCreatedAt ??
+    (read?.status === 'succeeded'
+      ? read.createdAt
+      : (readAt ?? read?.createdAt))
   const since = start ? Date.parse(start) : null
   const items = (['sonovault', 'spotify'] as const).flatMap((step) => {
     const job = lookups[step]
@@ -1817,7 +1820,7 @@ export function SimilarBody({
       <LibraryAdditionFailures
         mutationKey={['add-similar', kind, similar.itemId]}
       />
-      <SimilarLookups lookups={similar.lookupJobs} read={job} readAt={readAt} />
+      <SimilarLookups similar={similar} />
       {kind === 'track' ? (
         <SimilarTrackBrowser
           items={items}
@@ -2070,7 +2073,7 @@ export function LastfmSimilarBody({
       {job?.status === 'failed' && job.errorMessage && (
         <Notice tone="danger">{job.errorMessage}</Notice>
       )}
-      <SimilarLookups lookups={similar.lookupJobs} read={job} readAt={readAt} />
+      <SimilarLookups similar={similar} />
       <SimilarTrackBrowser
         source="lastfm"
         items={items}
