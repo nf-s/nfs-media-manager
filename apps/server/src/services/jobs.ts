@@ -7,6 +7,7 @@ import {
   JobScopeSchema,
   JobListQuerySchema,
   JobActivitySchema,
+  JobCountQuerySchema,
   JobActivityStageSchema,
   getJobActivityStage,
   getJobDismissal,
@@ -4311,9 +4312,29 @@ async function countedJobs(query: JobListQuery) {
   return { where, totalCount: count?.count ?? 0 }
 }
 
-export async function countJobs(input: z.input<typeof JobListQuerySchema>) {
-  const { totalCount } = await countedJobs(JobListQuerySchema.parse(input))
-  return { totalCount }
+export async function countJobs(input: z.input<typeof JobCountQuerySchema>) {
+  const scope = JobCountQuerySchema.parse(input)
+  if (!scope.providers.length && !scope.batchId && !scope.q) {
+    const { totalCount } = await countedJobs(
+      JobListQuerySchema.parse({ ...scope, status: 'waiting' }),
+    )
+    return { waiting: totalCount }
+  }
+  const queue = await waitingQueue()
+  const [counts] = await db
+    .select({
+      waiting: sql<number>`count(*) filter (where ${waitingJobs(queue)})::int`,
+      running: sql<number>`count(*) filter (where ${scrapeJob.status} = 'running')::int`,
+      attention: sql<number>`count(*) filter (where ${jobsNeedingAttention()})::int`,
+    })
+    .from(scrapeJob)
+    .where(
+      and(
+        inArray(scrapeJob.status, ['queued', 'running', 'failed', 'cancelled']),
+        jobListWhere(JobListQuerySchema.parse(scope)),
+      ),
+    )
+  return counts ?? { waiting: 0, running: 0, attention: 0 }
 }
 
 export async function listJobs(

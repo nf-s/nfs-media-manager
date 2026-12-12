@@ -41,23 +41,29 @@ test('Jobs counts held jobs by library and reuses the filtered table total', asy
           libraries: ['album', 'film'].map((mediaType) => ({
             mediaType,
             queued: mediaType === 'album' ? 3 : 0,
-            running: 0,
-            failed: 0,
+            running: mediaType === 'album' ? 2 : 0,
+            failed: mediaType === 'album' ? 2 : 0,
             imports: 0,
           })),
         },
       },
     }),
   )
-  await page.route('**/api/v1/scrape/jobs/count?*', (route) => {
+  await page.route('**/api/v1/scrape/jobs/counts?*', (route) => {
     const params = new URL(route.request().url()).searchParams
-    counts.push(`${params.get('mediaType')}:${params.get('status')}`)
+    counts.push(params.toString())
+    const data = params.has('providers')
+      ? { waiting: 1, running: 1, attention: 1 }
+      : { waiting: 2 }
     return route.fulfill({
-      json: { statusCode: 200, message: 'OK', data: { totalCount: 2 } },
+      json: { statusCode: 200, message: 'OK', data },
     })
   })
   await page.route('**/api/v1/scrape/jobs?*', (route) => {
-    const items = ['first', 'second'].map((id) => ({
+    const filtered = new URL(route.request().url()).searchParams.has(
+      'providers',
+    )
+    const items = (filtered ? ['first'] : ['first', 'second']).map((id) => ({
       ...queuedJob(id),
       options: { batchId: 'held' },
       waiting: {
@@ -85,7 +91,7 @@ test('Jobs counts held jobs by library and reuses the filtered table total', asy
     .getByRole('button', { name: /^Waiting/ })
   await page.goto('/jobs?mediaType=album')
   await expect(waiting).toContainText('2')
-  expect(counts).toEqual(['album:waiting'])
+  expect(counts).toEqual(['mediaType=album'])
   await waiting.click()
   await expect(waiting).toHaveAttribute('aria-pressed', 'true')
   await expect(page.locator('.ops-toolbar-line [role="status"]')).toContainText(
@@ -95,7 +101,26 @@ test('Jobs counts held jobs by library and reuses the filtered table total', asy
   await expect(waiting).toContainText('2')
   await page.goto('/jobs?mediaType=film')
   await expect(waiting).toContainText('0')
-  expect(counts).toEqual(['album:waiting'])
+  expect(counts).toEqual(['mediaType=album'])
+  await page.goto(
+    '/jobs?mediaType=album&provider=fixture-paused&q=first&batchId=held',
+  )
+  await expect(waiting).toContainText('1')
+  for (const name of [/^Running/, /^Needs attention/]) {
+    await expect(
+      page.locator('.ops-toolbar-line').getByRole('button', { name }),
+    ).toContainText('1')
+  }
+  await waiting.click()
+  await expect(waiting).toHaveAttribute('aria-pressed', 'true')
+  await expect(waiting).toContainText('1')
+  expect(counts).toHaveLength(2)
+  expect(Object.fromEntries(new URLSearchParams(counts[1]))).toEqual({
+    mediaType: 'album',
+    providers: '["fixture-paused"]',
+    q: 'first',
+    batchId: 'held',
+  })
 })
 
 test('System keeps the rail on Tracks and the Tags library in its own links', async ({

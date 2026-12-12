@@ -213,7 +213,11 @@ export function JobsTable({
 }: {
   provider?: string
   /** Toolbar controls after the search, such as the Jobs status toggles. */
-  controls?: (disabled: boolean, total: number | undefined) => ReactNode
+  controls?: (
+    disabled: boolean,
+    total: number | undefined,
+    scope: Record<string, string>,
+  ) => ReactNode
   /** Queued jobs across the list, added to the count. */
   queued?: number
 }) {
@@ -306,13 +310,17 @@ export function JobsTable({
               ? item.mediaTypes.some((kind) => kind === library)
               : item.surface === 'provider',
   )
-  const filters = {
+  const scope = {
     ...(library ? { mediaType: library } : {}),
+    ...(selectedProviders.length ? { providers: providersKey } : {}),
+    ...(deferredQuery ? { q: deferredQuery } : {}),
+    ...(batchId ? { batchId } : {}),
+  }
+  const filters = {
+    ...scope,
     sortBy,
     direction,
     statuses: statusesKey,
-    providers: providersKey,
-    ...(deferredQuery ? { q: deferredQuery } : {}),
   }
   const jobsKey = [
     'jobs',
@@ -380,7 +388,6 @@ export function JobsTable({
     loadPage: (page, size, signal): Promise<JobPage | JobEntryPage> => {
       const params = new URLSearchParams({
         ...filters,
-        ...(batchId ? { batchId } : {}),
         page: String(page),
         size: String(size),
       })
@@ -977,7 +984,11 @@ export function JobsTable({
           }}
         />
         <div className="ops-toolbar-line">
-          {controls?.(bulkPending, jobs.hasTotal ? jobs.total : undefined)}
+          {controls?.(
+            bulkPending,
+            jobs.hasTotal ? jobs.total : undefined,
+            scope,
+          )}
           {!provider && (
             <Select
               aria-label="Library"

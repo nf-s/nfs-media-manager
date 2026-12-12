@@ -6,10 +6,10 @@ import Link from 'next/link'
 import { useQuery } from '@tanstack/react-query'
 import { useSearchParams } from 'next/navigation'
 import { Layers } from 'lucide-react'
-import { BrowseCountSchema } from '@repo/schemas/browse'
 import type { ProviderOverviewItem } from '@repo/schemas/provider'
 import {
   JobActivitySchema,
+  JobCountsSchema,
   JobListQuerySchema,
   type JobStatusFilter,
 } from '@repo/schemas/job'
@@ -134,7 +134,6 @@ export function useJobsSummary() {
     : activity.data
   const providers = scopedProviders(overview.data?.providers ?? [], scope)
   return {
-    library,
     queued: counts?.queued,
     running: counts?.running,
     attention: counts?.failed,
@@ -148,10 +147,12 @@ export function useJobsSummary() {
  */
 export function JobsStatusControls({
   summary,
+  scope,
   disabled,
   total,
 }: {
   summary: ReturnType<typeof useJobsSummary>
+  scope: Record<string, string>
   disabled?: boolean
   total: number | undefined
 }) {
@@ -161,26 +162,29 @@ export function JobsStatusControls({
   const active = statuses.length === 1 ? statuses[0] : undefined
   // The provider overview spans libraries and cannot see individual holds.
   // Reuse the active table's count and skip the extra read on an idle queue.
-  const { library, queued } = summary
-  const waiting = useQuery({
-    queryKey: ['jobs', 'waiting-count', library],
+  const { queued, running, attention } = summary
+  const filtered = Boolean(scope.providers || scope.q || scope.batchId)
+  const readCounts = useQuery({
+    queryKey: ['jobs', 'counts', scope],
     queryFn: ({ signal }) => {
-      const filters = new URLSearchParams({ status: 'waiting' })
-      if (library) filters.set('mediaType', library)
       return fetchApiData(
         apiBaseUrl,
-        `/api/v1/scrape/jobs/count?${filters}`,
-        BrowseCountSchema,
+        `/api/v1/scrape/jobs/counts?${new URLSearchParams(scope)}`,
+        JobCountsSchema,
         { signal },
       )
     },
-    enabled: active !== 'waiting' && Boolean(queued),
+    enabled:
+      (active !== 'waiting' && Boolean(queued)) ||
+      (filtered &&
+        ((active !== 'running' && Boolean(running)) ||
+          (active !== 'attention' && Boolean(attention)))),
     refetchInterval: 60_000,
   })
   const counts = {
-    running: summary.running,
-    waiting: queued ? waiting.data?.totalCount : queued,
-    attention: summary.attention,
+    running: filtered && running ? readCounts.data?.running : running,
+    waiting: queued ? readCounts.data?.waiting : queued,
+    attention: filtered && attention ? readCounts.data?.attention : attention,
   }
   return (
     <>

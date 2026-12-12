@@ -137,6 +137,20 @@ export const JobListQuerySchema = z.object({
   size: z.coerce.number().int().positive().max(100).default(25),
 })
 
+export const JobCountQuerySchema = JobListQuerySchema.pick({
+  mediaType: true,
+  providers: true,
+  batchId: true,
+  q: true,
+})
+
+/** Library activity already supplies Running and Needs attention without narrower filters. */
+export const JobCountsSchema = z.object({
+  waiting: z.number().int().nonnegative(),
+  running: z.number().int().nonnegative().optional(),
+  attention: z.number().int().nonnegative().optional(),
+})
+
 export const JobItemSchema = z.object({
   id: z.string(),
   mediaItemId: z.string().nullable(),

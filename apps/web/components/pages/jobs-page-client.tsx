@@ -11,9 +11,10 @@ export default function JobsPageClient() {
   return (
     <JobsTable
       queued={summary.queued}
-      controls={(disabled, total) => (
+      controls={(disabled, total, scope) => (
         <JobsStatusControls
           summary={summary}
+          scope={scope}
           disabled={disabled}
           total={total}
         />

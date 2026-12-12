@@ -1,6 +1,5 @@
 import { createRoute, type OpenAPIHono } from '@hono/zod-openapi'
 import { z } from 'zod'
-import { BrowseCountSchema } from '@repo/schemas/browse'
 import {
   CreateJobSchema,
   BulkRetryJobsSchema,
@@ -16,6 +15,8 @@ import {
   JobEntryPageSchema,
   JobListQuerySchema,
   JobActivitySchema,
+  JobCountQuerySchema,
+  JobCountsSchema,
   EnrichmentResultSchema,
   RefreshFilmsSchema,
   RefreshPreviewSchema,
@@ -420,15 +421,15 @@ app.openapi(
 app.openapi(
   createRoute({
     method: 'get',
-    path: '/count',
+    path: '/counts',
     middleware: [authMiddleware()],
-    request: { query: JobListQuerySchema },
+    request: { query: JobCountQuerySchema },
     responses: {
       200: {
-        description: 'Individual jobs matching the list filters',
+        description: 'Individual job counts for the status toggles',
         content: {
           'application/json': {
-            schema: createResponseSchema(BrowseCountSchema),
+            schema: createResponseSchema(JobCountsSchema),
           },
         },
       },

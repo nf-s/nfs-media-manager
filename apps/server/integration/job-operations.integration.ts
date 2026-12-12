@@ -378,12 +378,19 @@ describe('why queued jobs wait', () => {
   })
 
   it('counts individual waiting jobs in the selected library without loading a page', async () => {
-    const { countJobs, listJobs } = await import('@/services/jobs')
+    const { countJobs, listJobs, getJobActivity } =
+      await import('@/services/jobs')
     const { withDispatchStatusReader } =
       await import('@/services/dispatch-status')
     await seedJob('allowed', 'fixture-selected', 'queued')
     await seedJob('held', 'fixture-selected', 'queued')
-    await seedJob('album', 'fixture-paused', 'queued')
+    await seedJob('album', 'fixture-paused', 'queued', { batchId: 'scope' })
+    for (const status of ['running', 'failed'] as const) {
+      await seedJob('album-' + status, 'fixture-paused', status, {
+        batchId: 'scope',
+      })
+      await seedJob('other-' + status, 'fixture-selected', status)
+    }
     await seedJob('film', 'fixture-paused', 'queued', { mediaType: 'film' })
 
     await withDispatchStatusReader(
@@ -409,16 +416,30 @@ describe('why queued jobs wait', () => {
         const page = await listJobs(query)
         const pageStatements = statements
         statements = 0
-        const count = await countJobs(query)
+        const count = await countJobs({ mediaType: 'album' })
         expect(statements).toBeLessThan(pageStatements)
         expect(page.totalCount).toBe(2)
-        expect(count.totalCount).toBe(page.totalCount)
-        expect(
-          await countJobs({ status: 'waiting', mediaType: 'film' }),
-        ).toEqual({ totalCount: 1 })
-        expect(await countJobs({ statuses: ['waiting'] })).toEqual({
-          totalCount: 3,
-        })
+        expect(count.waiting).toBe(page.totalCount)
+        expect(await countJobs({ mediaType: 'film' })).toEqual({ waiting: 1 })
+        expect(await countJobs({})).toEqual({ waiting: 3 })
+        const activity = (await getJobActivity()).libraries.find(
+          (row) => row.mediaType === 'album',
+        )
+        expect(activity).toMatchObject({ running: 2, failed: 2 })
+        for (const filter of [
+          { providers: ['fixture-paused'] },
+          { q: 'album' },
+          { batchId: 'scope' },
+        ]) {
+          statements = 0
+          const counts = await countJobs({ ...filter, mediaType: 'album' })
+          expect(statements).toBeLessThan(pageStatements)
+          expect(counts).toEqual({ waiting: 1, running: 1, attention: 1 })
+          for (const status of ['waiting', 'running', 'attention'] as const) {
+            const scoped = await listJobs({ ...query, ...filter, status })
+            expect(counts).toMatchObject({ [status]: scoped.totalCount })
+          }
+        }
       },
     )
     expect(network).not.toHaveBeenCalled()
