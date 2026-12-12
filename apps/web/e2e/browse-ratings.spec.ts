@@ -785,6 +785,7 @@ test('the carried selection is intersected with the arriving results in both dir
 test('the shared query and carried selection stay in their own workspace tab', async ({
   page,
 }) => {
+  test.setTimeout(120_000)
   const failures = watchFailures(page)
   await page.goto('/albums?q=a')
   await browseView(page, 'Table').click()
@@ -806,6 +807,18 @@ test('the shared query and carried selection stay in their own workspace tab', a
   await expect(selected(page, 1)).toBeVisible()
   await goToLibraryPage(page, 'Ratings')
   await expect.poll(() => sharedQuery(page).q).toBe('a')
+  await expect(selected(page, 1)).toBeVisible()
+  await goToLibraryPage(page, 'Browse')
+  await expect(selected(page, 1)).toBeVisible()
+
+  await page.evaluate('window.next.router.push("/search")')
+  await expect(page).toHaveURL(/\/search$/)
+  await page.evaluate('window.next.router.push("/albums?q=a&view=table")')
+  await expect(page).toHaveURL(/\/albums\?q=a&view=table$/)
+  await expect(
+    page.locator('table tbody tr[data-item-index]').first(),
+  ).toBeVisible()
+  await expect(selected(page, 1)).toHaveCount(0)
   expect(failures).toEqual([])
 })
 

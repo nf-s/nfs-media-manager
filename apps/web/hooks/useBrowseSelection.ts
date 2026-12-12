@@ -24,7 +24,6 @@ import {
   sharedBrowseIdentity,
 } from '@/utils/shared-browse'
 import { WorkspaceBrowseNavigation } from '@/components/workspace-tab-context'
-import { locationHref } from '@/utils/workspace-tabs'
 
 type Evidence = { ids: string[]; titles?: Record<string, string> }
 
@@ -149,10 +148,14 @@ export function useBrowseSelection({
   const [arrival] = useState(() => {
     if (!carry) return null
     const tab = restored.current
+    const destination = tab && new URL(tab.href, 'https://media.invalid')
+    // The route can render before the browser commits the tab switch.
     return carriedSelection(
       tabId,
       carry.page,
-      tab?.id === tabId && tab.href === locationHref(),
+      tab?.id === tabId &&
+        destination?.pathname === '/' + carry.page &&
+        destination.searchParams.toString() === carry.search.toString(),
     )
   })
   const arrived = useRef(false)
@@ -393,20 +396,6 @@ export function useBrowseSelection({
     replaceCurrent.current = replace
   })
   useEffect(() => {
-    // The other page of the library takes over this selection.
-    if (!carry?.ready || !ownsPage()) return
-    carrySelection(tabId, carry.page, {
-      identity,
-      shared: sharedBrowseIdentity(carry.page, carry.search),
-      request,
-      ranges: state.ranges,
-      children: state.children,
-      witnesses: state.witnesses,
-      knownIds: knownIds(state) ?? new Map(),
-      matching: whole,
-    })
-  })
-  useEffect(() => {
     // The selection made on the other page arrives once this page shows the
     // settings it remembers, under the same shared query and before any
     // choice made here.
@@ -432,6 +421,22 @@ export function useBrowseSelection({
       return
     }
     arriving.current = started.identity
+  })
+  useEffect(() => {
+    if (!carry?.ready || !ownsPage()) return
+    // The tab may have restored its selection in the effect above.
+    const selection = current.current.selection
+    carrySelection(tabId, carry.page, {
+      identity,
+      shared: sharedBrowseIdentity(carry.page, carry.search),
+      request,
+      ranges: selection.ranges,
+      children: selection.children,
+      witnesses: selection.witnesses,
+      knownIds: knownIds(selection) ?? new Map(),
+      matching:
+        selection.matching && countBrowsePositions(selection.ranges) === total,
+    })
   })
   useEffect(() => {
     // It needs this page's count: Select all matching selects this page's
