@@ -3,6 +3,7 @@ import { requireTrackSelectionScope } from './catalog-scope'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
 import { checksumJson } from '@/lib/media-utils'
+import type { JsonValue } from '@repo/schemas/common'
 import { EnrichmentResultSchema, JobScopeSchema } from '@repo/schemas/job'
 import {
   TRACK_RECORDING_LOOKUP_SOURCE,
@@ -87,6 +88,7 @@ import {
   spotifySearchRecordingId,
   spotifyTrackSearchHistory,
   trackMatchesSpotifySearchFreshness,
+  tracksNeedingSpotifyMatchIds,
 } from './track-match-diagnostics'
 import {
   lookupTrackRecordingEvidence,
@@ -283,24 +285,22 @@ async function needsMatch(
   return (await listTracksNeedingSpotifyMatch(database, [trackId])).length > 0
 }
 
-const KeyEvidenceSchema = z.object({
+const SpotifyKeyEvidenceSchema = z.object({
   override: z.string().nullable(),
   accepted: z.array(z.string()),
   rejected: z.array(z.string()),
+})
+const KeyEvidenceSchema = SpotifyKeyEvidenceSchema.extend({
   isrcs: z.array(z.string().nullable()),
   rejectedIsrcs: z.array(z.string()),
   coreDismissed: z.boolean(),
   lookupKey: TrackRecordingLookupKeySchema,
 })
 
-async function readKeyEvidence(
-  database: Pick<typeof db, 'execute'>,
-  trackId: string,
-) {
+function spotifyKeyEvidenceColumns() {
   const referenceType = sql`((r.provider='spotify' and r.reference_type=any(${sql.param(spotifyTrackReferenceTypes)}::text[]))
     or (r.provider='sonovault' and r.reference_type='spotify-track'))`
-  const result = await database.execute(sql`
-    select
+  return sql`
       (select btrim(o.external_id) from provider_reference_override o
         where o.media_item_id=lt.media_item_id and o.provider='spotify'
           and o.reference_type=any(${sql.param(spotifyTrackReferenceTypes)}::text[])
@@ -317,7 +317,15 @@ async function readKeyEvidence(
       ) eligible where id is not null order by id) as accepted,
       array(select distinct btrim(r.external_id) from provider_reference r
         where r.media_item_id=lt.media_item_id and ${referenceType}
-          and r.metadata->>'rejected'='true' order by btrim(r.external_id)) as rejected,
+          and r.metadata->>'rejected'='true' order by btrim(r.external_id)) as rejected`
+}
+
+async function readKeyEvidence(
+  database: Pick<typeof db, 'execute'>,
+  trackId: string,
+) {
+  const result = await database.execute(sql`
+    select ${spotifyKeyEvidenceColumns()},
       array[lt.isrc] || array(select distinct r.external_id from provider_reference r
         where r.media_item_id=lt.media_item_id and r.reference_type='isrc'
           and ${acceptedRecordingReference(sql`r.metadata`, sql`r.provider`)}
@@ -357,13 +365,9 @@ function hasRejectedIsrc(value: string | null, rejected: readonly string[]) {
   return Boolean(isrc && rejected.some((other) => validIsrc(other) === isrc))
 }
 
-async function currentLookupPlan(
-  trackId: string,
-  query: string,
-  evidence: Awaited<ReturnType<typeof readKeyEvidence>>,
-  jobId?: string,
-): Promise<PlannedLookup> {
-  if (!evidence) return { kind: 'review' }
+function storedSpotifyLookup(
+  evidence: z.infer<typeof SpotifyKeyEvidenceSchema>,
+): LookupPlan | undefined {
   const accepted = new Set(
     evidence.accepted.flatMap((value) => {
       const id = SpotifyIdSchema.safeParse(value).data
@@ -379,6 +383,17 @@ async function currentLookupPlan(
     evidence.rejected.some((value) => SpotifyIdSchema.safeParse(value).success)
   )
     return { kind: 'review' }
+}
+
+async function currentLookupPlan(
+  trackId: string,
+  query: string,
+  evidence: Awaited<ReturnType<typeof readKeyEvidence>>,
+  jobId?: string,
+): Promise<PlannedLookup> {
+  if (!evidence) return { kind: 'review' }
+  const stored = storedSpotifyLookup(evidence)
+  if (stored) return stored
 
   const musicBrainzEvidence = evidence.coreDismissed
     ? undefined
@@ -492,6 +507,62 @@ function sameSearchTarget(
         !target.trackArtists.length &&
         !saved.trackArtists.length))
   )
+}
+
+/** A sibling can share a read only if its job would pick that ID from the
+ * library alone. Recording lookups must run with their own job evidence. */
+export async function spotifyBatchTrackTargets(
+  jobs: readonly { id: string; options: Record<string, JsonValue> }[],
+): Promise<Map<string, string>> {
+  const candidates = jobs.flatMap(({ id, options }) => {
+    const search = SearchOptionsSchema.safeParse(options).data
+    if (
+      !search ||
+      search.reviewOnly ||
+      search.spotifyTrackId ||
+      search.sonovaultTrackId ||
+      !search.trackArtists
+    )
+      return []
+    return [{ id, ...search, trackArtists: search.trackArtists }]
+  })
+  const targets = new Map<string, string>()
+  if (!candidates.length) return targets
+  const eligible = tracksNeedingSpotifyMatchIds(
+    inArray(
+      mediaItem.id,
+      candidates.map(({ trackId }) => trackId),
+    ),
+  )
+  const result = await db.execute(sql`
+    select lt.media_item_id as id, ${spotifyKeyEvidenceColumns()}
+    from library_track lt join (${eligible}) t on t.id = lt.media_item_id`)
+  const direct = new Map<string, string>()
+  for (const row of SpotifyKeyEvidenceSchema.extend({ id: z.string() })
+    .array()
+    .parse(result.rows)) {
+    const lookup = storedSpotifyLookup(row)
+    if (lookup?.kind === 'track' && !row.rejected.includes(lookup.value))
+      direct.set(row.id, lookup.value)
+  }
+  if (!direct.size) return targets
+  const current = new Map(
+    (await trackSearchTargets(db, [...direct.keys()])).map((target) => [
+      target.trackId,
+      target,
+    ]),
+  )
+  for (const candidate of candidates) {
+    const target = current.get(candidate.trackId)
+    const value = direct.get(candidate.trackId)
+    if (
+      value &&
+      target?.query === candidate.query &&
+      sameSearchTarget(target, candidate)
+    )
+      targets.set(candidate.id, value)
+  }
+  return targets
 }
 
 export async function searchSpotifyTrackInRequest(

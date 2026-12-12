@@ -70,6 +70,7 @@ import {
   storeManualTrack,
 } from './spotify-track-recordings'
 import { saveProviderResponseCapture } from './provider-response-history'
+import { spotifyBatchReader } from './spotify-batch'
 import {
   latestCatalogResponseId,
   observeSpotifySearchResults,
@@ -91,7 +92,11 @@ import {
 } from './provider-task-replay'
 import { getProviderTransport } from './provider-transport'
 import { recordSpotifyCatalogCodes } from './spotify-catalog-codes'
-import { getSpotifyAccountStatus, spotifyAccountToken } from './spotify-oauth'
+import {
+  getSpotifyAccountStatus,
+  spotifyAccountToken,
+  spotifyCatalogGrant,
+} from './spotify-oauth'
 import { resolveSpotifyTrackIds } from './spotify-playlists'
 import { readMediaProviderWithEvidence } from './interactive-media-provider-response'
 import { IN_REQUEST_SLOT_WAIT_MS } from '@/lib/request-policy'
@@ -305,6 +310,7 @@ async function catalogJobRequest(
   plugin: MediaProviderPlugin,
   secrets: Record<string, string>,
   assertActive?: () => Promise<void>,
+  grantRevision?: string,
 ) {
   await appendProviderTaskReplayStep(jobId, 'spotify', task, step)
   const recorder = createProviderResponseRecorder(
@@ -317,9 +323,21 @@ async function catalogJobRequest(
       }),
     providerResponseSecretValues(secrets),
   )
-  return createProviderRequest(plugin, assertActive, {
-    beginResponseCapture: recorder('task'),
+  const beginResponseCapture = recorder('task')
+  const request = createProviderRequest(plugin, assertActive, {
+    beginResponseCapture,
   })
+  if (task === SPOTIFY_TRACK_SEARCH_TASK && step.operation === 'track-lookup')
+    Object.assign(request, {
+      spotifyBatch: spotifyBatchReader(
+        'tracks',
+        jobId,
+        beginResponseCapture,
+        assertActive,
+        grantRevision,
+      ),
+    })
+  return request
 }
 
 /**
@@ -510,9 +528,9 @@ export async function lookupSpotifyTrackCandidates(
   return runProviderOperation(
     provider,
     async ({ secrets, request }, plugin) => {
-      const token = account
-        ? await spotifyAccountToken(account, request)
-        : await spotifyClientToken(secrets, request)
+      const grant = account ? await spotifyCatalogGrant(account, request) : null
+      const token = async () =>
+        grant?.accessToken ?? spotifyClientToken(secrets, request)
       const input = {
         spotifyTrackId,
         ...(params.market ? { market: params.market } : {}),
@@ -524,6 +542,7 @@ export async function lookupSpotifyTrackCandidates(
         plugin,
         secrets,
         assertActive,
+        grant?.revision,
       )
       return lookupSpotifyCatalogTrack(lookup, token, input, observe)
     },

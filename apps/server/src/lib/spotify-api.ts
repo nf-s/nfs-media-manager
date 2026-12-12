@@ -357,7 +357,16 @@ export const SpotifyTokenSchema = z.object({
   refresh_token: z.string().min(1).optional(),
   scope: z.string().optional(),
 })
-export type SpotifyRequest = MediaPluginTestContext['request']
+type Request = MediaPluginTestContext['request']
+type ReadCatalogItem = (
+  url: URL,
+  options?: { notFoundOn404?: boolean },
+) => Promise<Response>
+
+export type SpotifyRequest = Request & {
+  /** Installed only by queued jobs. A shared result needs no token exchange. */
+  spotifyBatch?: (read: ReadCatalogItem) => ReadCatalogItem
+}
 
 export { spotifyAlbumId } from '@repo/schemas/provider-identification'
 
@@ -433,18 +442,26 @@ export async function spotifyToken(
 
 export async function spotifyJson(
   request: SpotifyRequest,
-  token: string,
+  token: string | (() => Promise<string>),
   path: string,
   params: Record<string, string> = {},
   options?: { notFoundOn404?: boolean },
 ): Promise<unknown> {
   const url = new URL(`https://api.spotify.com/v1/${path}`)
   url.search = new URLSearchParams(params).toString()
-  const response = await request(
-    url,
-    { headers: { Authorization: `Bearer ${token}` } },
-    options,
-  )
+  const read: ReadCatalogItem = async (target, flags) => {
+    const bearer = typeof token === 'string' ? token : await token()
+    return request(
+      target,
+      { headers: { Authorization: `Bearer ${bearer}` } },
+      flags,
+    )
+  }
+  const get =
+    typeof token === 'function' && request.spotifyBatch
+      ? request.spotifyBatch(read)
+      : read
+  const response = await get(url, options)
   if (!response.ok)
     throw new Error(`Spotify request failed (HTTP ${response.status})`)
   return response.json()

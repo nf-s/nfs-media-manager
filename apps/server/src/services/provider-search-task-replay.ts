@@ -198,7 +198,7 @@ type TrackLookupInput = z.infer<typeof TrackLookupInputSchema>
  */
 export async function lookupSpotifyCatalogTrack(
   request: Request,
-  token: string,
+  token: string | (() => Promise<string>),
   input: TrackLookupInput,
   observe?: (observations: SpotifySearchObservation[]) => void,
 ) {

@@ -33,12 +33,18 @@ const current = new AsyncLocalStorage<Retry | undefined>()
 export function withJobRetryResponses<T>(job: Job, run: () => T): T {
   const task = getJobTask(job.options)
   // These writes resume from the earlier attempt's own record instead.
-  const retry =
+  const retrying =
     typeof job.options.retryOf === 'string' &&
     task !== SPOTIFY_PLAYLIST_ADD_ALBUM_TASK &&
     task !== SPOTIFY_PLAYLIST_ADD_TRACK_TASK
+  // A batch slot also counts as saved evidence for provider health. Only
+  // explicit retries may look back through the retry chain.
+  const retry =
+    retrying ||
+    (job.provider === 'spotify' && typeof job.options.batchId === 'string')
       ? {
           job,
+          requireFresh: !retrying,
           positions: new Map<string, number>(),
           live: new Set<string>(),
           reused: new Map<string, number>(),

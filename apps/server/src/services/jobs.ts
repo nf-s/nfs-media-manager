@@ -259,6 +259,7 @@ import {
   recordProviderSuccess,
 } from '@/services/provider-requests'
 import { saveProviderResponseCapture } from './provider-response-history'
+import { spotifyBatchReader } from './spotify-batch'
 import {
   prepareLastfmSpotifySearch,
   runLastfmSpotifySearch,
@@ -1495,6 +1496,19 @@ async function runClaimedJob(
         usedLiveRequest = true
         return liveRequest(...args)
       }
+      if (
+        plugin.manifest.id === 'spotify' &&
+        nextJob.options.batchId &&
+        !item.attemptCount
+      )
+        Object.assign(request, {
+          spotifyBatch: spotifyBatchReader(
+            'albums',
+            nextJob.id,
+            capture('media'),
+            assertActive,
+          ),
+        })
       const artists = mediaRecord.credits
         .filter((credit) => credit.role === 'artist')
         .sort((a, b) => a.billingOrder - b.billingOrder)

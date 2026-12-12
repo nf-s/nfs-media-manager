@@ -269,9 +269,11 @@ export const spotifyPlugin: MediaProviderPlugin = {
       )
     const params: Record<string, string> = spotifyMarket(context.secrets)
     if (hint) context.recordCatalogueEvidence?.(hint.evidence)
-    const token = await spotifyClientToken(context.secrets, context.request)
+    let token: Promise<string> | undefined
+    const getToken = () =>
+      (token ??= spotifyClientToken(context.secrets, context.request))
     const hinted = hint
-      ? await hintedSpotifyAlbum(context, token, params, hint, upc)
+      ? await hintedSpotifyAlbum(context, await getToken(), params, hint, upc)
       : null
     if (hinted) id = hinted.id
     if (hint && !hinted && !upc)
@@ -282,7 +284,12 @@ export const spotifyPlugin: MediaProviderPlugin = {
       const q = upc
         ? `upc:${upc}`
         : `album:${quoteSearchValue(media?.title ?? '')} artist:${quoteSearchValue(media?.artists[0] ?? '')}`
-      const found = await searchSpotifyAlbums(context.request, token, params, q)
+      const found = await searchSpotifyAlbums(
+        context.request,
+        await getToken(),
+        params,
+        q,
+      )
       const truncated = found.total > found.items.length
       const identityMismatch = (item: SpotifyAlbum) =>
         upc
@@ -333,9 +340,15 @@ export const spotifyPlugin: MediaProviderPlugin = {
     const data =
       hinted ??
       SpotifyAlbumSchema.parse(
-        await spotifyJson(context.request, token, `albums/${id}`, params, {
-          notFoundOn404: true,
-        }),
+        await spotifyJson(
+          context.request,
+          storedId ? getToken : await getToken(),
+          `albums/${id}`,
+          params,
+          {
+            notFoundOn404: true,
+          },
+        ),
       )
     if (data.id !== id)
       throw new Error(
@@ -371,8 +384,8 @@ export const spotifyPlugin: MediaProviderPlugin = {
         'Spotify album identity changed after search; set its ID explicitly',
       )
     }
-    const complete = await completeSpotifyAlbumTracks(data, (offset) =>
-      spotifyJson(context.request, token, `albums/${id}/tracks`, {
+    const complete = await completeSpotifyAlbumTracks(data, async (offset) =>
+      spotifyJson(context.request, await getToken(), `albums/${id}/tracks`, {
         ...params,
         limit: '50',
         offset: String(offset),

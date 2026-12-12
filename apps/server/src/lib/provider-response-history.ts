@@ -556,8 +556,32 @@ export function createProviderResponseReplay(
         options.secrets ?? [],
         options.capturePolicy,
       )
-      const capture = archive[next]
       const key = descriptor?.identity.key
+      // A Spotify batch leader retains the HTTP exchange immediately before
+      // its individual result. Only skip it for that exact replay request.
+      const url = descriptor?.identity.url
+      const batch = archive[next]
+      if (
+        key &&
+        url &&
+        /^https:\/\/api\.spotify\.com\/v1\/(tracks|albums)\/[A-Za-z0-9]{22}$/.test(
+          url,
+        ) &&
+        batch?.request.url === url.slice(0, url.lastIndexOf('/'))
+      ) {
+        let index = next
+        while (
+          archive[index]?.request.url === batch.request.url &&
+          archive[index]?.phase === batch.phase
+        )
+          index++
+        if (
+          archive[index]?.request.key === key &&
+          archive[index]?.phase === batch.phase
+        )
+          next = index
+      }
+      const capture = archive[next]
       if (!key || !capture || (phase !== undefined && capture.phase !== phase))
         return reject(
           'Provider replay request is missing or differs from the recorded request',

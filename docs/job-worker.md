@@ -61,6 +61,29 @@ The [MusicBrainz series pass](musicbrainz-series-pass.md) task (`musicbrainz-loc
 
 The similar-albums tasks (SIMILAR-13 in [ISRC and TIDAL](requirements/isrc-and-tidal.md#similar-albums-from-lists)) are also MusicBrainz tasks run in the request with no provider requests: `collection-similarity-lists`, which `collection-similarity:lists apply` runs in-process to weigh every album collection, and `collection-similar`, which ranks one album's similar albums in the request that opens its Lists source.
 
+### Spotify catalog batches
+
+When an explicit Metadata selection queues several Spotify jobs, the first
+exact-ID lookup can fetch known IDs for other queued jobs in the same selection
+and market for the same requester. A read covers at most
+[100 tracks](https://developer.spotify.com/personal/documentation/web-api/reference/get-several-tracks)
+or [20 albums](https://developer.spotify.com/personal/documentation/web-api/reference/get-multiple-albums).
+Repeated IDs share one slot. Spotify [counts quota per item](https://developer.spotify.com/personal/documentation/web-api/concepts/rate-limits-personal).
+The existing request gate handles rate limits and cooldowns. Text, barcode
+and ISRC searches, manual review, explicit retries and additional pages of
+album tracks still run individually.
+
+The worker claims only its current job. It records the original batch response
+there and links each job to its slot in the job log. A later job checks its
+current identifiers before it reads the slot. If the requested ID or market
+has changed, the old slot cannot satisfy the request. A missing or substituted
+item gives no match. Cancellation and match decisions remain per job.
+
+For offline replay, each job records its individual result under the usual
+single-item URL. This entry is extracted from the batch and does not represent
+another HTTP request. The original response and these entries are covered by
+the [Spotify batch integration tests](../apps/server/integration/spotify-batches.integration.ts).
+
 ### Interrupted Similar Tracks reads
 
 Direct and Two hops reads from TIDAL and Last.fm run within the request.

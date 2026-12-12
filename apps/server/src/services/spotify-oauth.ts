@@ -74,6 +74,13 @@ const AccountSchema = z.object({
 })
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const namespace = (userId: string) => `spotify-account-${hash(userId)}`
+
+/** Identify the revision under the same lock as its token. A reconnect can
+ * change the account market between authorisation and the catalog request. */
+function grantRevision(id: string, updatedAt: Date) {
+  return hash(JSON.stringify([id, updatedAt]))
+}
+
 type SecretDatabase = Pick<typeof db, 'insert' | 'select' | 'delete' | 'update'>
 type AccountAccess = {
   scopes: readonly string[]
@@ -148,6 +155,7 @@ async function writeSecret(
   value: unknown,
 ) {
   const encryptedValue = encryptSecretValue(JSON.stringify(value))
+  const updatedAt = new Date()
   await database
     .insert(providerSecret)
     .values({
@@ -162,9 +170,10 @@ async function writeSecret(
       set: {
         encryptedValue,
         lastUpdatedByUserId: userId,
-        updatedAt: new Date(),
+        updatedAt,
       },
     })
+  return updatedAt
 }
 
 async function configuredSecrets() {
@@ -541,7 +550,8 @@ async function lockedAccountToken(
     )
       throw unavailable(access.changed)
     const current = currentToken(account)
-    if (current) return current
+    if (current)
+      return { ...current, revision: grantRevision(row.id, row.updatedAt) }
     const token = await spotifyToken(
       request,
       new URLSearchParams({
@@ -553,22 +563,30 @@ async function lockedAccountToken(
     const scope = token.scope ?? account.scope
     if (!hasScopes(scope, access.scopes)) throw new Error(access.missing)
     const expiresAt = Date.now() + token.expires_in * 1000
-    await writeSecret(tx, userId, 'tokens', {
+    const updatedAt = await writeSecret(tx, userId, 'tokens', {
       ...account,
       accessToken: token.access_token,
       refreshToken: token.refresh_token ?? account.refreshToken,
       expiresAt,
       scope,
     })
-    return { accessToken: token.access_token, expiresAt }
+    return {
+      accessToken: token.access_token,
+      expiresAt,
+      revision: grantRevision(row.id, updatedAt),
+    }
   })
+}
+
+export function spotifyCatalogGrant(userId: string, request: SpotifyRequest) {
+  return lockedAccountToken(userId, request, LIBRARY_ACCESS)
 }
 
 export async function spotifyAccountToken(
   userId: string,
   request: SpotifyRequest,
 ) {
-  const token = await lockedAccountToken(userId, request, LIBRARY_ACCESS)
+  const token = await spotifyCatalogGrant(userId, request)
   return token.accessToken
 }
 
