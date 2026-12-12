@@ -7,6 +7,7 @@ import {
   type PlaylistProvider,
 } from '@repo/schemas/soundcharts'
 import { webOrigin } from './preview'
+import { rowQueue } from './row-actions'
 
 const seedId = 'track_3c533604ddc8e1666b42'
 const playlistId = 'fixture-public-playlist'
@@ -341,12 +342,7 @@ test('opens the exact public snapshot and retains the track through inspector an
   await inspector.getByRole('tab', { name: 'Overview' }).click()
   const shadow = tracks.getByRole('row', { name: /Fixture Discovered Track/ })
   await shadow.hover()
-  await shadow
-    .getByRole('button', {
-      name: 'Add Fixture Discovered Track to queue',
-      exact: true,
-    })
-    .click()
+  await (await rowQueue(shadow, 'Fixture Discovered Track')).click()
   await expect.poll(() => queued.has(uri)).toBe(true)
   await shadow
     .getByRole('button', { name: 'Play Fixture Discovered Track', exact: true })
@@ -839,10 +835,6 @@ test('uses an exact public occurrence while its source loads, and ignores late p
     await overview.click()
 
     const play = row.getByRole('button', { name: `Play ${title}`, exact: true })
-    const queue = row.getByRole('button', {
-      name: `Add ${title} to queue`,
-      exact: true,
-    })
     const more = row.getByRole('button', { name: `More actions for ${title}` })
     if (isMobile) {
       await row.evaluate((element) =>
@@ -854,12 +846,13 @@ test('uses an exact public occurrence while its source loads, and ignores late p
         identity.getByText('Fixture Artist', { exact: true }),
       ).toBeInViewport()
       await expect(play).toBeInViewport()
-      await queue.tap()
+      await expect(more).toBeInViewport()
+      await (await rowQueue(row, title)).tap()
       await play.tap()
       await more.tap()
     } else {
       await row.hover()
-      await queue.click()
+      await (await rowQueue(row, title)).click()
       await play.click()
       await more.click()
     }

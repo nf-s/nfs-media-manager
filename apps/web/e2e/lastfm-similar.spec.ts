@@ -12,6 +12,7 @@ import {
   type LastfmSimilarItem,
 } from '@repo/schemas/tidal'
 import { webOrigin } from './preview'
+import { expectNoRowSearch, rowQueue, rowSearch } from './row-actions'
 
 // The preview seed stores four Last.fm Similar reads: one beside a TIDAL
 // list (7 suggestions), one for a track with no TIDAL match (5), an empty
@@ -402,12 +403,8 @@ test('Last.fm suggestions found on Spotify play and queue with no search icon, a
     await expect(
       row.getByRole('button', { name: `Play ${title}`, exact: true }),
     ).toBeEnabled()
-    await expect(
-      row.getByRole('button', { name: `Add ${title} to queue`, exact: true }),
-    ).toBeEnabled()
-    await expect(
-      row.getByRole('button', { name: `Match ${title} to Spotify` }),
-    ).toHaveCount(0)
+    await expect(await rowQueue(row, title)).toBeEnabled()
+    await expectNoRowSearch(row, title)
     await expect(row).not.toContainText('Unavailable')
   }
   await shot(page, 'lookups', testInfo.project.name)
@@ -415,9 +412,7 @@ test('Last.fm suggestions found on Spotify play and queue with no search icon, a
 
   const row = suggestionRow(page, 'Harbour Static')
   if (!isMobile) await row.hover()
-  await row
-    .getByRole('button', { name: 'Add Harbour Static to queue', exact: true })
-    .click()
+  await (await rowQueue(row, 'Harbour Static')).click()
   await expect
     .poll(() => queued.has(`spotify:track:${sonovault.spotifyId}`))
     .toBe(true)
@@ -456,9 +451,7 @@ test('Last.fm suggestions found on Spotify play and queue with no search icon, a
   await expect(
     saved.getByRole('link', { name: 'Glasshouse Choir', exact: true }),
   ).toBeVisible()
-  await saved
-    .getByRole('button', { name: 'Match Glasshouse Choir to Spotify' })
-    .click()
+  await (await rowSearch(saved, 'Glasshouse Choir')).click()
   const dialog = page.getByRole('dialog', { name: 'Spotify track search' })
   await expect(dialog.getByText('Library track')).toBeVisible()
   await dialog
@@ -543,9 +536,9 @@ test('an unmatched Last.fm suggestion is matched by hand and plays after a reloa
   )
   await page.goto(`/tracks/${seeds.lookups}?tab=similar&view=table`)
   const row = suggestionRow(page, title)
-  const search = row.getByRole('button', { name: `Match ${title} to Spotify` })
   const play = row.getByRole('button', { name: `Play ${title}`, exact: true })
   await expect(row.getByText('Unavailable')).toBeVisible()
+  const search = await rowSearch(row, title)
   await expect(search).toBeVisible()
   await shot(page, 'unmatched', testInfo.project.name)
 
@@ -577,7 +570,7 @@ test('an unmatched Last.fm suggestion is matched by hand and plays after a reloa
   const playable = async () => {
     if (!isMobile) await row.hover()
     await expect(play).toBeEnabled()
-    await expect(search).toHaveCount(0)
+    await expectNoRowSearch(row, title)
     await expect(row).not.toContainText('Unavailable')
   }
   await playable()
@@ -643,9 +636,7 @@ test('the Last.fm list follows its Spotify lookup and a found suggestion plays w
   await expect(
     row.getByRole('button', { name: `Play ${title}`, exact: true }),
   ).toBeEnabled()
-  await expect(
-    row.getByRole('button', { name: `Match ${title} to Spotify` }),
-  ).toHaveCount(0)
+  await expectNoRowSearch(row, title)
   await expect(
     page.getByRole('button', { name: 'Read again from Last.fm', exact: true }),
   ).toBeVisible()

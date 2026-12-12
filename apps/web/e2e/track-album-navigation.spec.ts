@@ -17,6 +17,7 @@ import {
 } from '@repo/schemas/spotify-track-search'
 import { TrackListItemSchema } from '@repo/schemas/tracks'
 import { webOrigin } from './preview'
+import { closeRowMore, expectNoRowSearch, rowSearch } from './row-actions'
 
 const trackTitle = 'Faraway Light'
 const localAlbumTitle = 'Untitled Demos 2003'
@@ -287,9 +288,10 @@ test('an interactive Spotify search shows candidates in the same request and con
   await page.goto(
     `/tracks?view=${isMobile ? 'list' : 'table'}&q=Faraway%20Light`,
   )
-  await page
-    .getByRole('button', { name: `Match ${trackTitle} to Spotify` })
-    .click()
+  const row = page.locator(isMobile ? '.ds-row' : 'tbody tr').filter({
+    has: page.locator(`[data-workspace-href="/tracks/${unmatchedTrackId}"]`),
+  })
+  await (await rowSearch(row, trackTitle)).click()
   const dialog = page.getByRole('dialog', { name: 'Spotify track search' })
   await dialog
     .getByRole('searchbox', { name: 'Search Spotify' })
@@ -306,7 +308,7 @@ test('an interactive Spotify search shows candidates in the same request and con
   expect(queued).toEqual([])
 })
 
-test('a saved track offers manual Spotify matching in its title and opens the exact release after matching', async ({
+test('a saved track offers manual Spotify matching in its row and opens the exact release after matching', async ({
   page,
   isMobile,
 }) => {
@@ -416,17 +418,17 @@ test('a saved track offers manual Spotify matching in its title and opens the ex
         `[data-workspace-href="/tracks/${unmatchedTrackId}"], [data-workspace-href="/tracks/${matchedTrackId}"]`,
       ),
     )
-  const matchButton = page
-    .locator('.ds-cell-id')
+  const matchScope = page
+    .locator(isMobile ? '.ds-row' : '.ds-cell-id')
     .filter({ has: trackLink })
-    .getByRole('button', { name: `Match ${trackTitle} to Spotify` })
   await expect(trackLink).toBeVisible()
-  await expect(matchButton).toBeVisible()
+  await expect(await rowSearch(matchScope, trackTitle)).toBeVisible()
+  await closeRowMore(matchScope)
   await page.getByRole('link', { name: localAlbumTitle, exact: true }).click()
   await expectAlbumOpen(page, localAlbumId, localAlbumTitle)
   await page.getByRole('button', { name: 'Close details' }).click()
 
-  await matchButton.click()
+  await (await rowSearch(matchScope, trackTitle)).click()
   const dialog = page.getByRole('dialog', { name: 'Spotify track search' })
   await expect(dialog).toBeVisible()
   await dialog
@@ -435,7 +437,7 @@ test('a saved track offers manual Spotify matching in its title and opens the ex
   await dialog.getByRole('button', { name: 'Confirm Spotify match' }).click()
   await expect(dialog).toBeHidden()
   await expect(trackLink).toBeVisible()
-  await expect(matchButton).toHaveCount(0)
+  await expectNoRowSearch(matchScope, trackTitle)
 
   const albumLink = page.getByRole('link', { name: albumTitle, exact: true })
   await albumLink.click()
@@ -561,9 +563,7 @@ test('a legacy Spotify track can retry opening its album and inspect both stored
     has: page.getByRole('link', { name: legacyTitle, exact: true }),
   })
   const albumLink = row.getByRole('link', { name: albumTitle, exact: true })
-  await expect(
-    row.getByRole('button', { name: `Match ${legacyTitle} to Spotify` }),
-  ).toHaveCount(0)
+  await expectNoRowSearch(row, legacyTitle)
   await albumLink.click()
   const loading = albumDetails(page).getByRole('status', {
     name: 'Loading album from Spotify',

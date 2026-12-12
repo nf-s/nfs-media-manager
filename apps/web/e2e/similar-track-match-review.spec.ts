@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { rowSearch } from './row-actions'
 import {
   LastfmSimilarSchema,
   LastfmSimilarSpotifySearchInputSchema,
@@ -337,9 +338,11 @@ test('Last.fm ties identify the edition that plays and search Spotify for the or
   const searchDialog = page.getByRole('dialog', {
     name: 'Spotify track search',
   })
-  await page
-    .getByRole('button', { name: `Match ${unplayableTitle} to Spotify` })
-    .click()
+  const search = async (title: string) => {
+    const row = page.getByRole('row').filter({ hasText: title })
+    await (await rowSearch(row, title)).click()
+  }
+  await search(unplayableTitle)
   await expect(
     searchDialog.getByText('Last.fm suggestion', { exact: true }),
   ).toBeVisible()
@@ -351,9 +354,7 @@ test('Last.fm ties identify the edition that plays and search Spotify for the or
   await searchDialog
     .getByRole('button', { name: 'Close Spotify track search' })
     .click()
-  await page
-    .getByRole('button', { name: `Match ${verifiedTitle} to Spotify` })
-    .click()
+  await search(verifiedTitle)
   await expect(
     searchDialog.getByText('Library track', { exact: true }),
   ).toBeVisible()

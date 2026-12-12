@@ -1,9 +1,11 @@
 import { expect, test } from '@playwright/test'
 import { ProviderSearchOpenInputSchema } from '@repo/schemas/provider-search'
 import { createHash } from 'node:crypto'
+import { openRowMore } from './row-actions'
 
 test('Spotify result credits and releases open details and return to the search', async ({
   page,
+  isMobile,
 }) => {
   const artist = 'Mira Kestrel'
   const album = 'Harbour Lights'
@@ -91,8 +93,6 @@ test('Spotify result credits and releases open details and return to the search'
   }
   expect(opened).toEqual(['artist', 'album'])
   const destination = `https://open.spotify.com/search/${encodeURIComponent(`${track} ${artist}`)}`
-  const logo = row.getByRole('link', { name: /Open on Spotify/ })
-  await expect(logo).toHaveAttribute('href', destination)
   await expect(
     row.getByRole('link', { name: track, exact: true }),
   ).toHaveAttribute('href', destination)
@@ -109,10 +109,23 @@ test('Spotify result credits and releases open details and return to the search'
     .route('https://open.spotify.com/**', (route) =>
       route.fulfill({ body: 'Spotify search' }),
     )
+  const direct = row.getByRole('link', { name: /Open on Spotify/ })
+  const shortcut = isMobile
+    ? (await openRowMore(row)).getByRole('menuitem', {
+        name: 'Open on Spotify',
+        exact: true,
+      })
+    : direct
+  if (isMobile) await expect(direct).toHaveCount(0)
+  else await row.hover()
+  await expect(shortcut).toHaveAttribute('href', destination)
   const openedTab = page.waitForEvent('popup')
-  await logo.click()
+  await shortcut.click()
   const tab = await openedTab
-  await expect(tab).toHaveURL(destination)
-  await tab.close()
+  try {
+    await expect(tab).toHaveURL(destination)
+  } finally {
+    await tab.close()
+  }
   expect(commands).toEqual([])
 })

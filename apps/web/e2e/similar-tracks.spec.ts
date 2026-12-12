@@ -17,6 +17,12 @@ import { TidalSimilarSchema } from '@repo/schemas/tidal'
 import { TrackDetailSchema } from '@repo/schemas/tracks'
 import { nestedViewKey } from '../utils/media-grid'
 import { webOrigin } from './preview'
+import {
+  closeRowMore,
+  expectNoRowSearch,
+  rowQueue,
+  rowSearch,
+} from './row-actions'
 
 // The preview has several recordings called Hidden Letter; this one has saved recommendations.
 const similarSeedPath = '/tracks/track_3c533604ddc8e1666b42'
@@ -524,9 +530,7 @@ test('playing a Similar track keeps the recommendations as the playback source',
     has: page.locator(`[data-workspace-href="${similarSeedPath}"]`),
   })
   if (!isMobile) await seedRow.hover()
-  await press(
-    seedRow.getByRole('button', { name: /Add Hidden Letter to queue/ }),
-  )
+  await press(await rowQueue(seedRow, 'Hidden Letter', false))
   await playing('Second recommendation')
   expect(starts).toHaveLength(1)
 
@@ -1188,15 +1192,13 @@ test('Similar tracks use the same Grid, List and Table as Tracks Browse', async 
     tableRow.getByRole('button', { name: /^Play Tidal Basin Edit/ }),
   ).toBeDisabled()
   await expect(
-    tableRow.getByRole('button', { name: /^Add Tidal Basin Edit to queue/ }),
+    await rowQueue(tableRow, 'Tidal Basin Edit', false),
   ).toBeDisabled()
+  await expectNoRowSearch(tableRow, 'Tidal Basin Edit')
   await expect(
     tableRow.getByRole('button', { name: 'More actions for Tidal Basin Edit' }),
   ).toBeVisible()
   await expect(tableRow.getByText('Unavailable', { exact: true })).toBeVisible()
-  await expect(
-    tableRow.getByRole('button', { name: 'Match Tidal Basin Edit to Spotify' }),
-  ).toHaveCount(0)
   const tableTags = tableRow.getByRole('cell').filter({
     has: page.getByRole('group', { name: 'Genres for Tidal Basin Edit' }),
   })
@@ -1263,9 +1265,8 @@ test('Similar tracks use the same Grid, List and Table as Tracks Browse', async 
   await expect(
     row.getByRole('button', { name: /Play Tidal Basin Edit/ }),
   ).toBeDisabled()
-  await expect(
-    row.getByRole('button', { name: /Add Tidal Basin Edit to queue/ }),
-  ).toBeDisabled()
+  await expect(await rowQueue(row, 'Tidal Basin Edit', false)).toBeDisabled()
+  await closeRowMore(row)
   await expect(row.getByText('Unavailable', { exact: true })).toBeVisible()
   const more = row.getByRole('button', {
     name: 'More actions for Tidal Basin Edit',
@@ -1301,8 +1302,9 @@ test('Similar tracks use the same Grid, List and Table as Tracks Browse', async 
   ).toBeVisible()
 })
 
-test('Similar offers manual Spotify search beside unmatched saved track titles', async ({
+test('Similar offers manual Spotify search for unmatched saved tracks', async ({
   page,
+  isMobile,
 }) => {
   await page.route('**/api/v1/tidal/similar/tracks/*', async (route) => {
     const response = await route.fetch()
@@ -1356,9 +1358,31 @@ test('Similar offers manual Spotify search beside unmatched saved track titles',
     const title = panel
       .locator('.ds-cell-id')
       .filter({ hasText: 'Tidal Basin Edit' })
-    await expect(
-      title.getByRole('button', { name: 'Match Tidal Basin Edit to Spotify' }),
-    ).toBeVisible()
+    if (isMobile && name !== 'Grid') {
+      const rows = panel.locator(name === 'Table' ? 'tbody tr' : '.ds-row')
+      const unmatched = rows.filter({ hasText: 'Tidal Basin Edit' })
+      const search = await rowSearch(unmatched, 'Tidal Basin Edit')
+      await expect(search).toBeVisible()
+      await search.tap()
+      const dialog = page.getByRole('dialog', { name: 'Spotify track search' })
+      await expect(
+        dialog.getByRole('searchbox', { name: 'Search Spotify' }),
+      ).toHaveValue(/Tidal Basin Edit/)
+      await dialog
+        .getByRole('button', { name: 'Close Spotify track search' })
+        .tap()
+      await expect(dialog).toBeHidden()
+      await expectNoRowSearch(
+        rows.filter({ hasText: 'Northbound Echo' }),
+        'Northbound Echo',
+      )
+    } else {
+      await expect(
+        title.getByRole('button', {
+          name: 'Match Tidal Basin Edit to Spotify',
+        }),
+      ).toBeVisible()
+    }
     await expect(
       panel.getByRole('button', { name: 'Match Northbound Echo to Spotify' }),
     ).toHaveCount(0)

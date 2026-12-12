@@ -4,6 +4,7 @@ import { AlbumListItemSchema } from '@repo/schemas/media'
 import { PlaybackSyncInputSchema } from '@repo/schemas/playback'
 import { albumSpotifyUri } from '../utils/album-links'
 import { webOrigin } from './preview'
+import { closeRowMore, rowQueue } from './row-actions'
 
 test('album ranking opens score evidence after scrolling and uses page playback data', async ({
   page,
@@ -143,12 +144,10 @@ test('album ranking opens score evidence after scrolling and uses page playback 
   const play = row.getByRole('button', {
     name: 'Play ' + album.title,
   })
-  const queue = row.getByRole('button', {
-    name: 'Add ' + album.title + ' to queue',
-  })
   await identity.hover()
   await expect(play).toBeDisabled()
-  await expect(queue).toBeDisabled()
+  await expect(await rowQueue(row, album.title, false)).toBeDisabled()
+  await closeRowMore(row)
   await expect(identity.locator('.ds-thumb')).toBeVisible()
   expect(await identity.locator('a').count()).toBe(2)
   await table.evaluate((t) => t.parentElement?.scrollTo({ left: 400 }))
@@ -171,6 +170,7 @@ test('album ranking opens score evidence after scrolling and uses page playback 
   await page.reload()
   await identity.hover()
   await expect(play).toBeEnabled()
+  const queue = await rowQueue(row, album.title, false)
   await expect(queue).toBeEnabled()
   await queue.click()
   await expect.poll(() => queued.has(expectedUri ?? '')).toBe(true)

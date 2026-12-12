@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { rowQueue } from './row-actions'
 
 // One silent MPEG-1 Layer III frame at 48 kHz, repeated into a seekable mix.
 const frame = Buffer.from(
@@ -47,9 +48,10 @@ test('mixes play, queue, advance and resume in this browser', async ({
     )
   await expect.poll(isRunning).toBe(true)
   await page.getByRole('link', { name: second, exact: true }).focus()
-  await page
-    .getByRole('button', { name: `Add ${second} to queue`, exact: true })
-    .click()
+  const secondRow = page.locator('.ds-row').filter({
+    has: page.getByRole('link', { name: second, exact: true }),
+  })
+  await (await rowQueue(secondRow, second)).click()
   await dock.getByRole('button', { name: 'Mix queue: 1 queued' }).click()
   const queue = page.getByRole('region', { name: 'Mix queue', exact: true })
   await expect(

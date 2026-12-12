@@ -1,8 +1,10 @@
 import { expect, test } from '@playwright/test'
+import { openRowMore } from './row-actions'
 
 test('open provider pages from consecutive albums and keep the Browse filter', async ({
   page,
   context,
+  isMobile,
 }) => {
   const filters = [{ field: 'provider', value: 'discogs' }]
   await context.route('https://www.discogs.com/**', (route) =>
@@ -14,15 +16,33 @@ test('open provider pages from consecutive albums and keep the Browse filter', a
       filters: JSON.stringify(filters),
     })
     await page.goto(`/albums?${params}`)
-    const links = page.locator('.ds-play a[aria-label^="Open on Discogs:"]')
+    const inMenu = isMobile && view !== 'grid'
+    const groups = page.locator('.ds-play').filter({
+      has: page.locator('a[href*="www.discogs.com/"]'),
+    })
     for (const index of [0, 1]) {
-      const link = links.nth(index)
+      const group = groups.nth(index)
+      const direct = group.getByRole('link', { name: /^Open on Discogs:/ })
       // Hover the containing result before testing the actual hit target.
-      await link.locator('xpath=ancestor::*[@data-item-index][1]').hover()
+      if (!isMobile)
+        await group.locator('xpath=ancestor::*[@data-item-index][1]').hover()
+      const link = inMenu
+        ? (await openRowMore(group)).getByRole('menuitem', {
+            name: 'Open on Discogs',
+            exact: true,
+          })
+        : direct
       await expect(link).toBeVisible()
-      await expect(
-        link.locator('xpath=preceding-sibling::*[1]'),
-      ).toHaveAccessibleName(/^Add .* to queue/)
+      if (inMenu) {
+        await expect(direct).toHaveCount(0)
+        await expect(group.getByRole('menuitem').first()).toHaveAccessibleName(
+          'Add to queue',
+        )
+      } else {
+        const buttons = link.locator('xpath=preceding-sibling::button')
+        await expect(buttons.nth(1)).toHaveAccessibleName(/^Add .* to queue/)
+        await expect(buttons.nth(2)).toHaveAccessibleName(/^More actions for /)
+      }
       const url = await link.getAttribute('href')
       expect(url).toMatch(/^https:\/\/www\.discogs\.com\/(master|release)\//)
       const opened = page.waitForEvent('popup')
