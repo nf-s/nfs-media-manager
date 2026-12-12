@@ -159,6 +159,37 @@ for (const [scope, library, playlist] of [
   })
 }
 
+test('a saved series keeps its destination across the redirected Grid, List and Table views', async ({
+  page,
+}) => {
+  await page.goto('/collections?mediaType=album&view=grid&libraryScope=all')
+  await expect(page).toHaveURL(/\/playlists\?/)
+  const link = page.getByRole('link', {
+    name: 'Harbour Sessions Series',
+    exact: true,
+  })
+  await expect(link).toBeVisible()
+  const destination = await link.getAttribute('data-workspace-href')
+  if (!destination) throw new Error('Missing series destination')
+  expect(destination).toMatch(/^\/playlists\/collections\//)
+  for (const view of ['List', 'Table']) {
+    await page
+      .getByRole('button', { name: `${view} view`, exact: true })
+      .click()
+    await expect(link).toHaveAttribute('data-workspace-href', destination)
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('view'))
+      .toBe(view.toLowerCase())
+  }
+  await page.goto(
+    destination.replace('/playlists/collections/', '/collections/'),
+  )
+  await expect(page).toHaveURL(new URL(destination, page.url()).href)
+  await expect(
+    page.getByRole('tab', { name: 'Series', exact: true }),
+  ).toBeVisible()
+})
+
 test('the Films playlist toolbar fits a 375px screen with collection filters', async ({
   page,
 }) => {

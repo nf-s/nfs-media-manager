@@ -4,6 +4,63 @@ import { MatchDecisionPageSchema } from '@repo/schemas/match-decisions'
 import { queuedJob, routeQueuedJob } from './fixtures/jobs'
 import { apiOrigin } from './preview'
 
+test('dismissing and reopening a saved lookup keeps its evidence', async ({
+  page,
+}, testInfo) => {
+  const provider = testInfo.project.name === 'phone' ? 'serply' : 'lastfm'
+  const pending = async () => {
+    const response = await page.request.get(
+      `${apiOrigin}/api/v1/find-match/needs-match?kind=album&provider=${provider}&reason=title-mismatch`,
+    )
+    return NeedsMatchPageSchema.parse((await response.json()).data).items
+  }
+  const [lookup] = await pending()
+  if (!lookup) throw new Error('Missing saved lookup')
+  const availability = () =>
+    page.waitForResponse(
+      (response) =>
+        response.url().endsWith('/api/v1/find-match/availability') &&
+        response.request().method() === 'POST',
+    )
+  await page.goto('/albums/matches?matchView=needs')
+  const row = page
+    .getByRole('table', { name: 'Needs match' })
+    .getByRole('row')
+    .filter({ hasText: provider })
+    .filter({ hasText: 'title-mismatch' })
+    .first()
+  await row.getByRole('button').first().click()
+  await page.getByRole('button', { name: 'No match at this provider' }).click()
+  const dismissed = availability()
+  await page.getByRole('button', { name: 'No match', exact: true }).click()
+  expect((await dismissed).ok()).toBe(true)
+  expect((await pending()).some((item) => item.jobId === lookup.jobId)).toBe(
+    false,
+  )
+  await page.goto('/albums/matches?matchView=decisions')
+  await page
+    .getByRole('table', { name: 'Decisions' })
+    .getByRole('row')
+    .filter({ hasText: provider })
+    .filter({ hasText: 'no-match' })
+    .first()
+    .getByRole('button')
+    .first()
+    .click()
+  const panel = page.getByRole('dialog', { name: 'Decisions' })
+  await expect(panel).toContainText('title-mismatch')
+  await panel.getByRole('button', { name: 'Reopen' }).click()
+  const reopened = availability()
+  await page
+    .getByRole('dialog', { name: 'Reopen this match?' })
+    .getByRole('button', { name: 'Reopen' })
+    .click()
+  expect((await reopened).ok()).toBe(true)
+  expect((await pending()).some((item) => item.jobId === lookup.jobId)).toBe(
+    true,
+  )
+})
+
 test('chooses a declined saved album from the job in two clicks and opens its evidence', async ({
   page,
 }, testInfo) => {
@@ -38,6 +95,33 @@ test('chooses a declined saved album from the job in two clicks and opens its ev
     exact: true,
   })
   await expect(choose).toBeVisible()
+  if (provider === 'lastfm') {
+    await page.route('**/api/v1/find-match/preview', (route) =>
+      route.fulfill({
+        json: {
+          statusCode: 200,
+          message: 'OK',
+          data: {
+            title,
+            artists: ['Fixture Artist'],
+            url: 'https://www.last.fm/music/Fixture+Artist/Fixture+Release',
+            date: null,
+            masterId: null,
+            mainReleaseId: null,
+            trackCount: 1,
+            tracks: [
+              { position: 1, title: 'Preview recording', durationSec: 120 },
+            ],
+          },
+        },
+      }),
+    )
+    await page
+      .getByRole('button', { name: 'Preview tracks for ' + title })
+      .click()
+    await expect(page.getByText(/Preview recording/)).toBeVisible()
+    await page.getByRole('button', { name: 'Close preview' }).click()
+  }
   await page.goto('/albums/matches?matchView=needs')
   const table = page.getByRole('table', { name: 'Needs match' })
   const item = table
