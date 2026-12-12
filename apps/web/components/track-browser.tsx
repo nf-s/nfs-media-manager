@@ -124,6 +124,7 @@ import { embeddedScrollClass } from '@/utils/embedded-browse'
 import {
   orderedTrackBrowseFields,
   mostPlayedTrackParams,
+  maximumTrackScrobbles,
   TrackBrowsePageSchema,
   defaultTrackColumns,
   trackColumnWidth,
@@ -160,7 +161,7 @@ import { BrowseFilterPill, RangeEditor } from './browse-controls'
 import { FilterPanelSection } from './browse-filter-panel'
 import { TagLocationSection } from './tag-location-section'
 import { ListeningControls, ListeningFilterPills } from './listening-controls'
-import { ScrobbleShare, shareColumn } from './listening-meters'
+import { scrobbleMeter, ScrobbleShare, shareColumn } from './listening-meters'
 import {
   TrackBrowseAlbum,
   TrackBrowseTags,
@@ -384,6 +385,7 @@ export function EmbeddedTrackBrowser({
 export type SimilarTrackRowOptions = {
   row: SimilarBrowseRow
   maxScrobbles?: number
+  gridMeter?: ReactNode
   view: BrowseView
   compact: boolean
   columns: readonly BrowseField[]
@@ -1181,21 +1183,28 @@ function TrackBrowse({
   )
   // An incomplete page only identifies the maximum if the most played
   // track comes first. Do not make the visible rows wait for that read.
-  const showShare = view === 'table' && columnKeys.includes(shareField.key)
+  const showCardMeter =
+    view === 'grid' &&
+    !compactCards &&
+    (sortBy === 'scrobbles' || sortBy === listeningScrobblesKey)
+  const showShare =
+    (view === 'table' && columnKeys.includes(shareField.key)) ||
+    (view === 'list' && !mobile) ||
+    showCardMeter
+  // The List and Share column always show lifetime counts. A sorted card
+  // can instead show only the plays in the selected period.
+  const scaleKey =
+    showCardMeter && sortBy === listeningScrobblesKey
+      ? listeningScrobblesKey
+      : 'scrobbles'
   const knownMaximum = similarSlots
-    ? similarSlots.reduce(
-        (most, { row }) => Math.max(most, row.track.scrobbles),
-        0,
-      )
+    ? maximumTrackScrobbles(similarSlots, ({ row }) => row.track[scaleKey])
     : query.firstPage &&
         (!query.firstPage.hasMore ||
-          (sortBy === 'scrobbles' && direction === 'desc'))
-      ? query.firstPage.items.reduce(
-          (most, track) => Math.max(most, track.scrobbles),
-          0,
-        )
+          (sortBy === scaleKey && direction === 'desc'))
+      ? maximumTrackScrobbles(query.firstPage.items, (track) => track[scaleKey])
       : undefined
-  const topParams = mostPlayedTrackParams(params)
+  const topParams = mostPlayedTrackParams(params, scaleKey)
   const top = useQuery({
     queryKey: [collection, 'max-scrobbles', topParams.toString()],
     enabled:
@@ -1216,7 +1225,13 @@ function TrackBrowse({
       ),
     ...browseNetwork,
   })
-  const maxScrobbles = knownMaximum ?? top.data?.items[0]?.scrobbles
+  const maxScrobbles = showShare
+    ? (knownMaximum ?? top.data?.items[0]?.[scaleKey])
+    : undefined
+  const versionMaximum =
+    !mobile && versions.page === 1 && !versions.nextPage
+      ? maximumTrackScrobbles(versions.items, (track) => track.scrobbles)
+      : undefined
   const { slots, padTop, padBottom } = query
   const total = similarSlots?.length ?? query.total
   const hasTotal = Boolean(similarSlots) || query.hasTotal
@@ -1297,6 +1312,10 @@ function TrackBrowse({
       : sortedValueLabel(sortField, getTrackBrowseValues(track)[sortBy])
   }
 
+  function gridMeter(track: TrackListItem) {
+    return showCardMeter ? scrobbleMeter(track[scaleKey], maxScrobbles) : null
+  }
+
   function renderSimilarRow({
     row,
     index,
@@ -1316,6 +1335,7 @@ function TrackBrowse({
         {recommendations.renderRow({
           row,
           maxScrobbles,
+          gridMeter: gridMeter(track),
           view,
           compact: compactCards,
           columns,
@@ -1593,6 +1613,7 @@ function TrackBrowse({
     return (
       <TrackListRow
         key={item.id}
+        maxScrobbles={child ? versionMaximum : maxScrobbles}
         index={index}
         selected={
           item.id === selectedId && (!child || expanded?.id !== item.id)
@@ -2104,6 +2125,7 @@ function TrackBrowse({
                           titleActions={titleActions(item, index)}
                           play={playPair(item, index, 'tile')}
                           sortedValue={gridSortValue(item)}
+                          meter={gridMeter(item)}
                           onFilter={addFilter}
                           filterHref={filterHref}
                         />

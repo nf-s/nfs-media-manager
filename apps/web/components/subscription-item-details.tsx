@@ -59,6 +59,7 @@ import {
   subscriptionTypeFilter,
 } from '@/utils/subscriptions'
 import type { BrowseFilterHref } from '@/utils/browse-items'
+import { maximumTrackScrobbles } from '@/utils/track-browse'
 import { fetchApiData } from '@/utils/api'
 import { detailQuery, detailRequestSignal } from '@/utils/detail-request'
 import type { MixItem } from '@/utils/mix-queue'
@@ -654,6 +655,9 @@ function MixTracklist({
   const phone = usePhoneWidth()
   const compact = phone || viewport.width <= compactListWidth
   const filtering = useDetailListFiltering('/tracks')
+  const maxScrobbles = compact
+    ? undefined
+    : maximumTrackScrobbles(tracklist, (entry) => entry.item?.scrobbles)
   return (
     <div ref={scroller}>
       <List compact={compact} aria-label="Tracklist">
@@ -664,6 +668,7 @@ function MixTracklist({
               key={entry.position}
               {...trackListSelection(tracks, entry)}
               track={entry.item}
+              maxScrobbles={maxScrobbles}
               index={index}
               titleActions={trackTitleActions(entry.item)}
               play={mixTrackPlay(entry.item)}

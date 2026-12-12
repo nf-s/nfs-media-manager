@@ -6,6 +6,7 @@ import {
   defaultTrackColumns,
   formatTrackDuration,
   loadTrackTitleMatches,
+  maximumTrackScrobbles,
   mostPlayedTrackParams,
   orderedTrackBrowseFields,
   orderedTrackMatchBrowseFields,
@@ -35,6 +36,34 @@ test('the maximum uses one row of the same filtered catalogue and recording grou
     page: '1',
     size: '1',
   })
+})
+
+test('period maxima use the selected period and skip rows with no measurement', () => {
+  const params = new URLSearchParams({
+    listeningSort: JSON.stringify({
+      kind: 'rolling',
+      unit: 'months',
+      amount: 3,
+    }),
+    sortBy: 'listeningScrobbles',
+    direction: 'asc',
+  })
+  const top = mostPlayedTrackParams(params, 'listeningScrobbles')
+  assert.equal(top.get('sortBy'), 'listeningScrobbles')
+  assert.equal(top.get('direction'), 'desc')
+  assert.equal(top.get('listeningSort'), params.get('listeningSort'))
+  assert.equal(
+    maximumTrackScrobbles([null, 2, 9, 4], (n) => n),
+    9,
+  )
+  assert.equal(
+    maximumTrackScrobbles([undefined, 0], (n) => n),
+    0,
+  )
+  assert.equal(
+    maximumTrackScrobbles([undefined, null], (n) => n),
+    undefined,
+  )
 })
 
 test('source and match columns default to hidden while source filters still work', () => {

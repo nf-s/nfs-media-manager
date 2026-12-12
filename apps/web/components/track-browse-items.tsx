@@ -107,6 +107,7 @@ export function TrackBrowseCard({
   titleActions,
   compact,
   sortedValue,
+  meter,
   selected,
   index,
   position,
@@ -117,6 +118,7 @@ export function TrackBrowseCard({
   compact: boolean
   /** The sorted value, in place of the duration. */
   sortedValue?: string | null
+  meter?: ReactNode
 }) {
   return (
     <TrackCard
@@ -141,6 +143,7 @@ export function TrackBrowseCard({
       }
       play={play}
       sortedValue={sortedValue}
+      meter={meter}
       tags={
         <TrackBrowseTags
           track={track}
@@ -186,6 +189,7 @@ export function TrackBrowseByline({
 /** The Tracks Browse list row: artists and album, tags, and the values. */
 export function TrackBrowseRow({
   track,
+  maxScrobbles,
   play,
   titleActions,
   selected,
@@ -197,6 +201,7 @@ export function TrackBrowseRow({
   onFilter,
   filterHref,
 }: TrackBrowseItemProps & {
+  maxScrobbles?: number
   /** A trailing action, such as a selection checkbox. */
   action?: ReactNode
   rowProps?: Omit<HTMLAttributes<HTMLDivElement>, 'title'>
@@ -204,6 +209,7 @@ export function TrackBrowseRow({
   return (
     <TrackListRow
       track={track}
+      maxScrobbles={maxScrobbles}
       index={index}
       selected={selected}
       titleActions={titleActions}

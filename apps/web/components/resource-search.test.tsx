@@ -242,6 +242,32 @@ test('groups keep the order the search ranked them, with their counts and Show a
   assert.equal(network.mock.callCount(), 0)
 })
 
+test('track meters use all available results, never the first page of a larger group', () => {
+  const group: ShownGroup['group'] = {
+    kind: 'track',
+    total: 2,
+    outsideTotal: 0,
+    results: [track],
+  }
+  const partial = results({
+    groups: [{ group, results: [track], expanded: false }],
+  })
+  assert.doesNotMatch(partial, /data-meter=/)
+  const second = ResourceSearchResultSchema.parse({
+    ...track,
+    id: 'track-second',
+    scrobbles: 24,
+  })
+  const complete = results({
+    groups: [{ group, results: [track, second], expanded: true }],
+  })
+  assert.match(complete, /aria-valuetext="12 scrobbles, most played track 24"/)
+  assert.match(
+    results({ text: '', recent: [film, track] }),
+    /aria-valuetext="12 scrobbles, most played track 12"/,
+  )
+})
+
 test('Show all lists every loaded page of its group, then placeholders for the next', () => {
   const more = [...albums, album('album-5', 'Paper Weight')]
   const groups: ShownGroup[] = [

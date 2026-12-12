@@ -302,12 +302,14 @@ function sourceLine(result: Result<'subscription'> | Result<'mix'>) {
  */
 export function SearchResultRow({
   result,
+  maxScrobbles,
   id,
   kind = false,
   selected = false,
   tracks,
 }: {
   result: ResourceSearchResult
+  maxScrobbles?: number
   id?: string
   /** Name the kind on the second line, as Recently opened does. */
   kind?: boolean
@@ -333,6 +335,7 @@ export function SearchResultRow({
         : { selected }
       return (
         <TrackListRow
+          maxScrobbles={maxScrobbles}
           rowProps={rowProps}
           selected={selection.selected}
           action={'action' in selection ? selection.action : undefined}

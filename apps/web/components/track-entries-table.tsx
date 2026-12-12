@@ -344,6 +344,7 @@ export function trackTitleActions(track: TrackListItem) {
  */
 function TrackEntryItem({
   entryPlaylist,
+  maxScrobbles,
   row,
   view,
   compact,
@@ -355,6 +356,7 @@ function TrackEntryItem({
   filtering,
 }: {
   entryPlaylist: ItemMorePlaylist
+  maxScrobbles?: number
   row: IndexedTrackEntry
   view: 'grid' | 'list'
   /** Compact cards, which hide the duration. */
@@ -391,6 +393,7 @@ function TrackEntryItem({
     ) : (
       <TrackBrowseRow
         track={track}
+        maxScrobbles={compactRow ? undefined : maxScrobbles}
         index={index}
         titleActions={trackTitleActions(track)}
         play={play}
@@ -727,6 +730,7 @@ export function TrackEntriesTable({
           renderItem={(row) => (
             <TrackEntryItem
               entryPlaylist={playlistFor(row)}
+              maxScrobbles={maxScrobbles}
               row={row}
               view={view}
               compact={density === 'compact'}

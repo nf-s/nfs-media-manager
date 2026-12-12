@@ -311,6 +311,8 @@ test('the tracklist draws its tracks as Tracks Browse list rows in station order
   assert.match(row, /Deep House/)
   // The values: duration and scrobbles, as Browse rows show them.
   assert.match(row, />3:45</)
+  assert.match(row, /aria-valuetext="4 scrobbles, most played track 4"/)
+  assert.doesNotMatch(plain, /data-meter=/)
   assert.match(row, /data-place="row"/)
   assert.match(row, /aria-label="Play First/)
   assert.match(row, /aria-label="More actions for First"/)

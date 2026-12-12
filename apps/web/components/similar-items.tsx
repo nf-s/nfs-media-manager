@@ -834,6 +834,7 @@ export function SimilarTrack({
   seedId,
   row,
   maxScrobbles,
+  gridMeter,
   view,
   compact,
   columns,
@@ -1083,6 +1084,7 @@ export function SimilarTrack({
         titleActions={titleActions}
         status={unavailable}
         sortedValue={sortedValue}
+        meter={gridMeter}
         selected={selected}
         index={index}
       />
@@ -1091,6 +1093,7 @@ export function SimilarTrack({
     return (
       <TrackListRow
         track={track}
+        maxScrobbles={maxScrobbles}
         selected={selected}
         index={index}
         by={

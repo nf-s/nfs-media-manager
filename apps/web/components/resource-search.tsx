@@ -61,6 +61,7 @@ import {
   type SearchPageState,
 } from '@/utils/resource-search'
 import { isWorkspaceTabGesture } from '@/utils/workspace-tab-destination'
+import { maximumTrackScrobbles } from '@/utils/track-browse'
 import { RetryButton, RowSkeleton } from './browse-items'
 import { replaceWorkspaceUrl } from './detail-inspector-context'
 import { LibraryScopeToggle } from './library-scope-controls'
@@ -166,6 +167,11 @@ function LibraryResults({
   const phone = usePhoneWidth()
   if (!text) {
     if (!recent.length) return null
+    const maxScrobbles = phone
+      ? undefined
+      : maximumTrackScrobbles(recent, (item) =>
+          item.kind === 'track' ? item.scrobbles : undefined,
+        )
     return (
       <Section title="Recently opened" flush>
         <List compact={phone}>
@@ -173,6 +179,7 @@ function LibraryResults({
             <SearchResultRow
               key={searchResultKey(result)}
               result={result}
+              maxScrobbles={maxScrobbles}
               tracks={result.kind === 'track' ? tracks : undefined}
               kind
             />
@@ -234,6 +241,12 @@ function LibraryResults({
   let index = 0
   return groups.map(({ group, results, expanded }) => {
     const remaining = group.total - results.length
+    const maxScrobbles =
+      !phone && group.kind === 'track' && remaining === 0
+        ? maximumTrackScrobbles(results, (item) =>
+            item.kind === 'track' ? item.scrobbles : undefined,
+          )
+        : undefined
     return (
       <Section
         key={group.kind}
@@ -262,6 +275,7 @@ function LibraryResults({
                 key={searchResultKey(result)}
                 id={rowId(position)}
                 result={result}
+                maxScrobbles={maxScrobbles}
                 selected={position === highlighted}
                 tracks={result.kind === 'track' ? tracks : undefined}
               />

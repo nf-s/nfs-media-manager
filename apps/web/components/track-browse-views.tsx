@@ -12,6 +12,7 @@ import { EMPTY_VALUE, formatCount, formatDate } from '@repo/ui/lib/format'
 import { formatTrackDuration } from '@/utils/track-browse'
 import { ItemArt, ItemThumb } from './browse-items'
 import { DetailLink } from './detail-link'
+import { scrobbleMeter } from './listening-meters'
 import { MediaArt, MediaThumb } from './media-artwork'
 
 type TrackIdentity = {
@@ -104,6 +105,7 @@ export function TrackListHead({ tags = 'Tags' }: { tags?: string }) {
 
 export function TrackListRow({
   track,
+  maxScrobbles,
   titleActions,
   play,
   by,
@@ -118,6 +120,7 @@ export function TrackListRow({
     scrobbles?: number
     dateAdded?: string | null
   }
+  maxScrobbles?: number
   by: ReactNode
   tags: ReactNode
   selected?: boolean
@@ -147,7 +150,10 @@ export function TrackListRow({
           <RowValue kind="num">
             {formatTrackDuration(track.durationSec)}
           </RowValue>
-          <RowValue kind="num">
+          <RowValue
+            kind="num"
+            meter={scrobbleMeter(track.scrobbles, maxScrobbles)}
+          >
             {track.scrobbles === undefined
               ? EMPTY_VALUE
               : formatCount(track.scrobbles)}
@@ -169,6 +175,7 @@ export function TrackCard({
   compact,
   status,
   sortedValue,
+  meter,
   selected,
   index,
 }: TrackViewProps & {
@@ -181,6 +188,7 @@ export function TrackCard({
   compact: boolean
   status?: ReactNode
   sortedValue?: string | null
+  meter?: ReactNode
   selected?: boolean
   index?: number
 }) {
@@ -219,6 +227,7 @@ export function TrackCard({
           )}
         </>
       }
+      meter={compact || !sortedValue ? undefined : meter}
       tags={compact ? undefined : tags}
     />
   )

@@ -7,6 +7,7 @@ import {
   SearchParamsContext,
 } from 'next/dist/shared/lib/hooks-client-context.shared-runtime'
 import { TrackListItemSchema } from '@repo/schemas/tracks'
+import { defaultListeningPeriod } from '@repo/schemas/listening'
 import { parseTrackFilters } from '../utils/track-browse'
 import { ConfigContext } from './providers'
 
@@ -308,6 +309,29 @@ test('Share uses the whole result and never estimates the maximum from a partial
   )
 })
 
+test('the list and sorted cards use the result maximum only when their count is shown', async () => {
+  const list = await render('view=list', 1)
+  assert.match(list, /class="ds-w-num" data-meter="">1,204<span role="meter"/)
+  assert.doesNotMatch(await render('view=list', 250), /data-meter=/)
+  const grid = await render('view=grid&sortBy=scrobbles', 250, undefined, true)
+  assert.match(grid, /class="ds-card" data-meter=""/)
+  assert.match(
+    grid,
+    /aria-valuetext="1,204 scrobbles, most played track 1,204"/,
+  )
+  assert.match(grid, /aria-label="Tags"/)
+  assert.doesNotMatch(await render('view=grid', 1), /data-meter=/)
+  assert.doesNotMatch(
+    await render(
+      'view=grid&sortBy=scrobbles&density=compact',
+      1,
+      undefined,
+      true,
+    ),
+    /data-meter=/,
+  )
+})
+
 test('Tracks Table rows can be ticked for a merge; Grid and List cannot', async () => {
   const html = await render('view=table')
   // The selection column comes first, pinned, without a sort button or width handle.
@@ -567,6 +591,10 @@ async function renderTracks(
     ranges: [],
     sortBy: params.get('sortBy') ?? 'dateAdded',
     direction: params.get('direction') === 'asc' ? 'asc' : 'desc',
+    listeningSort:
+      params.get('sortBy') === 'listeningScrobbles'
+        ? defaultListeningPeriod
+        : undefined,
     ...(grouped ? { groupRecordings: true } : {}),
   })
   client.setQueryData(['ai-status'], { available: true, reason: null })
@@ -599,6 +627,26 @@ async function renderTracks(
     assert.equal(network.mock.callCount(), 0)
   }
 }
+
+test('a period-sorted card scales the visible period while list values remain lifetime totals', async () => {
+  const items = [
+    { ...track, listeningScrobbles: 3 },
+    { ...member('track-two', 'Second'), scrobbles: 12, listeningScrobbles: 6 },
+  ]
+  const grid = await renderTracks(
+    'view=grid&sortBy=listeningScrobbles&direction=asc',
+    { items },
+  )
+  assert.match(
+    grid,
+    /aria-valuetext="3 scrobbles, most played track 6".*?width:50%/,
+  )
+  const list = await renderTracks(
+    'view=list&sortBy=listeningScrobbles&direction=asc',
+    { items },
+  )
+  assert.match(list, /aria-valuetext="12 scrobbles, most played track 1,204"/)
+})
 
 test('Tracks show only the included provider links beside Queue in every Browse view', async () => {
   const items = [

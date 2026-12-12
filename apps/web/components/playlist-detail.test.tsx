@@ -1096,6 +1096,7 @@ test('playlist grid and list keep artwork, playback, navigation, and the visible
         playlistId="playlist-1"
         scope="playlist"
         view={view}
+        maxScrobbles={24}
         onViewChange={() => {}}
         window={{
           slots: [...entries, { index: 3, item: null }],
@@ -1130,6 +1131,10 @@ test('playlist grid and list keep artwork, playback, navigation, and the visible
     assert.match(cards, /aria-label="Sort by"/)
     assert.match(cards, /<span>Filters(?: · \d+)?<\/span>/)
     assert.match(cards, /aria-posinset="3" aria-setsize="684"/)
+    if (view === 'list') {
+      assert.match(cards, /aria-valuetext="12 scrobbles, most played track 24"/)
+      assert.match(cards, /aria-valuetext="6 scrobbles, most played track 24"/)
+    } else assert.doesNotMatch(cards, /data-meter=/)
     assert.match(cards, /class="ds-(?:card|row)" aria-hidden="true"/)
     assert.doesNotMatch(cards, /<table|Visible columns/)
     assert.match(cards, /src="https:\/\/example\.test\/track-0\.jpg"/)
