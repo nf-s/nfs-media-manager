@@ -1,31 +1,16 @@
-import { existsSync, realpathSync } from 'node:fs'
-import { readFile, rename, writeFile } from 'node:fs/promises'
-import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { readFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { findWorkspaceRootPath } from '@/lib/load-workspace-env'
+import {
+  createRecordWriter,
+  recordPath,
+  RecordDirectoryError,
+} from './repair-undo-record'
 
 const usage =
   'Usage: repair:public-listing-artists [--musicbrainz | --album-links | --merged-names] [--dry-run | --apply --record FILE] [--limit 1..5000] [--after CURSOR]\n' +
   '       repair:public-listing-artists --undo FILE [--dry-run | --apply]\n'
-
-function inside(parent: string, path: string) {
-  const offset = relative(parent, path)
-  return offset === '' || (!offset.startsWith('..') && !offset.startsWith(sep))
-}
-
-/** The undo record must be a new file outside every checkout of the repository. */
-function recordPath(value: string) {
-  const path = resolve(value)
-  const folder = dirname(path)
-  if (!existsSync(folder) || existsSync(path)) return null
-  const real = join(realpathSync(folder), basename(path))
-  const roots = [
-    fileURLToPath(new URL('../../../', import.meta.url)),
-    findWorkspaceRootPath(process.cwd()),
-  ].flatMap((root) => (root && existsSync(root) ? [realpathSync(root)] : []))
-  return roots.some((root) => inside(root, real)) ? null : real
-}
 
 /** Puts back the moves of a record. Prints counts only. */
 async function undo(path: string, apply: boolean) {
@@ -53,7 +38,7 @@ async function undo(path: string, apply: boolean) {
  * with `--merged-names` moves listing credits to the artist the owner merged
  * their exact name into. Prints counts only.
  */
-async function main(args: string[]) {
+export async function runPublicListingArtistRepair(args: string[]) {
   let values
   try {
     values = parseArgs({
@@ -110,6 +95,7 @@ async function main(args: string[]) {
     process.exitCode = 1
     return
   }
+  const writer = record ? createRecordWriter(record) : undefined
   const { db } = await import('@/lib/db')
   const {
     followPublicListingMergedNames,
@@ -122,11 +108,9 @@ async function main(args: string[]) {
   const albumLinks: unknown[] = []
   const linking = values['album-links'] === true
   // Written before each page commits, so every committed change is recorded.
-  const save = record
+  const save = writer
     ? async () => {
-        const temporary = `${record}.partial`
-        await writeFile(
-          temporary,
+        await writer.save(
           JSON.stringify(
             linking
               ? { version: 1, startedAt, entries, albumLinks }
@@ -135,7 +119,6 @@ async function main(args: string[]) {
             2,
           ) + '\n',
         )
-        await rename(temporary, record)
       }
     : undefined
   const options = {
@@ -196,7 +179,7 @@ async function main(args: string[]) {
       process.stdout.write(JSON.stringify(result, null, 2) + '\n')
     }
   } finally {
-    await db.$client.end()
+    await Promise.all([writer?.close(), db.$client.end()])
   }
 }
 
@@ -204,8 +187,14 @@ if (
   process.argv[1] &&
   resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 ) {
-  void main(process.argv.slice(2)).catch(() => {
-    process.stderr.write('Public listing artist repair failed.\n')
-    process.exitCode = 1
-  })
+  void runPublicListingArtistRepair(process.argv.slice(2)).catch(
+    (error: unknown) => {
+      process.stderr.write(
+        error instanceof RecordDirectoryError
+          ? error.message + '\n'
+          : 'Public listing artist repair failed.\n',
+      )
+      process.exitCode = 1
+    },
+  )
 }
