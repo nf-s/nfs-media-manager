@@ -826,10 +826,15 @@ test('uses an exact public occurrence while its source loads, and ignores late p
     await expect(
       select.getByRole('option', { name: /Soundcharts.*known matches only/ }),
     ).toHaveAttribute('disabled', '')
-    // The read in progress shows on Refresh, which keeps its place.
+    // Refresh keeps its name and the job link beside it reports progress.
     await expect(
-      page.getByRole('button', { name: /^(Queued|Running…) · Refresh$/ }),
+      page.getByRole('button', { name: 'Refresh', exact: true }),
     ).toBeDisabled()
+    await expect(
+      page.getByRole('link', {
+        name: /^(Queued|Running)\. Open job: Refresh playlist$/,
+      }),
+    ).toBeVisible()
     await select.focus()
     expect(updates).toEqual([null])
     await overview.click()
@@ -879,12 +884,13 @@ test('uses an exact public occurrence while its source loads, and ignores late p
     await picker
       .getByRole('button', { name: new RegExp(destination.name) })
       .click()
-    await expect
-      .poll(() => additions)
-      .toEqual([{ playlistId: destination.id, playlistEntryKey: conflict.key }])
-    expect(checks).toEqual([
-      { playlistId: destination.id, playlistEntryKey: conflict.key },
-    ])
+    const recording = {
+      playlistId: destination.id,
+      playlistEntryKey: conflict.key,
+      spotifyTrackId: spotifyId,
+    }
+    await expect.poll(() => additions).toEqual([recording])
+    expect(checks).toEqual([recording])
 
     await sources.click()
     await select.selectOption('groundsocial')
@@ -938,8 +944,9 @@ test('uses an exact public occurrence while its source loads, and ignores late p
       await first.evaluate((element) =>
         element.scrollIntoView({ block: 'nearest', inline: 'start' }),
       )
+      // On rotation the phone subtitle disappears and the artist column stays.
       await expect(
-        first.getByText('Fixture Artist', { exact: true }),
+        first.getByRole('cell', { name: 'Fixture Artist', exact: true }),
       ).toBeInViewport()
       const displacements = await first.evaluate((element) => {
         const scroller = element.closest('.ds-table-wrap')

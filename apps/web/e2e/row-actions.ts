@@ -14,7 +14,8 @@ export async function openRowMore(row: Locator) {
 export async function closeRowMore(row: Locator) {
   if (!phoneLayout(row.page())) return
   const menu = row.getByRole('menu', { name: /^More actions for / })
-  await row.page().keyboard.press('Escape')
+  // Target the menu itself. Escape on the page can also close its inspector.
+  await menu.getByRole('menuitem', { disabled: false }).first().press('Escape')
   await expect(menu).toBeHidden()
 }
 

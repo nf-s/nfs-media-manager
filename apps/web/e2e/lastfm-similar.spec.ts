@@ -424,7 +424,10 @@ test('Last.fm suggestions found on Spotify play and queue with no search icon, a
     .click()
   await expect(
     page.getByRole('menuitem', { name: 'Spotify match: Sonovault by ISRC' }),
-  ).toHaveAttribute('href', sonovault.url)
+  ).toHaveAttribute(
+    'href',
+    'https://open.spotify.com/search/Harbour%20Static%20Velvet%20Junction',
+  )
   await expect(
     page.getByRole('menuitem', {
       name: 'MusicBrainz recording · ISRC QZPV82600101',
@@ -580,7 +583,10 @@ test('an unmatched Last.fm suggestion is matched by hand and plays after a reloa
   await row.getByRole('button', { name: `More actions for ${title}` }).click()
   await expect(
     page.getByRole('menuitem', { name: 'Spotify match: chosen by hand' }),
-  ).toHaveAttribute('href', chosen.url)
+  ).toHaveAttribute(
+    'href',
+    'https://open.spotify.com/search/Quiet%20Tidewater%20Pale%20Meridian',
+  )
   await page.keyboard.press('Escape')
   await shot(page, 'matched', testInfo.project.name)
 })

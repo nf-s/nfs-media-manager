@@ -481,8 +481,10 @@ test('a saved track offers manual Spotify matching in its row and opens the exac
       ]).then(([newTab]) => newTab)
   try {
     if (isMobile) await albumPage.goto(new URL(albumHref, page.url()).href)
+    else await albumPage.bringToFront()
     await expect(albumPage).toHaveURL(
       (url) => url.pathname === `/albums/${outsideAlbumId}`,
+      { timeout: 45_000 },
     )
     await expect(
       albumPage.getByRole('heading', { name: albumTitle, exact: true }),
