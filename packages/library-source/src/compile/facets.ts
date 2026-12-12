@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { isSpotifyAudioFeatureKey } from '@repo/schemas/audio-features'
 import {
+  browseFilterFieldLabel,
   compareBrowseFacets,
   isTagPresenceField,
   suggestsTagPresence,
@@ -564,13 +565,19 @@ export async function readFacets<Context>(
   context: Context,
 ): Promise<FacetRow[]> {
   const { tx, fold } = read
-  const suggested = fields.filter(table.suggests ?? suggestsFilterableText)
+  const suggested = fields
+    .filter(table.suggests ?? suggestsFilterableText)
+    .map((field) =>
+      field.key === 'playlist' || field.key === 'collection'
+        ? { ...field, label: browseFilterFieldLabel(field.key, fields) }
+        : field,
+    )
   if (suggested.length === 0) return []
   const planned = facetSources(table, suggested, query.q, fold)
   const providerNames = suggested.some((field) => field.key === 'provider')
     ? await readProviderNames(tx)
     : new Map<string, string>()
-  checkFacetLowerCase(query.q, fields, providerNames, fold)
+  checkFacetLowerCase(query.q, suggested, providerNames, fold)
   const limit = (table.fieldLimit ?? facetFieldLimit)(
     query.limitPerField,
     suggested.length,

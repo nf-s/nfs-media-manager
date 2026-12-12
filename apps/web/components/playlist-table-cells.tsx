@@ -218,14 +218,14 @@ export function PlaylistNameCell({
 }) {
   const kind = playlistRowKind(playlist)
   const collection = playlist.collection
-  const target =
+  const target: typeof opens =
     opens ??
     (collection
-      ? ({
+      ? {
           kind: 'collection',
           id: playlist.id,
           mediaType: library === 'albums' ? 'album' : 'film',
-        } satisfies NonNullable<typeof opens>)
+        }
       : undefined)
   return (
     <span className="ds-cell-id">

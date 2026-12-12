@@ -1,5 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { expect, test } from '@playwright/test'
+import { ArtistDetailSchema } from '@repo/schemas/creators'
+import { AlbumDetailSchema } from '@repo/schemas/media'
 import { ManualMediaAddResultSchema } from '@repo/schemas/manual-add'
 import { TrackListItemSchema } from '@repo/schemas/tracks'
 import {
@@ -56,6 +58,52 @@ for (const { sortBy, groupRecordings } of [
     await expect(page.getByText(/^[\d,]+ tracks$/).first()).toBeVisible()
   })
 }
+
+test('Tracks heard shows the album and artist totals in Listening', async ({
+  page,
+}) => {
+  const response = await page.request.get(
+    `${webOrigin}/api/v1/albums/pv-album-01`,
+  )
+  const album = AlbumDetailSchema.parse((await response.json()).data)
+  const artistId = album.credits.find(
+    (credit) => credit.role === 'artist' && credit.id,
+  )?.id
+  if (!artistId || !album.tracks.length)
+    throw new Error('Missing album or artist fixture')
+  const heard = page.getByRole('progressbar', { name: 'Tracks heard' })
+  await page.goto(`/albums/${album.id}?tab=listening`)
+  await expect(heard).toBeVisible()
+  await expect(heard).toHaveAttribute(
+    'aria-valuemax',
+    String(album.tracks.length),
+  )
+  await expect(heard).toHaveAttribute(
+    'aria-valuenow',
+    String(album.tracks.filter(({ track }) => track.scrobbles > 0).length),
+  )
+
+  const details = await page.request.get(
+    `${webOrigin}/api/v1/artists/${artistId}?includeHistory=false`,
+  )
+  const artist = ArtistDetailSchema.parse((await details.json()).data)
+  expect(artist.trackCount).toBeGreaterThan(0)
+  await page.goto(`/artists/${artist.id}?tab=listening`)
+  await expect(heard).toBeVisible()
+  await expect(heard).toHaveAttribute(
+    'aria-valuemax',
+    String(artist.trackCount),
+  )
+  await expect(heard).toHaveAttribute(
+    'aria-valuenow',
+    String(artist.heardTrackCount),
+  )
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBe(true)
+})
 
 test('Share compares tracks across pages and keeps the filtered recording groups', async ({
   page,

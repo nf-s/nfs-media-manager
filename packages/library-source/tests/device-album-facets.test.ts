@@ -163,17 +163,27 @@ describe('text facets', () => {
       [
         ['Artists: Example Artist', 2],
         ['Title: Glass', 2],
-        ['Collections: Shelf', 1],
         ['Countries: Iceland', 1],
         ['Edition: Edition of another album', 1],
         ['Edition: Not an edition', 1],
         ['Mood: Bright', 1],
         ['Mood: Calm', 1],
-        ['Playlists: Late Night', 1],
+        ['Playlist: Late Night', 1],
+        ['Playlist: Shelf', 1],
         ['Provider: Discogs', 1],
         ['Source: spotify', 1],
       ],
     )
+  })
+
+  it('searches both membership fields under Playlist and keeps the stored keys', async () => {
+    const device = await open(
+      [album('a', { text: { playlist: ['Weekend'], collection: ['Shelf'] } })],
+      fieldsOf('playlist', 'collection'),
+    )
+    const rows = await facets(device, { q: 'Playlist' })
+    expect(counts(rows, 'playlist')).toEqual([['Weekend', 1]])
+    expect(counts(rows, 'collection')).toEqual([['Shelf', 1]])
   })
 
   it('is not narrowed by filters, search, editions or a creator on the request', async () => {
