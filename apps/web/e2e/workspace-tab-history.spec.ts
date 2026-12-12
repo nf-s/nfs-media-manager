@@ -7,17 +7,15 @@ import { expect, test, type Page } from '@playwright/test'
 type Stored = { href: string; browse: Record<string, string> }
 
 async function open(page: Page, href: string) {
-  // A page still loading its rows can replace a push made straight after
-  // load with its own address, so push again until the address holds.
-  await expect(async () => {
-    await page.evaluate(`window.next.router.push(${JSON.stringify(href)})`)
-    await expect(page).toHaveURL(href, { timeout: 30_000 })
-  }).toPass()
+  await page.evaluate(`window.next.router.push(${JSON.stringify(href)})`)
+  await expect(page).toHaveURL(href, { timeout: 30_000 })
 }
 
 async function start(page: Page, href: string) {
   await page.goto(href)
   await expect(page.getByRole('tab', { selected: true })).toBeVisible()
+  // The server renders a tab before the workspace has attached its router.
+  await expect.poll(async () => (await tabs(page)).active).toBe(0)
   // A new document would drop this marker.
   await page.evaluate('window.workspaceHistoryMarker = true')
 }
@@ -124,6 +122,8 @@ test('Back after a reload keeps each entry with the tab that made it', async ({
   await newTab(page)
   await open(page, '/films')
   await page.reload()
+  // The initial document also says Films. Wait for the saved tabs to return.
+  await expect(page.getByRole('tab')).toHaveCount(2)
   await expect(page.getByRole('tab', { selected: true })).toContainText('Films')
   await page.evaluate('window.workspaceHistoryMarker = true')
   await page.goBack()
