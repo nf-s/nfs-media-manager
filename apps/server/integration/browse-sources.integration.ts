@@ -484,6 +484,10 @@ it('uses the picker’s eligibility for filtered track page, count and positions
     expected,
   )
 
+  // Collect statistics on the new 1,001-track fixture before timing the picker.
+  await pool.query(
+    'analyze media_item, library_track, media_credit, scrape_job',
+  )
   const started = performance.now()
   const page = await queryBrowsePageIds(
     'track',
