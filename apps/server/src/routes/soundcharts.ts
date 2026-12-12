@@ -183,6 +183,7 @@ app.openapi(
       query: SoundchartsSnapshotQuerySchema.pick({ seedTrackId: true }).extend({
         ...SoundchartsFetchQuerySchema.shape,
         provider: PlaylistProviderSchema.optional(),
+        joinJobId: SoundchartsIdSchema.optional(),
       }),
     },
     responses: {
@@ -207,6 +208,7 @@ app.openapi(
         requireOwnerUser(c).id,
         c.req.valid('query').refresh === 'true',
         c.req.valid('query').provider,
+        c.req.valid('query').joinJobId,
       ),
       200,
     ),

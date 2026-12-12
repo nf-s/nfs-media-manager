@@ -149,15 +149,18 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
       path,
       provider,
       refresh,
+      joinJobId,
     }: {
       path: string
       provider?: PlaylistProvider
       refresh?: boolean
+      joinJobId?: string
     }) => {
       const [base, query] = path.split('?')
       const params = new URLSearchParams(query)
       if (provider) params.set('provider', provider)
       if (refresh) params.set('refresh', 'true')
+      if (joinJobId) params.set('joinJobId', joinJobId)
       const url = params.size ? `${base}?${params}` : path
       return fetchApiData(apiBaseUrl, url, SoundchartsPlaylistSchema, {
         method: 'POST',
@@ -205,19 +208,20 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
     ({ provider }) => provider === chosen,
   )?.unavailableReason
   const attempted = useRef(new Set<string>())
-  const attemptKey = JSON.stringify([path, data?.selectedProvider])
+  const attemptKey = JSON.stringify([path, data?.selectedProvider, job?.jobId])
   // Joining a read already running queues nothing.
   useEffect(() => {
     if (
       !data?.configured ||
       !data.joinRequired ||
+      !data.job?.jobId ||
       !query.isSuccess ||
       writing ||
       attempted.current.has(attemptKey)
     )
       return
     attempted.current.add(attemptKey)
-    mutate({ path })
+    mutate({ path, joinJobId: data.job.jobId })
   }, [data, query.isSuccess, writing, attemptKey, mutate, path])
 
   const first = data?.snapshot

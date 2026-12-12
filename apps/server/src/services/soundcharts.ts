@@ -36,9 +36,10 @@ async function readLatestJob(
   task: string,
   subject: SQL | undefined,
   provider: PlaylistProvider = 'soundcharts',
+  ownerId?: string,
 ) {
   const [job] = await reader
-    .select(similarJobColumns)
+    .select({ ...similarJobColumns, requester: scrapeJob.requestedByUserId })
     .from(scrapeJob)
     .where(
       and(
@@ -49,7 +50,10 @@ async function readLatestJob(
     )
     .orderBy(desc(scrapeJob.createdAt), desc(scrapeJob.id))
     .limit(1)
-  return summarizeSimilarJob(job)
+  if (!job) return null
+  const { requester, ...visible } = job
+  if (ownerId && requester !== ownerId) return null
+  return summarizeSimilarJob(visible)
 }
 
 function stale(checkedAt: string | null) {
@@ -108,6 +112,7 @@ export async function readPublicPlaylist(
         : SPOTIFY_LISTING_TASK,
       sql`${scrapeJob.options}->>'playlistId' = ${identity.playlistId}`,
       selectedProvider,
+      userId,
     )
     const active = job?.status === 'running' || job?.status === 'queued'
     const playlist = await getSoundchartsPlaylist(
@@ -166,8 +171,28 @@ export async function fetchPublicPlaylist(
   userId: string,
   refresh: boolean,
   requested?: PlaylistProvider,
+  joinJobId?: string,
 ) {
   const source = await publicPlaylistSource(db, playlistId, userId)
+  // A view follows one stored job. It cannot start another read if that job ended.
+  if (joinJobId) {
+    const current = await readPublicPlaylist(
+      source.playlistId,
+      seedTrackId,
+      0,
+      undefined,
+      userId,
+    )
+    if (
+      current.joinRequired &&
+      current.job?.jobId === joinJobId &&
+      current.selectedProvider === source.selectedProvider
+    ) {
+      await choosePlaylistProvider(source, source.selectedProvider, false)
+      return { ...current, joinRequired: false }
+    }
+    return current
+  }
   const provider = requested ?? source.selectedProvider
   const availability = (await playlistSources(source)).find(
     (p) => p.provider === provider,
