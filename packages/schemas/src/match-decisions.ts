@@ -297,3 +297,28 @@ export type MatchDecisionListQuery = z.infer<
 
 export const MatchDecisionPageSchema = PaginatedDataSchema(MatchDecisionSchema)
 export type MatchDecisionPage = z.infer<typeof MatchDecisionPageSchema>
+
+export const MatchReportQuerySchema = PaginationQuerySchema.extend({
+  provider: filter,
+  step: filter,
+  reason: filter,
+}).strict()
+export type MatchReportQuery = z.infer<typeof MatchReportQuerySchema>
+
+export const MatchReportGroupSchema = z.object({
+  provider: z.string(),
+  step: z.string(),
+  reason: z.string().nullable(),
+  count: z.number().int().positive(),
+  decisions: z.array(
+    z.object({
+      kind: z.string(),
+      library: MatchDecisionIdentitySchema,
+      action: z.string(),
+      chosen: MatchDecisionSchema.shape.chosen,
+      superseded: z.boolean(),
+    }),
+  ),
+})
+export type MatchReportGroup = z.infer<typeof MatchReportGroupSchema>
+export const MatchReportPageSchema = PaginatedDataSchema(MatchReportGroupSchema)

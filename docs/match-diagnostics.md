@@ -110,6 +110,8 @@ Identifier overrides and album match rejections saved before the record existed 
 
 ### Reading decisions
 
+The read-only command `corepack pnpm match-decisions:report` groups recorded decisions by provider, step and matcher reason. It prints local catalogue identities, so keep the output private. The same owner-only data is available from `GET /api/v1/match-decisions/report` with optional `provider`, `step` and `reason` filters. Pages count decisions. A group that crosses a page boundary retains its full count. When no reason was saved the classification is used, or null if both are unknown. Superseded choices remain marked in the report. It never reruns a lookup or changes a rule.
+
 `GET /api/v1/match-decisions` lists decisions newest first. It takes `page` and `size` (up to 100) and the filters `provider`, `step`, `reason` (the matcher's reason code), `action`, `origin`, `subjectKind`, `subjectId` (with `subjectKind`), `from` and `to` (a date or a date and time; a plain `to` date includes that day). It needs the same owner session or API key as Find match.
 
 ```json

@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ session: vi.fn(), list: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  session: vi.fn(),
+  list: vi.fn(),
+  report: vi.fn(),
+}))
 vi.mock('@/env', () => ({
   env: {
     TRUSTED_ORIGINS: ['http://localhost:3001'],
@@ -10,6 +14,7 @@ vi.mock('@/env', () => ({
 vi.mock('@/lib/auth', () => ({ auth: { api: { getSession: mocks.session } } }))
 vi.mock('@/services/match-decisions', () => ({
   listMatchDecisions: mocks.list,
+  matchDecisionReport: mocks.report,
 }))
 import matchDecisions from '../match-decisions'
 
@@ -23,6 +28,25 @@ describe('match decisions API', () => {
       session: { id: 'session', userId: 'owner' },
     })
     mocks.list.mockResolvedValue(page)
+  })
+
+  it('authenticates the pattern report and passes only validated filters', async () => {
+    mocks.report.mockResolvedValue(page)
+    expect((await matchDecisions.request('/report?size=101')).status).toBe(422)
+    expect(mocks.report).not.toHaveBeenCalled()
+    const res = await matchDecisions.request(
+      '/report?provider=tmdb&reason=title-mismatch',
+    )
+    expect(res.status).toBe(200)
+    expect(mocks.report).toHaveBeenCalledWith({
+      provider: 'tmdb',
+      reason: 'title-mismatch',
+      page: 1,
+      size: 24,
+    })
+    mocks.session.mockResolvedValue(null)
+    expect((await matchDecisions.request('/report')).status).toBe(401)
+    expect(mocks.report).toHaveBeenCalledTimes(1)
   })
 
   it('requires an authenticated owner', async () => {

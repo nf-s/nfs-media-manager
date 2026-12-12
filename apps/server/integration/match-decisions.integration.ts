@@ -35,6 +35,8 @@ vi.mock('@/lib/db', () => ({
 
 const {
   jobMatchEvidence,
+  matchDecisionReport,
+  completeMatchDecisionReport,
   listMatchDecisions,
   matchChoiceDecision,
   mediaItemSubject,
@@ -209,6 +211,71 @@ describe('decision service', () => {
   beforeEach(async () => {
     await fixture.delete(schema.matchDecision)
     await fixture.delete(schema.scrapeJob)
+  })
+
+  it('groups every decision without user, note or raw evidence fields and preserves counts across pages', async () => {
+    const subject = await mediaItemSubject(fixture, 'album-one')
+    if (!subject) throw new Error('Missing album')
+    for (const reasonCode of [
+      'title-mismatch',
+      'title-mismatch',
+      'credit-mismatch',
+    ]) {
+      await recordMatchDecision(fixture, {
+        subject,
+        provider: 'discogs',
+        step: 'album-lookup',
+        action: 'choose-candidate',
+        origin: 'search',
+        userId: 'owner',
+        chosen: {
+          referenceType: 'release',
+          externalId: '123',
+          identity: { title: 'Fixture release', year: 2014, credits: [] },
+        },
+        matcher: { reasonCode },
+        note: 'Excluded from report',
+      })
+    }
+    const report = await completeMatchDecisionReport()
+    expect(report.items.map((g) => [g.reason, g.count])).toEqual([
+      ['credit-mismatch', 1],
+      ['title-mismatch', 2],
+    ])
+    expect(report.totalCount).toBe(3)
+    expect(JSON.stringify(report)).not.toMatch(
+      /owner|Excluded from report|decidedByUserId/,
+    )
+    const page = await matchDecisionReport({
+      provider: 'discogs',
+      step: 'album-lookup',
+      reason: 'title-mismatch',
+      page: 2,
+      size: 1,
+    })
+    expect(page).toMatchObject({
+      totalCount: 2,
+      pageCount: 2,
+      items: [
+        {
+          count: 2,
+          decisions: [
+            {
+              library: { title: 'Fixture Album' },
+              chosen: {
+                externalId: '123',
+                identity: { title: 'Fixture release' },
+              },
+              superseded: true,
+            },
+          ],
+        },
+      ],
+    })
+    expect(await matchDecisionReport({ page: 5, size: 1 })).toMatchObject({
+      totalCount: 3,
+      items: [],
+    })
   })
 
   it('reads a library item and an artist as subjects', async () => {

@@ -2,6 +2,8 @@ import { createRoute, type OpenAPIHono } from '@hono/zod-openapi'
 import {
   MatchDecisionListQuerySchema,
   MatchDecisionPageSchema,
+  MatchReportPageSchema,
+  MatchReportQuerySchema,
 } from '@repo/schemas/match-decisions'
 import {
   createOpenAPIApp,
@@ -13,7 +15,10 @@ import {
 import { ServerError } from '@/lib/error'
 import { generateJsonResponse } from '@/lib/response'
 import { authMiddleware, mutationOriginMiddleware } from '@/middlewares/auth'
-import { listMatchDecisions } from '@/services/match-decisions'
+import {
+  listMatchDecisions,
+  matchDecisionReport,
+} from '@/services/match-decisions'
 
 const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
 app.use('*', mutationOriginMiddleware())
@@ -41,6 +46,33 @@ app.openapi(
     generateJsonResponse(
       c,
       await listMatchDecisions(c.req.valid('query')),
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/report',
+    middleware: [authMiddleware()],
+    request: { query: MatchReportQuerySchema },
+    responses: {
+      200: {
+        description: 'Decisions by provider, step and matcher reason',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(MatchReportPageSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await matchDecisionReport(c.req.valid('query')),
       200,
     ),
 )

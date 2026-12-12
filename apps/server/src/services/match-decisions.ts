@@ -20,6 +20,10 @@ import {
   MatchDecisionIdentitySchema,
   MatchDecisionListQuerySchema,
   MatchDecisionPageSchema,
+  MatchReportPageSchema,
+  MatchReportQuerySchema,
+  type MatchReportGroup,
+  type MatchReportQuery,
   type MatchChoice,
   type MatchDecisionAction,
   type MatchDecisionCandidate,
@@ -707,4 +711,100 @@ export async function listMatchDecisions(
       supersededById: row.supersededById,
     })),
   })
+}
+
+/** Page by decision, keeping the group's full count even when it spans pages. */
+async function readReport(query?: MatchReportQuery) {
+  const { page, size, provider, step, reason } = MatchReportQuerySchema.parse(
+    query ?? {},
+  )
+  const d = matchDecision
+  const reasonKey = sql<
+    string | null
+  >`coalesce(${d.reasonCode},${d.classification})`
+  const where = and(
+    provider ? eq(d.provider, provider) : undefined,
+    step ? eq(d.step, step) : undefined,
+    reason ? sql`${reasonKey}=${reason}` : undefined,
+  )
+  const selection = db
+    .select({
+      provider: d.provider,
+      step: d.step,
+      reason: reasonKey,
+      count: sql<number>`count(*) over(partition by ${d.provider},${d.step},${reasonKey})::int`,
+      total: sql<number>`count(*) over()::int`,
+      kind: d.subjectKind,
+      library: d.subjectIdentity,
+      action: d.action,
+      referenceType: d.chosenReferenceType,
+      externalId: d.chosenExternalId,
+      identity: d.chosenIdentity,
+      superseded: sql<boolean>`${d.supersededById} is not null`,
+    })
+    .from(d)
+    .where(where)
+    .orderBy(d.provider, d.step, reasonKey, desc(d.decidedAt), d.id)
+  const rows = await (query
+    ? selection.limit(size).offset((page - 1) * size)
+    : selection)
+  const totalCount =
+    rows[0]?.total ??
+    (page === 1
+      ? 0
+      : ((await db.select({ total: count() }).from(d).where(where))[0]?.total ??
+        0))
+  const items: MatchReportGroup[] = []
+  for (const row of rows) {
+    const {
+      provider,
+      step,
+      reason,
+      count,
+      kind,
+      library,
+      action,
+      referenceType,
+      externalId,
+      identity,
+      superseded,
+    } = row
+    let group = items.at(-1)
+    if (
+      !group ||
+      group.provider !== provider ||
+      group.step !== step ||
+      group.reason !== reason
+    ) {
+      group = { provider, step, reason, count, decisions: [] }
+      items.push(group)
+    }
+    group.decisions.push({
+      kind,
+      library,
+      action,
+      superseded,
+      chosen:
+        referenceType || externalId || identity
+          ? { referenceType, externalId, identity }
+          : null,
+    })
+  }
+  const limit = query ? size : Math.max(totalCount, 1)
+  return MatchReportPageSchema.parse({
+    page,
+    size: limit,
+    totalCount,
+    pageCount: Math.ceil(totalCount / limit),
+    items,
+  })
+}
+export function matchDecisionReport(query: MatchReportQuery) {
+  return readReport(query)
+}
+
+/** One consistent snapshot for the command, including choices since superseded. */
+export async function completeMatchDecisionReport() {
+  const { totalCount, items } = await readReport()
+  return { totalCount, items }
 }
