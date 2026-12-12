@@ -194,17 +194,7 @@ const publicProviders = sql`('soundcharts', 'social-fetch', 'groundsocial')`
  * but from the item's tracks, and the stored Soundcharts placements of the
  * item's tracks. Nothing here asks a provider.
  */
-function outsideRelations(kind: AppearanceSubject) {
-  // A track observation needs a retained playlist occurrence to prove membership.
-  const retainedEntries =
-    kind === 'artist'
-      ? sql`and exists (
-        select 1 from catalog_observation entry where entry.target_kind = 'playlist-entry'
-          and entry.operation = 'playlist-contents' and entry.provider in ${publicProviders}
-          and entry.relationship_role = 'playlist_entry'
-      )`
-      : sql``
-  return sql`
+const outsideRelations = sql`
   matched_sources as materialized (
     -- Soundcharts recordings an owner matched to a library track by Spotify ID.
     select source.id, source.metadata->'soundchartsSpotifyMatch'->>'targetId' as target_id
@@ -237,7 +227,7 @@ function outsideRelations(kind: AppearanceSubject) {
         and entry.target_id = accepted.suggestion_key and entry.operation = 'playlist-contents'
       where entry.provider in ${publicProviders} and entry.subject_id = accepted.seed_track_id
     ) candidate
-    where candidate.version is not null ${retainedEntries}
+    where candidate.version is not null
   ), public_snapshots as materialized (
     select p.id as playlist_id, snapshot.version
     from (select distinct playlist_id from entry_candidates) candidate
@@ -266,7 +256,6 @@ function outsideRelations(kind: AppearanceSubject) {
     select e.playlist_id, t.track_address from matched_entries e
     join resolved_public_tracks t using (address)
   )`
-}
 
 const outsideMemberships = sql`
   select 'playlist', e.playlist_id, ${trackOf}, t.album_id
@@ -292,7 +281,7 @@ export function appearanceMemberships(
   const outside = kind !== 'film'
   return sql`
     ${subjectRelations(kind, id, artistCredits)},
-    ${outside ? sql`${outsideRelations(kind)},` : sql``}
+    ${outside ? sql`${outsideRelations},` : sql``}
     memberships (entity, id, track_id, album_id) as (
       ${libraryMemberships(kind, playlistsOnly)}
       ${outside ? sql`union all ${outsideMemberships}` : sql``}

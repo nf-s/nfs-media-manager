@@ -106,6 +106,8 @@ it.each([
     label: 'populous artist detail',
     history: true,
     current: false,
+    // This fixture read 2,927 blocks both with and without a separate
+    // retained-entry existence check before the exact snapshot join.
     budget: 4_000,
     playlistCount: 0,
   },
@@ -117,7 +119,7 @@ it.each([
     playlistCount: 40,
   },
   {
-    label: 'populous artist with historical and current public playlists',
+    label: 'populous artist with mixed public playlists',
     history: true,
     current: true,
     budget: 100_000,
