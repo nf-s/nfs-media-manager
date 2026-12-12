@@ -1281,7 +1281,8 @@ test('Similar tracks use the same Grid, List and Table as Tracks Browse', async 
   await expect(
     page.getByRole('menuitem', { name: 'Open on TIDAL' }),
   ).toHaveAttribute('href', 'https://tidal.com/browse/track/930020')
-  await page.keyboard.press('Escape')
+  await row.getByRole('menuitem', { name: 'Open on TIDAL' }).press('Escape')
+  await expect(row.getByRole('menu')).toBeHidden()
 
   await row.getByRole('link', { name: 'Halden Row', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Halden Row' })).toBeVisible()
