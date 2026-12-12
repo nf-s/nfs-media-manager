@@ -554,8 +554,8 @@ async function removeWaiting(
         await tx.execute(sql`
           delete from playlist_pending_addition
           where playlist_id = ${playlistId} and ${rows}
-            and state = 'pending' and attempt_job_id is null
-            and attempted_at is null
+            and state in ('pending', 'not-sent')
+            and attempt_job_id is null and attempted_at is null
           returning media_item_id, membership_created`)
       ).rows,
     )

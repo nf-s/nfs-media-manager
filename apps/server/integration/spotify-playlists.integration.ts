@@ -134,6 +134,7 @@ import {
 import { queueDueSpotifyPlaylistSyncs } from '@/services/spotify-playlist-sync'
 import {
   addPendingAdditions,
+  cancelPendingAddition,
   listPendingAdditions,
   undoPendingAddition,
 } from '@/services/spotify-playlist-pending-additions'
@@ -3280,17 +3281,77 @@ describe('Spotify playlist imports', () => {
       ])
     })
 
-    it('does not send a recording that no longer matches the selection', async () => {
-      await repeat(1)
+    const changeRecording = async () => {
       await databaseClient
         .update(schema.libraryTrack)
         .set({ spotifyTrackId: spotifyId('different') })
         .where(eq(schema.libraryTrack.mediaItemId, mediaItemId))
+    }
+    const membership = () =>
+      databaseClient.query.playlistItem.findFirst({
+        where: eq(schema.playlistItem.mediaItemId, mediaItemId),
+      })
+
+    it.each(['cancel', 'undo'])(
+      'removes a not-sent recording after an identity change with %s',
+      async (action) => {
+        await repeat(1)
+        await changeRecording()
+        expect(await sync()).toMatchObject({ status: 'succeeded' })
+        expect(requestedPaths()).toEqual([header])
+        const [row] = (await listPendingAdditions(id)).additions
+        if (!row) throw new Error('Missing not-sent recording')
+        expect(row).toMatchObject({
+          state: 'not-sent',
+          attemptedAt: null,
+          error: expect.any(String),
+        })
+        request.mockClear()
+        expect(await membership()).toMatchObject({ playlistId: id })
+        const add = () =>
+          addPendingAdditions(USER_ID, id, {
+            tracks: [one],
+            duplicates: 'skip',
+          })
+        expect(await add()).toMatchObject({ added: 0, skipped: 1 })
+        const result =
+          action === 'cancel'
+            ? await cancelPendingAddition(id, row.id)
+            : await undoPendingAddition(id, row.batchId)
+        expect.soft(result).toEqual({ removed: 1, kept: 0 })
+        expect.soft((await listPendingAdditions(id)).additions).toHaveLength(0)
+        expect.soft(await membership()).toBeUndefined()
+        expect(await add()).toMatchObject({ added: 1, skipped: 0 })
+        expect(request).not.toHaveBeenCalled()
+      },
+    )
+
+    it('keeps a not-sent recording after an identity change if a POST was attempted', async () => {
+      await repeat(1)
+      additionFailure = () => ({ status: 503, applied: false })
+      expect(await sync()).toMatchObject({ status: 'failed' })
+      expect(addedUris()).toEqual([[uri]])
+      await changeRecording()
+      request.mockClear()
       expect(await sync()).toMatchObject({ status: 'succeeded' })
       expect(requestedPaths()).toEqual([header])
-      expect((await listPendingAdditions(id)).additions).toMatchObject([
-        { state: 'not-sent', error: expect.any(String) },
-      ])
+      const [row] = (await listPendingAdditions(id)).additions
+      if (!row) throw new Error('Missing attempted recording')
+      expect(row).toMatchObject({
+        state: 'not-sent',
+        attemptedAt: expect.any(String),
+      })
+      request.mockClear()
+      expect(await cancelPendingAddition(id, row.id)).toEqual({
+        removed: 0,
+        kept: 1,
+      })
+      expect(await undoPendingAddition(id, row.batchId)).toEqual({
+        removed: 0,
+        kept: 1,
+      })
+      expect(await membership()).toMatchObject({ playlistId: id })
+      expect(request).not.toHaveBeenCalled()
     })
 
     it('honours the header total when the playlist has reached its limit', async () => {
