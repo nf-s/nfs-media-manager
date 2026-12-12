@@ -110,11 +110,10 @@ async function storedTrackPresence(
     .parse(
       (
         await db.execute(sql`
-          select distinct entry.media_item_id, lt.spotify_track_id
+          select distinct entry.media_item_id, entry.spotify_track_id
           from (${storedSpotifyPlaylistEntries(playlistId)}) entry
-          left join library_track lt on lt.media_item_id = entry.media_item_id
           where entry.media_item_id = any(${sql.param(ids)}::text[])
-            or lt.spotify_track_id = any(${sql.param(spotifyIds)}::text[])`)
+            or entry.spotify_track_id = any(${sql.param(spotifyIds)}::text[])`)
       ).rows,
     )
   const waiting = await waitingUnlisted(playlistId)

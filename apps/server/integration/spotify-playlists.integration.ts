@@ -129,6 +129,7 @@ import {
   checkSpotifyPlaylistAlbum,
   listSpotifyPlaylistAdditions,
   queueSpotifyPlaylistAddition,
+  storedSpotifyOccurrences,
 } from '@/services/spotify-playlist-additions'
 import { queueDueSpotifyPlaylistSyncs } from '@/services/spotify-playlist-sync'
 import {
@@ -3057,6 +3058,102 @@ describe('Spotify playlist imports', () => {
         ).toHaveLength(2)
       },
     )
+
+    it('reconciles a lost POST by edition after a confirmed alternate Spotify append', async () => {
+      // The actual playlist import stored two copies of the original.
+      const original = spotifyId('opening')
+      const alternate = spotifyId('playingEdition')
+      const recording = await databaseClient.query.libraryTrack.findFirst({
+        where: eq(schema.libraryTrack.spotifyTrackId, original),
+      })
+      if (!recording) throw new Error('Missing imported recording')
+      const trackId = recording.mediaItemId
+      const copies = (key: string) =>
+        entryIds(entries[OWNED] ?? []).filter((item) => item === key).length
+      expect(copies(original)).toBe(2)
+      catalog.set(original, track('opening', { title: 'Opening' }))
+      albumTrack(alternate, 'Opening', 1)
+
+      // The player can use an edition linked by a stored ISRC lookup.
+      const code = 'QZFX22800032'
+      await databaseClient.insert(schema.providerReference).values({
+        id: randomUUID(),
+        mediaItemId: trackId,
+        provider: 'tidal',
+        referenceType: 'isrc',
+        externalId: code,
+      })
+      await databaseClient.insert(schema.spotifyCodeLookup).values({
+        codeType: 'isrc',
+        code,
+        spotifyId: alternate,
+        result: {
+          spotifyId: alternate,
+          url: `https://open.spotify.com/track/${alternate}`,
+          title: 'Opening',
+          artists: ['The Examples'],
+          albumName: 'Added Album',
+          spotifyAlbumId: ADDED_ALBUM,
+          artworkUrl: null,
+          durationSec: null,
+          trackCount: null,
+        },
+        searchedAt: new Date(),
+      })
+      await addPendingAdditions(USER_ID, id, {
+        tracks: [{ trackId, spotifyTrackId: alternate }],
+        duplicates: 'again',
+      })
+      expect(await sync()).toMatchObject({ status: 'succeeded' })
+      expect(addedUris()).toEqual([[`spotify:track:${alternate}`]])
+      expect(copies(alternate)).toBe(1)
+      expect((await stored())?.snapshotId).toBe(playlists[0]?.snapshot_id)
+      request.mockClear()
+      const detail = await getPlaylistDetail(id, detailQuery())
+      expect(detail.items.totalCount).toBe(5)
+      expect(detail.items.items.map((item) => item.position)).toEqual([
+        1, 2, 3, 6, 7,
+      ])
+      expect(
+        await storedSpotifyOccurrences(id, [original, alternate], new Map()),
+      ).toEqual(
+        new Map([
+          [original, 2],
+          [alternate, 1],
+        ]),
+      )
+      expect(
+        await addPendingAdditions(USER_ID, id, {
+          tracks: [{ trackId }, { trackId, spotifyTrackId: alternate }],
+          duplicates: 'skip',
+        }),
+      ).toMatchObject({ added: 0, skipped: 2 })
+      expect(request).not.toHaveBeenCalled()
+
+      await addPendingAdditions(USER_ID, id, {
+        tracks: [{ trackId }],
+        duplicates: 'again',
+      })
+      additionFailure = () => ({ status: 503, applied: true })
+      expect(await sync()).toMatchObject({ status: 'failed' })
+      expect(requestedPaths()).toEqual([header, items])
+      expect(addedUris()).toEqual([[`spotify:track:${original}`]])
+      expect(copies(original)).toBe(3)
+      const pending =
+        await databaseClient.query.playlistPendingAddition.findFirst({
+          where: eq(schema.playlistPendingAddition.state, 'pending'),
+        })
+      expect
+        .soft(pending)
+        .toMatchObject({ spotifyTrackId: original, heldBefore: 2 })
+      request.mockClear()
+      additionFailure = () => ({ status: 201, applied: true })
+      expect(await sync()).toMatchObject({ status: 'succeeded' })
+      expect.soft(addedUris()).toEqual([])
+      expect(copies(original)).toBe(3)
+      expect(copies(alternate)).toBe(1)
+      expect((await listPendingAdditions(id)).additions).toHaveLength(0)
+    })
 
     it.each([1, 100])(
       'reconciles a lost POST after Undo removes the occurrence before %i later repeats',

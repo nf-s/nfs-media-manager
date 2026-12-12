@@ -191,9 +191,8 @@ async function currentCopy(playlistId: string) {
     .parse(
       (
         await db.execute(sql`
-    select entry.media_item_id, lt.spotify_track_id as spotify_id
+    select entry.media_item_id, entry.spotify_track_id as spotify_id
     from (${storedSpotifyPlaylistEntries(playlistId)}) entry
-    left join library_track lt on lt.media_item_id = entry.media_item_id
     where entry.pending_state is null`)
       ).rows,
     )

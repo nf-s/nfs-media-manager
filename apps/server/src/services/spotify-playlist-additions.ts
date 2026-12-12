@@ -258,11 +258,10 @@ export async function storedAlbumPresence(
     .parse(
       (
         await db.execute(sql`
-          select distinct entry.media_item_id, lt.spotify_track_id
+          select distinct entry.media_item_id, entry.spotify_track_id
           from (${storedSpotifyPlaylistEntries(playlistId)}) entry
-          left join library_track lt on lt.media_item_id = entry.media_item_id
           where entry.media_item_id = any(${sql.param(ids)}::text[])
-            or lt.spotify_track_id = any(${sql.param(spotifyIds)}::text[])`)
+            or entry.spotify_track_id = any(${sql.param(spotifyIds)}::text[])`)
       ).rows,
     )
   const heldItems = new Set(rows.map((row) => row.media_item_id))
@@ -280,8 +279,8 @@ export async function storedAlbumPresence(
 
 /**
  * How many times the stored copy of the playlist holds each Spotify track:
- * an entry counts for its recording's Spotify ID, or for the ID `recordings`
- * gives its recording.
+ * prefer the occurrence's own edition, then the recording's Spotify ID.
+ * A candidate can also match the same recording through `recordings`.
  */
 export async function storedSpotifyOccurrences(
   playlistId: string,
@@ -299,12 +298,11 @@ export async function storedSpotifyOccurrences(
     .parse(
       (
         await db.execute(sql`
-          select entry.media_item_id, lt.spotify_track_id, count(*)::int as occurrences
+          select entry.media_item_id, entry.spotify_track_id, count(*)::int as occurrences
           from (${storedSpotifyPlaylistEntries(playlistId)}) entry
-          left join library_track lt on lt.media_item_id = entry.media_item_id
-          where lt.spotify_track_id = any(${sql.param(ids)}::text[])
+          where entry.spotify_track_id = any(${sql.param(ids)}::text[])
             or entry.media_item_id = any(${sql.param([...recordings.keys()])}::text[])
-          group by entry.media_item_id, lt.spotify_track_id`)
+          group by entry.media_item_id, entry.spotify_track_id`)
       ).rows,
     )
   const wanted = new Set(ids)

@@ -1,4 +1,5 @@
 import { sql, type SQL } from 'drizzle-orm'
+import { spotifyIdPattern } from '@repo/schemas/playback'
 import { DEFAULT_PUBLIC_SPOTIFY_PLAYLIST_PROVIDER } from '@repo/schemas/soundcharts'
 import { activeSimilarMatchDecision } from './similar-match-decisions'
 import { soundchartsPlaylistTrackId } from './soundcharts-playlist-track-identity'
@@ -108,6 +109,8 @@ export function publicPlaylistAlbumMembers(entries: SQL) {
  * `pending_state` is null for a stored entry and `pending` or `not-sent` for
  * an addition. The membership row an addition created is read through the
  * addition, not as a stored entry.
+ * A confirmed append can use a different edition from the recording's
+ * primary Spotify ID. Prefer the ID recorded for that specific occurrence.
  */
 export function storedSpotifyPlaylistEntries(id: string | SQL) {
   return sql`
@@ -118,12 +121,13 @@ export function storedSpotifyPlaylistEntries(id: string | SQL) {
       order by observed_at desc, id desc limit 1
     ), waiting as not materialized (
       select pending.playlist_id, pending.media_item_id, pending.sequence, pending.album_position,
-        pending.added_at, pending.state, pending.membership_created
+        pending.added_at, pending.state, pending.membership_created, pending.spotify_track_id
       from playlist_pending_addition pending
       where pending.playlist_id = ${id} and pending.state in ('pending', 'not-sent')
         and pending.media_item_id is not null
     ), stored as (
-      select stored_entry.playlist_id, stored_entry.media_item_id, stored_entry.position, stored_entry.added_at
+      select stored_entry.playlist_id, stored_entry.media_item_id, stored_entry.position, stored_entry.added_at,
+        null::text as occurrence_spotify_id
       from playlist_item stored_entry
       where stored_entry.playlist_id = ${id}
         and (not exists (select 1 from latest)
@@ -132,7 +136,9 @@ export function storedSpotifyPlaylistEntries(id: string | SQL) {
           where waiting.membership_created and waiting.media_item_id = stored_entry.media_item_id)
       union all
       select o.subject_id, coalesce(o.media_item_id, o.target_id), o.position,
-        (o.details->>'addedAt')::timestamptz at time zone 'UTC'
+        (o.details->>'addedAt')::timestamptz at time zone 'UTC',
+        case when (o.details->>'spotifyId') collate "C" ~ ${spotifyIdPattern.source}
+          then o.details->>'spotifyId' end
       from catalog_observation o
       where o.subject_kind = 'playlist' and o.subject_id = ${id}
         and o.details->>'version' = coalesce((select version from latest), 'local-append')
@@ -140,8 +146,9 @@ export function storedSpotifyPlaylistEntries(id: string | SQL) {
         and o.relationship_role = 'playlist_entry' and o.position is not null
     )
     select stored.playlist_id, stored.media_item_id, stored.position, stored.added_at,
-      null::text as pending_state
+      null::text as pending_state, coalesce(stored.occurrence_spotify_id, lt.spotify_track_id) as spotify_track_id
     from stored
+    left join library_track lt on lt.media_item_id = stored.media_item_id
     union all
     select waiting.playlist_id, waiting.media_item_id,
       (
@@ -163,7 +170,7 @@ export function storedSpotifyPlaylistEntries(id: string | SQL) {
             and earlier.state in ('pending', 'not-sent') and earlier.media_item_id is not null
             and (earlier.sequence, earlier.album_position) <= (waiting.sequence, waiting.album_position))
       )::int,
-      waiting.added_at, waiting.state
+      waiting.added_at, waiting.state, waiting.spotify_track_id
     from waiting
   `
 }
