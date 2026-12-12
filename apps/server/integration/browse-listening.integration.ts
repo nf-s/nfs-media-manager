@@ -787,6 +787,50 @@ describe('track listening browse queries', () => {
     })
   })
 
+  it('keeps edition and recording counts separate across overlapping playlists', async () => {
+    const { queryBrowseCounts, queryBrowsePageIds, queryListeningHistogram } =
+      await import('@/services/browse')
+    await pool.query(`
+      insert into playlist (id, kind, name) values
+        ('list-a', 'playlist', 'List A'), ('list-b', 'playlist', 'List B');
+      insert into playlist_item (playlist_id, media_item_id) values
+        ('list-a', 'edition-1'), ('list-a', 'edition-2'), ('list-a', 't1'), ('list-a', 't3'), ('list-a', 't4'),
+        ('list-b', 'edition-1'), ('list-b', 'edition-2'), ('list-b', 't2'), ('list-b', 't3'), ('list-b', 't4');
+    `)
+    const query = TrackQuerySchema.parse({
+      groupRecordings: true,
+      filters: ['List A', 'List B'].map((value) => ({
+        field: 'playlist',
+        mode: 'required',
+        value,
+      })),
+      listening: { match: 'all', rules: [{ period: twoYears, max: 0 }] },
+      size: 1,
+    })
+    const grouped = await queryListeningHistogram('track', query, twoYears)
+    expect(grouped.counts).toEqual([2, 0, 0, 1, 0, 0, 0, 0])
+    const editions = await queryListeningHistogram(
+      'track',
+      { ...query, groupRecordings: false },
+      twoYears,
+    )
+    expect(editions.counts).toEqual([2, 0, 1, 1, 0, 0, 0, 0])
+    expect(await queryBrowseCounts('track', query)).toEqual({
+      totalCount: 2,
+      unfilteredCount: 5,
+    })
+    const page = (page: number) =>
+      queryBrowsePageIds('track', {
+        ...query,
+        sortBy: 'scrobbles',
+        direction: 'desc',
+        page,
+      })
+    expect(await page(1)).toMatchObject({ ids: ['t4'], hasMore: true })
+    expect(await page(2)).toMatchObject({ ids: ['t3'], hasMore: false })
+    expect(await page(3)).toMatchObject({ ids: [], hasMore: false })
+  })
+
   it('keeps warm grouped listening order exact across rules, positions and a committed write', async () => {
     const {
       queryBrowseCounts,

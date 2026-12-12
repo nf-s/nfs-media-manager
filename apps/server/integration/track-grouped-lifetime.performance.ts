@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { z } from 'zod'
+import type { ListeningPeriod } from '@repo/schemas/listening'
 import { TrackQuerySchema } from '@repo/schemas/tracks'
 import { createTrackPerformanceFixture } from './fixtures/track-performance'
 
@@ -40,8 +41,12 @@ function historyRowsVisited(plan: unknown): number {
 
 it('bounds grouped lifetime pages and counts when the published order is dirty', async () => {
   const { listTrackBrowsePage } = await import('@/services/tracks')
-  const { queryBrowseCounts, refreshRecordingBrowseOrderForMaintenance } =
-    await import('@/services/browse')
+  const {
+    queryBrowseCounts,
+    queryListeningHistogram,
+    queryBrowsePageIds,
+    refreshRecordingBrowseOrderForMaintenance,
+  } = await import('@/services/browse')
 
   await pool.query(`
     insert into tag (id, media_type, name, kind)
@@ -84,7 +89,11 @@ it('bounds grouped lifetime pages and counts when the published order is dirty',
 
   const lifetime = { period: { kind: 'all' }, min: 3, max: 15 }
   const recent = {
-    period: { kind: 'rolling', amount: 1, unit: 'years' },
+    period: {
+      kind: 'rolling',
+      amount: 1,
+      unit: 'years',
+    } satisfies ListeningPeriod,
     min: 2,
     max: 6,
   }
@@ -94,6 +103,80 @@ it('bounds grouped lifetime pages and counts when the published order is dirty',
   const genre = [
     { field: 'genre', value: 'Grouped fixture genre', mode: 'required' },
   ]
+  // A few large playlists among many small ones make the intersection
+  // look like one track to the planner. It actually contains 10,667 editions
+  // of 10,134 recordings. Tracks divisible by four have no linked plays.
+  await pool.query(`
+    insert into playlist (id, kind, name)
+    select 'small-' || n, 'playlist', 'Other ' || n from generate_series(1, 4000) n;
+    insert into playlist_item (playlist_id, media_item_id)
+    select 'small-' || n, 'track-' || n from generate_series(1, 4000) n;
+    insert into playlist (id, kind, name) values ('overlap', 'playlist', 'Overlap');
+    insert into playlist_item (playlist_id, media_item_id)
+    select 'overlap', 'track-' || n from generate_series(1, 20000) n where n % 5 <> 0;
+    analyze playlist;
+    analyze playlist_item;
+  `)
+  const intersection = TrackQuerySchema.parse({
+    filters: [
+      ...playlist,
+      { field: 'playlist', value: 'Overlap', mode: 'required' },
+    ],
+    groupRecordings: true,
+    listening: { match: 'all', rules: [{ period: recent.period, max: 0 }] },
+  })
+  const histogram = await checkBudget(
+    'overlapping playlists grouped histogram',
+    16_000,
+    3,
+    () => queryListeningHistogram('track', intersection, recent.period),
+    1_000_000,
+  )
+  expect(histogram.counts).toEqual([2534, 0, 7600, 0, 0, 0, 0, 0])
+  const sparse = await checkBudget(
+    'overlapping playlists empty period',
+    16_000,
+    3,
+    () =>
+      queryListeningHistogram('track', intersection, {
+        ...recent.period,
+        unit: 'days',
+      }),
+    1_000_000,
+  )
+  expect(sparse.counts).toEqual([10134, 0, 0, 0, 0, 0, 0, 0])
+  const counts = await checkBudget(
+    'overlapping playlists rolling absence count',
+    20_000,
+    5,
+    () => queryBrowseCounts('track', intersection),
+    1_000_000,
+  )
+  expect(counts).toEqual({ totalCount: 2534, unfilteredCount: 19_000 })
+  const readPage = (page: number) =>
+    checkBudget(
+      `overlapping playlists rolling absence page ${page}`,
+      55_000,
+      1,
+      () =>
+        queryBrowsePageIds('track', {
+          ...intersection,
+          sortBy: 'scrobbles',
+          direction: 'desc',
+          size: 100,
+          page,
+        }),
+      1_000_000,
+    )
+  const first = await readPage(1)
+  const next = await readPage(2)
+  expect(first.hasMore && next.hasMore).toBe(true)
+  expect(first.ids).toHaveLength(100)
+  expect(next.ids).toHaveLength(100)
+  expect(new Set([...first.ids, ...next.ids]).size).toBe(200)
+  expect(first.ids[0]).toBe('track-4996')
+  expect(next.ids[0]).toBe('track-17116')
+
   const cases = [
     {
       label: 'playlist first',

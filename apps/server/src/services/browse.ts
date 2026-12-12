@@ -326,6 +326,7 @@ function listeningHistogramCounts(edges: readonly number[], rows: unknown) {
 
 export type BrowseQueryOptions = {
   conditions?: SQL[]
+  listeningHistogram?: boolean
   sort?: { field: BrowseField; expression: SQL; missingFirst?: boolean }
   includeLastfmSourceRows?: boolean
   preferStoredRecordingTotal?: boolean
@@ -735,10 +736,24 @@ function trackReleaseLookups(trackId: SQL) {
       ${trackSortAlbum} on true`
 }
 
-function playlistOnlyTrackQuery(query: TrackQuery) {
+function playlistOnlyTrackQuery(query: TrackQuery, histogram = false) {
+  // Overlapping playlists can be estimated at one edition, nesting each
+  // recording against the whole listening aggregate. Keep the indexed path
+  // for a single playlist, where a short list can be cheaper than a set.
+  const overlap = query.filters.length > 1
+  const rules = query.listening?.rules
+  const rollingAbsence =
+    rules?.length === 1 &&
+    rules[0]?.period.kind === 'rolling' &&
+    rules[0].max === 0
+  const eligible = histogram
+    ? overlap
+    : !query.listeningSort &&
+      (!query.listening ||
+        hasSingleLifetimeCountRule(query) ||
+        (overlap && rollingAbsence))
   return (
-    (!query.listening || hasSingleLifetimeCountRule(query)) &&
-    !query.listeningSort &&
+    eligible &&
     !query.creatorId &&
     !query.q &&
     !query.ranges.length &&
@@ -1791,7 +1806,7 @@ async function baseBrowseQueries(
   const groupedPlaylistOnly =
     groupedTrackQuery &&
     versionId === undefined &&
-    playlistOnlyTrackQuery(groupedTrackQuery)
+    playlistOnlyTrackQuery(groupedTrackQuery, options.listeningHistogram)
   const matches = fieldConditions((filter) => {
     if (albumTagCandidates && filter.field === 'genre')
       return sql`coalesce(${mediaItem.id} in (${albumIdsWithTag(normalizeTagName(filter.value), undefined, albumTagCandidates)}), false)`
@@ -2767,13 +2782,12 @@ export async function queryListeningHistogram(
   const membership = ratings
     ? await ratingsBrowseMembership(ratings)
     : undefined
-  const { readHistogram } = await browseQueries(
-    mediaType,
-    histogramQuery,
-    membership
-      ? { conditions: [sql`${mediaItem.id} in (${membership})`] }
+  const { readHistogram } = await browseQueries(mediaType, histogramQuery, {
+    listeningHistogram: true,
+    conditions: membership
+      ? [sql`${mediaItem.id} in (${membership})`]
       : undefined,
-  )
+  })
   if (!readHistogram)
     throw new ServerError({ statusCode: 422, message: 'Choose a period' })
   return { edges: [...edges], counts: await readHistogram(edges) }
