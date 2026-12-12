@@ -247,7 +247,7 @@ test('Type, Source, count and Saved view for each kind of row', () => {
   )
   assert.deepEqual(
     [type, source, count, view, updated],
-    ['Playlist', 'Library', '52', '–', '2026-11-28'],
+    ['Playlist', 'Library', '52', '–', '28 Nov 2026'],
   )
   const smart = rowOf(html, 'Ambient, Newest First')
   const [, , smartType, smartSource, smartTotal, smartText] = cellsOf(smart)

@@ -25,10 +25,10 @@ test('provider job summary shows the headline counts and opens the provider jobs
     /<h3>Jobs<\/h3><span class="ds-muted">12 · 1 cancelled<\/span>/,
   )
   for (const [label, value] of [
-    ['Queued', '3'],
-    ['Running', '1'],
-    ['Failed', '2'],
-    ['Done', '5'],
+    ['queued', '3'],
+    ['running', '1'],
+    ['failed', '2'],
+    ['done', '5'],
   ])
     assert.match(
       html,
