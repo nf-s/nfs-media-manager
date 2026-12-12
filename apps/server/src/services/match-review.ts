@@ -84,10 +84,13 @@ const candidateCount = sql`least(${MATCH_DECISION_CANDIDATE_LIMIT}, case
   when reason.stage = 'release.match' then (
     select count(distinct nullif(candidate->>'groupId',''))
     from jsonb_path_query(reason.evidence, '$.queries[*].candidates[*]') candidate
+    where jsonb_typeof(candidate->'groupId') in ('string','number')
   )
   when reason.stage in ('artist.candidates','artist.stored-candidates') then
-    jsonb_array_length(jsonb_path_query_array(reason.evidence,
-      '$.candidates[*] ? (@.id != null && @.name != "")'))
+    (select count(*) from jsonb_path_query(reason.evidence, '$.candidates[*]') candidate
+     where jsonb_typeof(candidate->'id') in ('string','number')
+       and candidate->>'id' <> '' and jsonb_typeof(candidate->'name') = 'string'
+       and candidate->>'name' <> '')
   when reason.stage = 'match.candidates' then
     jsonb_array_length(jsonb_path_query_array(reason.evidence,
       '$.candidates[*] ? (@.type() == "object")'))

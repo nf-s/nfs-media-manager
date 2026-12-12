@@ -1748,6 +1748,52 @@ describe('find match', () => {
     expect(request).not.toHaveBeenCalled()
   })
 
+  it('sorts legacy artist failures by the valid candidates displayed', async () => {
+    const { listNeedsMatch } = await import('@/services/match-review')
+    const { ARTIST_ENRICHMENT_TASK } =
+      await import('@repo/schemas/artist-profiles')
+    for (const { provider, ids } of [
+      { provider: 'discogs', ids: [''] },
+      { provider: 'spotify', ids: ['one'] },
+    ]) {
+      await databaseClient.insert(schema.scrapeJob).values({
+        id: provider,
+        provider,
+        status: 'failed',
+        scope: {},
+        options: { task: ARTIST_ENRICHMENT_TASK, artistId },
+      })
+      await databaseClient.insert(schema.scrapeJobLog).values({
+        id: provider,
+        jobId: provider,
+        level: 'error',
+        message: 'Unmatched',
+        metadata: {
+          classification: 'needs-review',
+          diagnostics: [
+            {
+              stage: 'artist.candidates',
+              evidence: {
+                candidates: ids.map((id) => ({ id, name: artistName })),
+              },
+            },
+          ],
+        },
+      })
+    }
+    const result = await listNeedsMatch({
+      kind: 'artist',
+      sortBy: 'candidates',
+      direction: 'asc',
+      page: 1,
+      size: 2,
+    })
+    expect(result.items).toMatchObject([
+      { provider: 'discogs', candidateCount: 0 },
+      { provider: 'spotify', candidateCount: 1 },
+    ])
+  })
+
   it('only offers a bulk artist match for unique recording evidence and checks it again on save', async () => {
     const { listNeedsMatch } = await import('@/services/match-review')
     const { enqueueArtistEnrichment } =
