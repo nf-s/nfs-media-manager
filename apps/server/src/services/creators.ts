@@ -58,11 +58,8 @@ import {
 } from './artist-profiles'
 import { queryBrowseIds } from './browse'
 import { catalogScopeCondition } from './catalog-scope'
-import {
-  artistPlaylistMembership,
-  artistArtwork,
-  artistPlaylistCount,
-} from './artist-library'
+import { artistPlaylistMembership, artistArtwork } from './artist-library'
+import { artistAppearancePlaylistCount } from './item-appearance-memberships'
 import { listArtistBrowsePage, countArtistBrowse } from './artist-browse'
 import { listAlbums, listFilms } from './media'
 import { loadTracks } from './tracks'
@@ -232,7 +229,7 @@ export async function getArtist(
       albumCount: directory.albumCount,
       trackCount: directory.trackCount,
       outsideTrackCount: directory.outsideTrackCount,
-      playlistCount: artistPlaylistCount(artistId),
+      playlistCount: artistAppearancePlaylistCount(id),
       artworkUrl: artistArtwork(artistId),
     })
     .from(directory)

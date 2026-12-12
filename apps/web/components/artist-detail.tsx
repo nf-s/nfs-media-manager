@@ -37,7 +37,7 @@ import {
   DetailActionsSpacer,
   DetailHeader,
 } from '@repo/ui/components/ds/detail-header'
-import { Section } from '@repo/ui/components/ds/facts'
+import { Section, type StatItem } from '@repo/ui/components/ds/facts'
 import { Notice, Skeleton } from '@repo/ui/components/ds/feedback'
 import { ListHead, RowValue } from '@repo/ui/components/ds/list-row'
 import { EmptyValue } from '@repo/ui/components/ds/pill'
@@ -409,19 +409,6 @@ function ArtistMixes({ id, path }: { id: string; path: string }) {
       defaultSort={{ key: 'publishedAt', direction: 'desc' }}
     />
   )
-}
-
-/** The header's own figures; a list row holds them all. */
-function artistStats(
-  artist: Pick<ArtistPlaceholder, 'playlistCount' | 'createdAt'>,
-) {
-  return [
-    { label: 'added', value: formatDate(artist.createdAt), labelFirst: true },
-    {
-      label: artist.playlistCount === 1 ? 'playlist' : 'playlists',
-      value: formatCount(artist.playlistCount),
-    },
-  ]
 }
 
 /**
@@ -815,8 +802,8 @@ function tracksFact(count: number) {
 
 /**
  * The artist's header. A list row has no profile, kept names, provider
- * links or actions; those come with the API's record, and so does the
- * scrobbles figure's link to the Listening tab.
+ * links or actions; those come with the API's record, along with
+ * the playlist total and the links to Listening and Appears in.
  */
 function ArtistDetailHeader({
   artist,
@@ -824,6 +811,7 @@ function ArtistDetailHeader({
   keptNames = [],
   outsideTrackCount = 0,
   listening,
+  playlists,
   links,
   actions,
 }: {
@@ -835,7 +823,6 @@ function ArtistDetailHeader({
     | 'inLibrary'
     | 'albumCount'
     | 'trackCount'
-    | 'playlistCount'
     | 'createdAt'
   >
   profile?: Pick<Artist['profile'], 'artworkUrl' | 'name' | 'country' | 'type'>
@@ -843,13 +830,17 @@ function ArtistDetailHeader({
   /** Tracks credited to the artist outside the library; with the API's record. */
   outsideTrackCount?: number
   listening?: ListeningTabLink
+  playlists?: StatItem
   links?: ReactNode
   actions?: ReactNode
 }) {
   const figures = useScrobbleFigures(
     'artist',
     artist.id,
-    artistStats(artist),
+    [
+      { label: 'added', value: formatDate(artist.createdAt), labelFirst: true },
+      playlists ?? { label: 'playlists', value: <EmptyValue /> },
+    ],
     listening,
   )
   const artwork = safeRatingHref(
@@ -1045,6 +1036,15 @@ export function ArtistDetail({ id: requestedId }: { id: string }) {
         listening={{
           href: tabHref('listening'),
           onOpen: () => setTab('listening'),
+        }}
+        playlists={{
+          label: artist.playlistCount === 1 ? 'playlist' : 'playlists',
+          value: formatCount(artist.playlistCount),
+          open: {
+            href: tabHref('appearances'),
+            label: 'Open Appears in',
+            onOpen: () => setTab('appearances'),
+          },
         }}
         links={
           <ArtistProfileLinks

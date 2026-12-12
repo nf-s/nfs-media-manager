@@ -181,8 +181,9 @@ test('a library artist with outside-library tracks shows only its library counts
   assert.doesNotMatch(html, /outside library|Outside library/)
 })
 
-test('the header figures read scrobbles, last played, added and playlists, and scrobbles opens Listening', () => {
-  const html = render(kept.id, '', [[['artist', kept.id], kept]])
+test('the header links scrobbles to Listening and the playlist count to Appears in', () => {
+  const artist = ArtistDetailSchema.parse({ ...kept, playlistCount: 1 })
+  const html = render(kept.id, '', [[['artist', kept.id], artist]])
   const facts = html.match(/<div class="ds-detail-facts">(.*?)<\/div>/)?.[1]
   const figures = (facts ?? '')
     .split(/(?=<(?:a|span) class="ds-fact-figure")/)
@@ -192,11 +193,15 @@ test('the header figures read scrobbles, last played, added and playlists, and s
     '– scrobbles',
     'Last played –',
     'Added 2026-01-01',
-    '0 playlists',
+    '1 playlist',
   ])
   assert.match(
     html,
     /<div class="ds-detail-facts">[^]*?<a class="ds-fact-figure" data-workspace-href="\/artists\/artist-lowlands\?tab=listening" data-workspace-label="Open Listening"[^>]*href="\/artists\/artist-lowlands\?tab=listening"[^>]*>[^<]*<span class="ds-empty-value">–<\/span> scrobbles<\/a>/,
+  )
+  assert.match(
+    facts ?? '',
+    /<a class="ds-fact-figure"[^>]* href="\/artists\/artist-lowlands\?tab=appearances"[^>]*>1 playlist<\/a>/,
   )
   assert.doesNotMatch(html, /ds-stats/)
 })
@@ -319,7 +324,10 @@ test('a cached list row shows at once while the artist loads, without controls t
     html,
     /<div class="ds-detail-facts"><span>Outside library<\/span><span>4 albums<\/span><span>12 tracks<\/span><span class="ds-fact-figure">/,
   )
-  assert.match(html, /<span class="ds-fact-figure">5 playlists<\/span><\/div>/)
+  assert.match(
+    html,
+    /<span class="ds-fact-figure"><span class="ds-empty-value">–<\/span> playlists<\/span><\/div>/,
+  )
   assert.match(
     html,
     /role="status" aria-label="Loading the rest of this artist"/,
@@ -340,7 +348,7 @@ test("the API's record replaces the placeholder and brings the controls", () => 
   assert.match(html, /<h2 class="ds-detail-title">The Lowlands<\/h2>/)
   assert.match(html, /<span>2 albums<\/span><span>9 tracks<\/span>/)
   assert.doesNotMatch(html, /Listed name|Outside library|Loading the rest/)
-  assert.match(html, /<span class="ds-fact-figure">0 playlists<\/span><\/div>/)
+  assert.match(html, /<a class="ds-fact-figure"[^>]*>0 playlists<\/a><\/div>/)
   assert.match(html, /role="tab"/)
   assert.match(html, /aria-label="More actions"/)
   assert.match(html, /Merge with…/)

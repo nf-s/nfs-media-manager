@@ -343,8 +343,9 @@ export function ItemAppearances({
   const { apiBaseUrl } = useConfig()
   const [search, setSearch] = useState('')
   const q = useDeferredValue(search.trim())
+  // The artist's headline count covers playlists in both scopes.
   const [scope, setScope] = useState<LibraryScopeState>({
-    scope: 'library',
+    scope: subject === 'artist' ? 'all' : 'library',
     sources: [],
     mode: 'any',
   })

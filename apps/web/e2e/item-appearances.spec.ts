@@ -2,8 +2,35 @@ import { expect, test } from '@playwright/test'
 import { ItemAppearancePageSchema } from '@repo/schemas/appearances'
 
 const trackId = 'track_3c533604ddc8e1666b42'
+const artistId = 'artist_b1bb0af101554be25bf8'
 const total = 160
 const size = 50
+
+test('the artist playlist count opens the stored library and public appearances', async ({
+  page,
+}) => {
+  await page.goto(`/artists/${artistId}`)
+  const total = page.getByRole('link', { name: /^\d+ playlists$/ })
+  await expect(total).toBeInViewport()
+  await total.click()
+
+  await expect(page.getByRole('tab', { name: 'Appears in' })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  )
+  await expect(
+    page.getByRole('button', { name: 'Include outside library' }),
+  ).toHaveAttribute('aria-pressed', 'true')
+  const table = page.getByRole('table', { name: 'Appears in' })
+  const libraryPlaylist = table.getByRole('link', { name: 'Morning Commute' })
+  const publicPlaylist = table.getByRole('link', { name: 'Night Transit' })
+  await expect(libraryPlaylist).toBeInViewport()
+  await expect(publicPlaylist).toBeInViewport()
+  await publicPlaylist.click()
+  await expect(
+    page.getByRole('heading', { name: 'Night Transit', exact: true }),
+  ).toBeVisible()
+})
 
 test('keeps the Appears in table one view tall while it loads and reads further pages only when scrolled to', async ({
   page,

@@ -19,6 +19,7 @@ import {
 } from '@/services/soundcharts-catalogue'
 import { observeSoundchartsPlaylists } from '@/services/soundcharts-playlists'
 import { listItemAppearances } from '@/services/item-appearances'
+import { getArtist } from '@/services/creators'
 
 const database = `item_appearances_${randomUUID().replaceAll('-', '')}`
 const connection = {
@@ -477,7 +478,7 @@ it('counts an artist’s credited tracks and albums per playlist and collection'
     .values({ id: artistId, name: unique('Invented band') })
   const albumId = await addAlbum()
   const first = await addTrack()
-  const second = await addTrack()
+  const second = await addTrack({ inLibrary: false })
   // On the credited album but credited to someone else.
   const albumTrack = await addTrack({ albumId })
   await fixture.insert(schema.mediaCredit).values(
@@ -490,9 +491,26 @@ it('counts an artist’s credited tracks and albums per playlist and collection'
   const both = unique('Both songs')
   const mixed = unique('Song and album track')
   const collection = unique('Artist collection')
+  const imported = unique('Imported songs')
+  const publicName = unique('Public songs')
   await addLibraryPlaylist('tracks', both, [first.id, second.id])
   await addLibraryPlaylist('tracks', mixed, [first.id, albumTrack.id])
   await addPlaylist('collection', collection, [albumId])
+  await addPlaylist('playlist', imported, [first.id, second.id])
+  const publicId = await publicPlaylist(publicName)
+  await publishSnapshot(
+    publicId,
+    [first.spotifyTrackId, second.spotifyTrackId, second.spotifyTrackId],
+    later,
+  )
+  const formerPublicId = await publicPlaylist(unique('Former appearance'))
+  await publishSnapshot(formerPublicId, [second.spotifyTrackId], earlier)
+  const unrelated = await addTrack()
+  await publishSnapshot(formerPublicId, [unrelated.spotifyTrackId], later)
+  await addPlaylist('playlist', unique('Hidden songs'), [first.id], {
+    source: null,
+    addedToLibrary: false,
+  })
 
   const page = await appearances('artist', artistId)
   expect(rows(page)).toEqual(
@@ -521,9 +539,34 @@ it('counts an artist’s credited tracks and albums per playlist and collection'
         itemTrackCount: 0,
         itemAlbumCount: 1,
       },
+      {
+        name: imported,
+        entity: 'playlist',
+        appearanceType: 'playlist',
+        inLibrary: true,
+        itemTrackCount: 2,
+        itemAlbumCount: 0,
+      },
+      {
+        name: publicName,
+        entity: 'playlist',
+        appearanceType: 'playlist',
+        inLibrary: false,
+        itemTrackCount: 2,
+        itemAlbumCount: 0,
+      },
     ]),
   )
-  expect(page.scopeCounts).toEqual({ library: 3, outside: 0 })
+  expect(page.scopeCounts).toEqual({ library: 4, outside: 1 })
+  const artist = await getArtist(artistId, { includeHistory: 'false' })
+  expect(artist.playlistCount).toBe(4)
+  expect(artist.playlistCount).toBe(
+    page.items.filter(({ appearanceType }) => appearanceType === 'playlist')
+      .length,
+  )
+  const trackPage = await appearances('track', second.id)
+  expect(trackPage.items.map(({ id }) => id)).toContain(publicId)
+  expect(trackPage.items.map(({ id }) => id)).not.toContain(formerPublicId)
 })
 
 it('returns nothing for an item in no playlist or collection', async () => {
@@ -1035,6 +1078,9 @@ it('reads an older placement’s subscribers and entry date from its saved respo
         enteredAt: null,
       })),
     )
+  expect(await getArtist(artistId, { includeHistory: 'false' })).toMatchObject({
+    playlistCount: 4,
+  })
 })
 
 it('queues no job', async () => {

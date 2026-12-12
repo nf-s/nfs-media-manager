@@ -131,10 +131,6 @@ export function artistArtwork(id: SQLWrapper) {
   )`
 }
 
-export function artistPlaylistCount(id: SQLWrapper) {
-  return sql<number>`(select count(*)::int from (${artistPlaylistMembership(id)}) memberships)`
-}
-
 /** Sorting by playlist count needs every count, so build them in one pass. */
 export function artistPlaylistCounts() {
   return sql`select membership.artist_id, count(*)::int as playlist_count
