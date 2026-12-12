@@ -227,6 +227,33 @@ test('a row says what it is, whether it is outside, and the other name that matc
     'Playlist · 24 albums',
   )
   assert.equal(searchResultLine(channel), 'Outside library · Podcast')
+  const episode = {
+    ...base,
+    kind: 'subscription',
+    type: 'spotify',
+    id: 'episode-1',
+    title: 'Episode one',
+    creators: [{ id: 'channel-1', name: 'Slow Hours' }],
+    publishedAt: '2024-03-01T00:00:00.000Z',
+  }
+  assert.equal(
+    searchResultLine(
+      ResourceSearchResultSchema.parse({
+        ...episode,
+        publishedPrecision: 'month',
+      }),
+    ),
+    'Slow Hours · Mar 2024',
+  )
+  assert.equal(
+    searchResultLine(
+      ResourceSearchResultSchema.parse({
+        ...episode,
+        publishedPrecision: 'year',
+      }),
+    ),
+    'Slow Hours · 2024',
+  )
   assert.equal(
     searchResultLine({
       ...album,

@@ -10,7 +10,6 @@ import type {
 } from '@repo/schemas/playback-items'
 import { ListRow, RowTitle } from '@repo/ui/components/ds/list-row'
 import { EMPTY_VALUE } from '@repo/ui/lib/format'
-import { formatSubscriptionPublished } from '@/utils/subscriptions'
 import type { LibraryAddition } from '@/hooks/use-library-addition'
 import { usePhoneWidth } from '@/hooks/useGridDensity'
 import { playableLibrary } from '@/utils/library-playlists'
@@ -21,6 +20,7 @@ import {
   searchResultKey,
   searchResultKindLabel,
   searchResultLine,
+  searchResultPublished,
 } from '@/utils/resource-search'
 import { ArtistListRow } from './artist-browse-views'
 import { ItemThumb } from './browse-items'
@@ -440,10 +440,7 @@ export function SearchResultRow({
           }}
           by={withNotes(notes, sourceLine(result))}
           play={controls}
-          published={formatSubscriptionPublished(
-            result.publishedAt,
-            result.publishedPrecision ?? 'time',
-          )}
+          published={searchResultPublished(result)}
           duration={EMPTY_VALUE}
           views={result.kind === 'subscription' ? EMPTY_VALUE : undefined}
         />

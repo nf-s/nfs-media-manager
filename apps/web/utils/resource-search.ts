@@ -152,6 +152,15 @@ const names = (result: ResourceSearchResult) =>
   result.creators.map((creator) => creator.name).join(', ')
 const year = (date: string | null) => date?.slice(0, 4) ?? ''
 
+export function searchResultPublished(
+  result: Extract<ResourceSearchResult, { kind: 'subscription' | 'mix' }>,
+) {
+  return formatSubscriptionPublished(
+    result.publishedAt,
+    result.publishedPrecision ?? 'time',
+  )
+}
+
 /** What the second line of a result says after its name. */
 function resultFacts(result: ResourceSearchResult): string[] {
   switch (result.kind) {
@@ -197,7 +206,7 @@ function resultFacts(result: ResourceSearchResult): string[] {
       ]
     case 'subscription':
     case 'mix':
-      return [names(result)(result.publishedAt)]
+      return [names(result), searchResultPublished(result)]
     case 'channel':
     case 'show':
       return [subscriptionTypeLabels[result.type], result.handle ?? '']
