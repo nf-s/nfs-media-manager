@@ -1,4 +1,5 @@
 import type { z } from 'zod'
+import { formatDate } from '@repo/ui/lib/format'
 import {
   AiMixSearchResponseSchema,
   AiSearchResponseSchema,
@@ -174,6 +175,12 @@ export function aiSubscriptionSearchParams(
   }
 }
 
+function publishedRange(plan: AiSubscriptionPlan | AiMixPlan) {
+  const from = plan.publishedFrom ? formatDate(plan.publishedFrom) : '*'
+  const to = plan.publishedTo ? formatDate(plan.publishedTo) : '*'
+  return `${from} to ${to}`
+}
+
 export function describeAiSubscriptionPlan(plan: AiSubscriptionPlan): string[] {
   const descriptions: string[] = []
   if (plan.q)
@@ -190,9 +197,7 @@ export function describeAiSubscriptionPlan(plan: AiSubscriptionPlan): string[] {
       `Type: ${types.map((type) => subscriptionTypeLabels[type]).join(', ')}`,
     )
   if (plan.publishedFrom || plan.publishedTo)
-    descriptions.push(
-      `Published: ${plan.publishedFrom ?? '*'} to ${plan.publishedTo ?? '*'}`,
-    )
+    descriptions.push(`Published: ${publishedRange(plan)}`)
   if (plan.durationMinSec !== null || plan.durationMaxSec !== null)
     descriptions.push(
       `Duration: ${plan.durationMinSec === null ? '*' : formatVideoDuration(plan.durationMinSec)} to ${plan.durationMaxSec === null ? '*' : formatVideoDuration(plan.durationMaxSec)}`,
@@ -247,9 +252,7 @@ export function describeAiMixPlan(plan: AiMixPlan): string[] {
       `${filter.mode === 'required' ? 'Required' : filter.mode === 'exclude' ? 'Exclude' : 'Any'} · ${mixFilterLabels[filter.field]}: ${filter.value}`,
     )
   if (plan.publishedFrom || plan.publishedTo)
-    descriptions.push(
-      `Broadcast: ${plan.publishedFrom ?? '*'} to ${plan.publishedTo ?? '*'}`,
-    )
+    descriptions.push(`Broadcast: ${publishedRange(plan)}`)
   if (plan.durationMinSec !== null || plan.durationMaxSec !== null)
     descriptions.push(
       `Duration: ${plan.durationMinSec === null ? '*' : formatVideoDuration(plan.durationMinSec)} to ${plan.durationMaxSec === null ? '*' : formatVideoDuration(plan.durationMaxSec)}`,

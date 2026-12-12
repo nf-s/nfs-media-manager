@@ -74,7 +74,7 @@ test('a rule reads as a pill and a filter reads as one sentence', () => {
       },
       listeningNoun('track'),
     ),
-    'No plays since 2020-01-01 or at least 2 plays between 2019-01-01 and 2019-12-31.',
+    'No plays since 1 Jan 2020 or at least 2 plays between 1 Jan 2019 and 31 Dec 2019.',
   )
 })
 
@@ -91,15 +91,15 @@ test('period labels keep inclusive and open-ended UTC date bounds', () => {
       from: '2020-01-01',
       to: '2020-12-31',
     }),
-    '2020-01-01 to 2020-12-31',
+    '1 Jan 2020 to 31 Dec 2020',
   )
   assert.equal(
     formatListeningPeriod({ kind: 'dates', from: '2020-01-01' }),
-    'from 2020-01-01',
+    'from 1 Jan 2020',
   )
   assert.equal(
     formatListeningPeriod({ kind: 'dates', to: '2020-12-31' }),
-    'through 2020-12-31',
+    'through 31 Dec 2020',
   )
   assert.equal(listeningScrobblesField(undefined).label, 'Scrobbles, last year')
 })

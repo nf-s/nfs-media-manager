@@ -128,7 +128,7 @@ test('ranges and listening conditions use their chip labels', () => {
       },
       playlistName: names,
     }),
-    'Released: 2020-01-01 to * · Scrobbles: 5 to 20 + missing · At least 10 track plays in total · Top 25 · Scrobbles, highest first',
+    'Released: 1 Jan 2020 to * · Scrobbles: 5 to 20 + missing · At least 10 track plays in total · Top 25 · Scrobbles, highest first',
   )
   assert.equal(
     describeSavedView({
@@ -170,7 +170,7 @@ test('a Track date range uses the supplied browser time zone', () => {
       playlistName: names,
       timeZone: 'America/Los_Angeles',
     }),
-    'Added: 2019-12-31 to * · Added, newest first',
+    'Added: 31 Dec 2019 to * · Added, newest first',
   )
   assert.equal(
     describeSavedView({
@@ -179,7 +179,7 @@ test('a Track date range uses the supplied browser time zone', () => {
       playlistName: names,
       timeZone: 'UTC',
     }),
-    'Added: 2020-01-01 to * · Added, newest first',
+    'Added: 1 Jan 2020 to * · Added, newest first',
   )
   assert.equal(
     describeSavedView({
@@ -188,7 +188,7 @@ test('a Track date range uses the supplied browser time zone', () => {
       playlistName: names,
       timeZone: 'America/Los_Angeles',
     }),
-    'Added: 2020-01-01 to * · Added, newest first',
+    'Added: 1 Jan 2020 to * · Added, newest first',
   )
 })
 
@@ -355,7 +355,7 @@ test('Films, Subscriptions and Mixes views read in their own fields and sorts', 
       },
       playlistName: lookup,
     }),
-    'Has recording: Yes · Broadcast: 2026-01-01 to * · Broadcast, oldest first',
+    'Has recording: Yes · Broadcast: 1 Jan 2026 to * · Broadcast, oldest first',
   )
   assert.equal(
     describeSavedView({

@@ -77,7 +77,7 @@ test('preview shows actual thresholds and listening logic independently of model
   assert.match(descriptions, /RYM rating: at least 4\/5/)
   assert.match(
     descriptions,
-    /all conditions: At most 10 track plays · last 5 years; At least 100 track plays · through 2020-12-31/,
+    /all conditions: At most 10 track plays · last 5 years; At least 100 track plays · through 31 Dec 2020/,
   )
   assert.match(descriptions, /Sort: Scrobbles · last 5 years, ascending/)
 })
@@ -324,7 +324,7 @@ test('Subscriptions plan review lists sources, type, dates, durations and sort',
       'Search: orbit (titles only)',
       'Channels: Example Science Hour',
       'Type: YouTube',
-      'Published: 2026-10-01 to *',
+      'Published: 1 Oct 2026 to *',
       'Duration: 20:01 to *',
       'Sort: Views, descending',
     ],
@@ -410,7 +410,7 @@ test('Mixes plans set shows, stations, artists and tags on the Mixes URL and are
     'Shows: Example Breakfast',
     'Station: Rinse FM',
     'Required · Artist: Guest Selector',
-    'Broadcast: 2026-06-01 to *',
+    'Broadcast: 1 Jun 2026 to *',
     'Duration: 1:00:00 to *',
     'Sort: Listened, ascending',
   ])

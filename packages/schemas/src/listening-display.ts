@@ -6,7 +6,7 @@ import {
   type ListeningPeriod,
   type ListeningRule,
 } from './listening'
-import { formatCount } from './value-format'
+import { formatCount, formatDate } from './value-format'
 
 /** The sort key and column for scrobbles in the chosen period. */
 export const listeningScrobblesKey = 'listeningScrobbles'
@@ -41,8 +41,11 @@ export function formatListeningPeriod(period: ListeningPeriod): string {
         ? `last ${period.unit.slice(0, -1)}`
         : `last ${period.amount} ${period.unit}`
     case 'dates':
-      if (period.from && period.to) return `${period.from} to ${period.to}`
-      return period.from ? `from ${period.from}` : `through ${period.to}`
+      if (period.from && period.to)
+        return `${formatDate(period.from)} to ${formatDate(period.to)}`
+      return period.from
+        ? `from ${formatDate(period.from)}`
+        : `through ${formatDate(period.to)}`
   }
 }
 
@@ -54,8 +57,10 @@ function during(period: ListeningPeriod): string {
       return `in the ${formatListeningPeriod(period)}`
     case 'dates':
       if (period.from && period.to)
-        return `between ${period.from} and ${period.to}`
-      return period.from ? `since ${period.from}` : `up to ${period.to}`
+        return `between ${formatDate(period.from)} and ${formatDate(period.to)}`
+      return period.from
+        ? `since ${formatDate(period.from)}`
+        : `up to ${formatDate(period.to)}`
   }
 }
 
