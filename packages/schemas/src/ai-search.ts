@@ -8,6 +8,12 @@ import {
   type BrowseRange,
 } from './browse'
 import { DirectionSchema } from './common'
+import {
+  PlaylistBrowseSortSchema,
+  PlaylistColumnRangesSchema,
+  PlaylistDirectoryFilterSchema,
+  PlaylistDirectoryTypeSchema,
+} from './tracks'
 import { ListeningFilterSchema, ListeningPeriodSchema } from './listening'
 import { TrackPlayabilitySchema } from './match-diagnostics'
 import {
@@ -40,6 +46,7 @@ export type AiMediaLibrary = z.infer<typeof AiMediaLibrarySchema>
  */
 export const AiSearchLibrarySchema = z.enum([
   ...AiMediaLibrarySchema.options,
+  'playlist',
   'subscription',
   'mix',
 ])
@@ -87,6 +94,46 @@ export const AiSearchResponseSchema = AiSearchInterpretationSchema.extend({
   warnings: z.array(z.string().max(400)).max(10),
 })
 export type AiSearchResponse = z.infer<typeof AiSearchResponseSchema>
+
+export const AiPlaylistPlanSchema = z
+  .object({
+    q: z.string().max(200),
+    filters: z
+      .array(
+        PlaylistDirectoryFilterSchema.refine(
+          (filter) =>
+            filter.field !== 'type' ||
+            PlaylistDirectoryTypeSchema.safeParse(filter.value).success,
+        ),
+      )
+      .max(20),
+    columnRanges: PlaylistColumnRangesSchema.pick({
+      count: true,
+      added: true,
+      updated: true,
+    }),
+    sortBy: PlaylistBrowseSortSchema.extract([
+      'name',
+      'count',
+      'type',
+      'added',
+      'updated',
+    ]),
+    direction: DirectionSchema,
+  })
+  .strict()
+export type AiPlaylistPlan = z.infer<typeof AiPlaylistPlanSchema>
+export const AiPlaylistInterpretationSchema =
+  AiSearchInterpretationSchema.extend({
+    plan: AiPlaylistPlanSchema.nullable(),
+  })
+export const AiPlaylistSearchResponseSchema =
+  AiPlaylistInterpretationSchema.extend({
+    warnings: AiSearchResponseSchema.shape.warnings,
+  })
+export type AiPlaylistSearchResponse = z.infer<
+  typeof AiPlaylistSearchResponseSchema
+>
 
 /** What Subscriptions and Mixes plans share. */
 const storedItemPlanShape = {

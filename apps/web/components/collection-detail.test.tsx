@@ -96,7 +96,9 @@ function renderView(
             apiBaseUrl: 'http://localhost:4001',
           }}
         >
-          <PathnameContext.Provider value={`/collections/${record.id}`}>
+          <PathnameContext.Provider
+            value={`/playlists/collections/${record.id}`}
+          >
             <SearchParamsContext.Provider value={params}>
               <CollectionEntries id={record.id} mediaType={mediaType} />
             </SearchParamsContext.Provider>
@@ -327,7 +329,7 @@ test('an older series link opens the collection the series has', () => {
             apiBaseUrl: 'http://localhost:4001',
           }}
         >
-          <PathnameContext.Provider value={`/collections/${id}`}>
+          <PathnameContext.Provider value={`/playlists/collections/${id}`}>
             <SearchParamsContext.Provider value={new URLSearchParams()}>
               <CollectionEntries id={id} mediaType="album" />
             </SearchParamsContext.Provider>
@@ -409,7 +411,9 @@ test('a series without a collection opens its facts, related series and members 
               apiBaseUrl: 'http://localhost:4001',
             }}
           >
-            <PathnameContext.Provider value={`/collections/${detailId}`}>
+            <PathnameContext.Provider
+              value={`/playlists/collections/${detailId}`}
+            >
               <SearchParamsContext.Provider value={new URLSearchParams()}>
                 <CollectionEntries id={detailId} mediaType="album" />
               </SearchParamsContext.Provider>
@@ -419,6 +423,14 @@ test('a series without a collection opens its facts, related series and members 
       </QueryClientProvider>,
     )
   const html = render(id)
+  for (const label of [
+    'Overview',
+    'Series',
+    'Listening',
+    'Coverage',
+    'Sources',
+  ])
+    assert.ok(html.includes(`>${label}</button>`))
   assert.match(
     html,
     /<h2 class="ds-detail-title">Invented recording series<\/h2>/,
@@ -438,10 +450,12 @@ test('a series without a collection opens its facts, related series and members 
   )
   assert.ok(
     html.includes(
-      `/collections/${encodeURIComponent('musicbrainz-series:' + parentId)}?mediaType=album`,
+      `/playlists/collections/${encodeURIComponent('musicbrainz-series:' + parentId)}?mediaType=album`,
     ),
   )
-  assert.ok(html.includes('/collections/collection-child?mediaType=album'))
+  assert.ok(
+    html.includes('/playlists/collections/collection-child?mediaType=album'),
+  )
   assert.match(html, /Parent series · Series series/)
   assert.match(html, /aria-label="Search members"/)
   assert.match(html, /aria-label="Series members"/)
@@ -715,7 +729,7 @@ test('a series roster keeps its numbers, unsaved member links and album matches'
     seed()
     return renderView(client, 'album', params)
   }
-  const unsavedHref = `/collections/musicbrainz-series/${seriesId}/albums/12`
+  const unsavedHref = `/playlists/musicbrainz-series/${seriesId}/albums/12`
 
   const table = render('table')
   const head = table.slice(table.indexOf('<thead>'), table.indexOf('</thead>'))
@@ -997,9 +1011,9 @@ async function mountEntries(
     event: undefined,
     document: testDocument,
     location: {
-      pathname: `/collections/${record.id}`,
+      pathname: `/playlists/collections/${record.id}`,
       search: '',
-      href: `http://localhost:3001/collections/${record.id}`,
+      href: `http://localhost:3001/playlists/collections/${record.id}`,
       assign() {},
     },
     setTimeout,
@@ -1056,7 +1070,9 @@ async function mountEntries(
               apiBaseUrl: 'http://localhost:4001',
             }}
           >
-            <PathnameContext.Provider value={`/collections/${record.id}`}>
+            <PathnameContext.Provider
+              value={`/playlists/collections/${record.id}`}
+            >
               <SearchParamsContext.Provider value={new URLSearchParams(params)}>
                 <CollectionEntries id={record.id} mediaType="album" />
               </SearchParamsContext.Provider>

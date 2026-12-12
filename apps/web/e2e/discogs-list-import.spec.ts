@@ -36,15 +36,11 @@ test('imports a Discogs list on request and links to the job', async ({
 
   const trigger = page.getByRole('button', { name: 'Import Discogs list' })
   await page.goto('/collections?mediaType=film')
-  await expect(
-    page.getByRole('table', { name: 'Film collections' }),
-  ).toBeVisible()
+  await expect(page.getByRole('table', { name: 'Playlists' })).toBeVisible()
   await expect(trigger).toHaveCount(0)
 
   await page.goto('/collections?mediaType=album')
-  await expect(
-    page.getByRole('table', { name: 'Music collections' }),
-  ).toBeVisible()
+  await expect(page.getByRole('table', { name: 'Playlists' })).toBeVisible()
   await trigger.click()
   const dialog = page.getByRole('dialog', { name: 'Import Discogs list' })
   await expect(dialog).toBeInViewport({ ratio: 1 })

@@ -9,6 +9,8 @@ import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { requireCreator } from './creators'
 import { getPlaylistMembership } from './playlist-directory'
+import { parseSeriesCollectionId } from '@repo/schemas/musicbrainz-series-directory'
+import { listedEntry } from './library-playlist-entries'
 
 const DAY_MS = 86400000
 
@@ -179,12 +181,30 @@ export async function getPlaylistListeningSeries(
   id: string,
   now = new Date(),
   userId?: string,
+  origin?: 'library' | 'collection',
 ) {
-  const { summary, publicEntries } = await getPlaylistMembership(id, userId)
+  const imported = origin ? undefined : await getPlaylistMembership(id, userId)
+  const publicEntries = imported?.publicEntries
+  const seriesId = origin === 'collection' ? parseSeriesCollectionId(id) : null
+  if (origin) {
+    const valid =
+      origin === 'library'
+        ? sql`select id from library_playlist where id = ${id} and deleted_at is null
+        and type='playlist' and library in ('albums','tracks')`
+        : seriesId
+          ? sql`select id from musicbrainz_series where id = ${seriesId}`
+          : sql`select id from playlist where id = ${id} and kind = 'collection'`
+    if (!(await db.execute(valid)).rows.length)
+      throw new ServerError({ statusCode: 404, message: 'Playlist not found' })
+  }
   // An array keeps the entry lookups on the scrobble and link indexes.
   const entries = publicEntries
     ? sql`select distinct media_item_id from (${publicEntries}) entries where media_item_id is not null`
-    : sql`select media_item_id from playlist_item where playlist_id = ${summary.id}`
+    : origin === 'library'
+      ? sql`select e.media_item_id from library_playlist_entry e where ${listedEntry(id)}`
+      : seriesId
+        ? sql`select coalesce(album_id,local_track_id) from typed_series_member where series_id = ${seriesId}`
+        : sql`select media_item_id from playlist_item where playlist_id = ${imported?.summary.id ?? id}`
   const albumScrobbles = publicEntries
     ? sql``
     : sql`union

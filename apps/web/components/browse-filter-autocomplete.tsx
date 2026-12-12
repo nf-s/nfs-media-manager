@@ -27,6 +27,7 @@ export type BrowseFilterAutocompleteProps = {
   smartPlaylists?: SmartPlaylistSuggestion[]
   onOpenSmartPlaylist?: (playlist: SmartPlaylistSuggestion) => void
   itemKind?: DetailTarget['kind']
+  itemHref?: (id: string) => string | undefined
   titlesLoading: boolean
   titlesError: boolean
   suggestionsFromLastRefresh?: boolean
@@ -129,6 +130,7 @@ export default function BrowseFilterAutocomplete({
   smartPlaylists = [],
   onOpenSmartPlaylist,
   itemKind,
+  itemHref,
   titlesLoading,
   titlesError,
   suggestionsFromLastRefresh,
@@ -197,6 +199,8 @@ export default function BrowseFilterAutocomplete({
         suggestion.playlist.href,
         suggestion.playlist.name,
       )
+    const href = itemHref?.(suggestion.item.id)
+    if (href) return workspaceTabLinkProps(href, suggestion.item.title)
     if (!itemKind) return undefined
     return workspaceTabLinkProps(
       detailPageHref({ kind: itemKind, id: suggestion.item.id }),

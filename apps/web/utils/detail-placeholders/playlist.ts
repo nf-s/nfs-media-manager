@@ -25,7 +25,9 @@ export const playlistPlaceholder: PlaceholderKind<PlaylistPlaceholder> = {
   schema: PlaylistPlaceholderSchema,
   entity: 'playlist',
   // The directory lists a library's own playlists beside the imported ones.
-  usable: (raw) => property(raw, 'origin') !== 'library',
+  usable: (raw) =>
+    property(raw, 'origin') !== 'library' &&
+    property(raw, 'origin') !== 'collection',
   sources: [
     { queryKey: ['playlists', 'browse'], rows: pageItems },
     { queryKey: ['playlists', 'picker'], rows: pageItems },

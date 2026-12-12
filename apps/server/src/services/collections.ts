@@ -625,7 +625,7 @@ async function searchCollectionSources(
   )
 }
 
-async function collectionSourceDetails(
+export async function collectionSourceDetails(
   mediaType: CollectionMediaType,
   collections: Parameters<typeof collectionLinks>[1],
   scope: CatalogScopeQuery,
@@ -941,6 +941,76 @@ function seriesOnlyConditions(
 /** The member count of a series listed without a collection. */
 const seriesOnlyMembers = (id: SQL) =>
   sql`(select count(*)::int from typed_series_member t where t.series_id = ${id})`
+
+/** Unsliced directory rows for the Playlists union. Keep the existing
+ * membership, discovery, provider and series rules on both sides of it. */
+export async function playlistCollectionRows(
+  mediaType: CollectionMediaType,
+  query: AlbumCollectionBrowseQuery | FilmCollectionBrowseQuery,
+) {
+  if (mediaType === 'film') {
+    const { counts, inLibrary, eligible } = await filmDirectory({
+      ...query,
+      sortBy: 'name',
+    })
+    return sql`select ${playlist.id} id, ${playlist.name} name,
+      ${playlist.createdAt} created_at, ${playlist.catalogProvider} catalog_provider,
+      ${playlist.catalogExternalId} catalog_external_id, ${inLibrary} in_library,
+      ${counts.displayed}::int member_count, null::text series_id,
+      null::text series_type, null::text series_entity_type, false series_checked,
+      null::int series_member_count, false series_only
+      from ${playlist} join ${counts} on ${counts.collectionId} = ${playlist.id}
+      where ${eligible}`
+  }
+  const albums: AlbumCollectionBrowseQuery = { ...query, sortBy: 'name' }
+  const eligibility =
+    albums.eligibleOnly === 'true'
+      ? await browseAlbumCollectionSourceEligibility()
+      : undefined
+  const search = await searchCollectionSources('album', albums.q)
+  const unfiltered = unfilteredMemberships(albums)
+  const membership = directoryMemberships('album', albums)
+  const eligible = unfiltered
+    ? membership.eligible
+    : matchingCollections('album', albums, search)
+  const rows = db
+    .select({
+      ...collectionColumns,
+      inLibrary: (unfiltered
+        ? membership.inLibrary
+        : collectionMemberStatus('album')
+      ).as('in_library'),
+      memberCount: (unfiltered
+        ? membership.memberCount
+        : collectionItemCount('album', albums)
+      ).as('member_count'),
+      ...albumSeriesColumns(playlist.checkedAt),
+    })
+    .from(playlist)
+    .leftJoin(musicBrainzSeries, seriesIdentity(playlist))
+    .where(and(eligible, selectedCollectionSource(eligibility)))
+  const collections = unfiltered
+    ? rows.leftJoin(
+        membership.counts,
+        eq(membership.counts.collectionId, playlist.id),
+      )
+    : rows
+  if (eligibility || !listsSeriesOnly(albums)) return sql`${collections}`
+  return sql`${collections} union all
+    select ${seriesOnlyId}, s.name, null::timestamp, 'musicbrainz', s.id, false,
+      ${seriesOnlyMembers(sql`s.id`)}, s.id, s.type, s.entity_type, false,
+      ${seriesOnlyMembers(sql`s.id`)}, true
+    from musicbrainz_series s where ${seriesOnlyConditions(albums, search)}`
+}
+
+export function playlistCollectionSource(
+  mediaType: CollectionMediaType,
+  provider: string,
+) {
+  return sql`case when c.series_only then ${provider === 'musicbrainz-core'}
+    else exists (select from ${playlist} where ${playlist.id} = c.id
+      and ${collectionSourceCondition(mediaType, provider)}) end`
+}
 
 async function countSeriesOnly(
   query: AlbumCollectionBrowseQuery,

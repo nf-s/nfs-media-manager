@@ -175,7 +175,9 @@ export function CoreAlbumSeriesMemberships({
     <MediaCollectionMemberships
       item={{ id, mediaType: 'album', playlists: [] }}
       activeFilters={[]}
-      filterHref={() => '/collections?mediaType=album'}
+      filterHref={() =>
+        '/playlists?mediaType=album&types=%5B%22series%22%5D&libraryScope=all'
+      }
       coreOnly
       initialMemberships={series.map((s) => ({
         name: s.name,

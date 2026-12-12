@@ -1,7 +1,11 @@
 import type { z } from 'zod'
 import { CollectionSummarySchema } from '@repo/schemas/collections'
 import type { MediaScope } from '../media-scope'
-import { pageItems, type PlaceholderKind } from '../detail-placeholder'
+import {
+  pageItems,
+  property,
+  type PlaceholderKind,
+} from '../detail-placeholder'
 
 /**
  * A collection's name and series identity. The member count depends on the
@@ -22,6 +26,11 @@ function collectionPlaceholder(
     resource: `${mediaType}-collection`,
     schema: CollectionPlaceholderSchema,
     sources: [
+      {
+        queryKey: ['playlists', 'browse', { library: `${mediaType}s` }],
+        rows: (data) =>
+          pageItems(data).map((row) => property(row, 'collection')),
+      },
       { queryKey: [`${mediaType}-collections`, 'browse'], rows: pageItems },
     ],
   }

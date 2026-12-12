@@ -41,7 +41,7 @@ test('saved collection sources and series types work across the directory and de
   page,
 }) => {
   await page.goto('/collections?mediaType=album')
-  const table = page.getByRole('table', { name: 'Music collections' })
+  const table = page.getByRole('table', { name: 'Playlists' })
   const core = table.getByRole('link', { name: 'Harbour Sessions Series' })
   const live = table.getByRole('link', { name: 'Lantern Sessions Series' })
   const filters = page.getByRole('button', {
@@ -52,19 +52,23 @@ test('saved collection sources and series types work across the directory and de
   await expect(live).toBeVisible()
 
   await filters.click()
-  await drawer.getByText('Source', { exact: true }).click()
+  await drawer
+    .getByRole('combobox', { name: 'Column', exact: true })
+    .selectOption('source')
   await drawer.getByRole('checkbox', { name: 'MusicBrainz Core' }).check()
-  await drawer.getByText('Series type', { exact: true }).click()
+  await drawer
+    .getByRole('combobox', { name: 'Column', exact: true })
+    .selectOption('seriesType')
   await drawer.getByRole('checkbox', { name: 'Release group series' }).check()
   await drawer.getByRole('button', { name: 'Close filters' }).click()
   await expect(core).toBeVisible()
   await expect(live).toHaveCount(0)
-  await expect(page.getByText('1 collection', { exact: true })).toBeVisible()
+  await expect(page.getByText('1 playlist', { exact: true })).toBeVisible()
   await page.reload()
   await expect(core).toBeVisible()
   await expect(live).toHaveCount(0)
   await expect(
-    page.getByRole('button', { name: 'Remove MusicBrainz Core source filter' }),
+    page.getByRole('button', { name: 'Remove Source filter' }),
   ).toBeVisible()
 
   await core.click()
@@ -76,13 +80,16 @@ test('saved collection sources and series types work across the directory and de
   await expect(page.getByRole('tab', { name: 'Series' })).toBeVisible()
 
   await page.goto('/collections?mediaType=album')
-  const search = page.getByRole('searchbox', { name: 'Search collections' })
+  const search = page.getByRole('combobox', {
+    name: 'Search and filter library',
+  })
   await search.fill('MusicBrainz live')
+  await search.press('Enter')
   await expect(live).toBeVisible()
   await expect(core).toHaveCount(0)
-  await expect(page.getByText('1 collection', { exact: true })).toBeVisible()
+  await expect(page.getByText('1 playlist', { exact: true })).toBeVisible()
   await page.reload()
-  await expect(search).toHaveValue('MusicBrainz live')
+  await expect(page.getByText('Search · MusicBrainz live')).toBeVisible()
   await expect(live).toBeVisible()
   await expect(core).toHaveCount(0)
 })
@@ -91,22 +98,24 @@ test('Film Collections can be filtered by their saved sources', async ({
   page,
 }) => {
   await page.goto('/collections?mediaType=film&libraryScope=all')
-  const table = page.getByRole('table', { name: 'Film collections' })
+  const table = page.getByRole('table', { name: 'Playlists' })
   await expect(table.getByRole('row').nth(1)).toBeVisible()
   await page
     .getByRole('button', { name: /^Filters, columns and grid size/ })
     .click()
   const drawer = page.getByRole('dialog', { name: 'Filters and view' })
-  await drawer.getByText('Source', { exact: true }).click()
+  await drawer
+    .getByRole('combobox', { name: 'Column', exact: true })
+    .selectOption('source')
   await drawer.getByRole('checkbox', { name: 'TMDb' }).check()
   await drawer.getByRole('button', { name: 'Close filters' }).click()
   await expect(table.getByRole('row').nth(1)).toBeVisible()
   await expect(
-    page.getByRole('button', { name: 'Remove TMDb source filter' }),
+    page.getByRole('button', { name: 'Remove Source filter' }),
   ).toBeVisible()
   await page.reload()
   await expect(
-    page.getByRole('button', { name: 'Remove TMDb source filter' }),
+    page.getByRole('button', { name: 'Remove Source filter' }),
   ).toBeVisible()
   await expect(table.getByRole('row').nth(1)).toBeVisible()
 })
@@ -168,7 +177,7 @@ async function savedSeriesFixture(page: Page, withWorkSeries = false) {
       ]
     : [summary]
   let undone = false
-  await page.route('**/api/v1/album-collections/**', (route) => {
+  await page.route('**/api/v1/{album-collections,playlists}/**', (route) => {
     const url = new URL(route.request().url())
     const last = decodeURIComponent(url.pathname.split('/').at(-1) ?? '')
     if (last === 'browse-count')
@@ -176,7 +185,7 @@ async function savedSeriesFixture(page: Page, withWorkSeries = false) {
     if (last === 'browse-page')
       return route.fulfill({
         json: response({
-          items: directory,
+          items: directory.map(directoryItem),
           page: 1,
           size: 100,
           hasMore: false,
@@ -335,7 +344,7 @@ test('album series open their roster and a series without a collection opens in 
 }) => {
   const { summary } = await savedSeriesFixture(page, true)
   await page.goto('/collections?mediaType=album&libraryScope=all')
-  const directory = page.getByRole('table', { name: 'Music collections' })
+  const directory = page.getByRole('table', { name: 'Playlists' })
   const albumSeries = directory
     .getByRole('row')
     .filter({ hasText: summary.name })
@@ -343,7 +352,7 @@ test('album series open their roster and a series without a collection opens in 
     directory.getByRole('link', { name: 'Synthetic Work Series' }),
   ).toHaveAttribute(
     'data-workspace-href',
-    `/collections/${encodeURIComponent(`musicbrainz-series:${archiveSeriesId}`)}?mediaType=album`,
+    `/playlists/collections/${encodeURIComponent(`musicbrainz-series:${archiveSeriesId}`)}?mediaType=album`,
   )
   await albumSeries.getByRole('link', { name: summary.name }).click()
   await expect(page).toHaveURL(/inspect=/)
@@ -401,7 +410,7 @@ test('the stacked saved series shows the ranked roster and can undo an inferred 
     row.getByRole('link', { name: firstSeriesTitle }),
   ).toHaveAttribute(
     'data-workspace-href',
-    `/collections/musicbrainz-series/${seriesId}/albums/1?page=1`,
+    `/playlists/musicbrainz-series/${seriesId}/albums/1?page=1`,
   )
   await row.getByRole('link', { name: firstSeriesTitle }).click()
   const source = page.getByRole('complementary', { name: 'Album details' })
@@ -570,7 +579,7 @@ test('a deep source album opens inside the app with cover and pinned evidence in
 }) => {
   const { directoryReads, sourcePages } = await savedSeriesFixture(page)
   const collectionHref = `/collections/${fixtureId}?mediaType=album&q=${encodeURIComponent(lastSeriesTitle)}&sortBy=title`
-  const detailHref = `/collections/musicbrainz-series/${seriesId}/albums/500?page=10`
+  const detailHref = `/playlists/musicbrainz-series/${seriesId}/albums/500?page=10`
   await page.goto(`${collectionHref}&view=grid`)
   for (const view of ['Grid', 'List', 'Table']) {
     await page
@@ -630,6 +639,33 @@ test('a deep source album opens inside the app with cover and pinned evidence in
   expect(directoryReads).toEqual([])
 })
 
+function directoryItem(collection: {
+  id: string
+  name: string
+  albumCount: number
+  createdAt: string | null
+  series?: { type: string }
+}) {
+  return {
+    id: collection.id,
+    name: collection.name,
+    createdAt: collection.createdAt,
+    origin: 'collection',
+    type: collection.series ? 'series' : 'collection',
+    source: null,
+    ownerName: null,
+    description: null,
+    artworkUrl: null,
+    spotifyUrl: null,
+    importedAt: null,
+    albumCount: collection.albumCount,
+    itemCount: collection.albumCount,
+    trackCount: 0,
+    linkedTrackCount: 0,
+    durationSec: 0,
+    collection,
+  }
+}
 const collection = (index: number) => ({
   id: index === 0 ? fixtureId : `collection-${index}`,
   name: `Collection ${String(index + 1).padStart(3, '0')}`,
@@ -682,7 +718,7 @@ async function collectionFixture(page: Page) {
     return route.abort()
   })
   await page.route(
-    '**/api/v1/{album-collections,collections}/**',
+    '**/api/v1/{album-collections,collections,playlists}/**',
     async (route) => {
       const url = new URL(route.request().url())
       const last = url.pathname.split('/').at(-1)
@@ -734,7 +770,7 @@ async function collectionFixture(page: Page) {
         return route.fulfill({
           json: response({
             items: Array.from({ length }, (_, offset) =>
-              collection(start + offset),
+              directoryItem(collection(start + offset)),
             ),
             page: pageNumber,
             size,
@@ -831,7 +867,7 @@ test('the collection directory and drawer scroll within their own viewports', as
   const { requestedPages } = await collectionFixture(page)
   await page.goto('/collections?mediaType=album')
   const directory = page.getByRole('region', {
-    name: 'Music collections',
+    name: 'Playlists',
     exact: true,
   })
   const first = directory.getByRole('link', { name: 'Collection 001' })

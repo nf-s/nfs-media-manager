@@ -193,7 +193,7 @@ test('album badges retain collection links and open stored series membership evi
   const series = badges.getByRole('link', { name: seriesName })
   await expect(series).toHaveAttribute(
     'data-workspace-href',
-    `/collections/${encodeURIComponent(`musicbrainz-series:${seriesId}`)}?mediaType=album`,
+    `/playlists/collections/${encodeURIComponent(`musicbrainz-series:${seriesId}`)}?mediaType=album`,
   )
   const more = page.getByRole('button', { name: 'More collections' })
   await expect(more).toBeVisible()

@@ -6,6 +6,7 @@ import {
   AiSearchInputSchema,
   AiSearchResponseSchema,
   AiMixSearchResponseSchema,
+  AiPlaylistSearchResponseSchema,
   AiStatusSchema,
   AiSubscriptionSearchResponseSchema,
   AiTranscriptionInputSchema,
@@ -67,7 +68,7 @@ app.openapi(
     responses: {
       200: {
         description:
-          'Validated search interpretation: a browse plan for album, film, track and artist, a Subscriptions plan for subscription and a Mixes plan for mix',
+          'Validated search interpretation for the requested library or playlist directory',
         content: {
           'application/json': {
             schema: createResponseSchema(
@@ -75,6 +76,7 @@ app.openapi(
                 AiSearchResponseSchema,
                 AiSubscriptionSearchResponseSchema,
                 AiMixSearchResponseSchema,
+                AiPlaylistSearchResponseSchema,
               ]),
             ),
           },

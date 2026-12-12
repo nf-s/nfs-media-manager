@@ -130,6 +130,7 @@ export function mediaScope(value: string | null): MediaScope {
 
 /** The library a path belongs to whatever `mediaType` says, if any. */
 function pathMediaScope(path: string): MediaScope | null {
+  if (isUnder(path, '/playlists/collections')) return null
   if (
     isUnder(path, '/albums') ||
     isUnder(path, '/artists') ||
@@ -174,6 +175,8 @@ export function libraryViewForPath(
   value: string | null,
 ): Library {
   // Playlists belong to the library that opened them, Tracks by default.
+  if (isUnder(path, '/playlists/musicbrainz-series')) return 'album'
+  if (isUnder(path, '/playlists/collections')) return mediaScope(value)
   if (isUnder(path, '/playlists')) {
     const view = parseLibraryView(value)
     return view && view !== 'artist' ? view : 'track'
@@ -320,6 +323,18 @@ export function switchLibraryHref(path: string, search: string, view: Library) {
     return libraryRatingsHref(view)
   if (view === 'artist') return switchMediaScopeHref(path, search, view)
   // Albums and Tracks keep the page; another library opens its Playlists.
+  if (
+    isUnder(path, '/playlists/collections') ||
+    isUnder(path, '/playlists/musicbrainz-series')
+  )
+    return scopedHref('/playlists', view)
+  if (path === '/playlists' && view === 'track' && shown !== 'track') {
+    current.delete('seriesType')
+    current.delete('collectionSources')
+    current.delete('includeCollections')
+    if (current.get('types')?.match(/collection|series/))
+      current.delete('types')
+  }
   if (isUnder(path, '/playlists'))
     return view === 'album' || view === 'track'
       ? scopedHref(`${path}${current.size ? `?${current}` : ''}`, view)

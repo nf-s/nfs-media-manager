@@ -8,6 +8,8 @@ import {
   AiTranscriptionInputSchema,
   AiMixInterpretationSchema,
   AiMixSearchResponseSchema,
+  AiPlaylistInterpretationSchema,
+  type AiPlaylistSearchResponse,
   AiSubscriptionInterpretationSchema,
   AiSubscriptionSearchResponseSchema,
   AiTranscriptionSchema,
@@ -685,17 +687,39 @@ async function interpretMediaSearch(
   return { ...interpretation, warnings }
 }
 
-/**
- * Album, film, track and artist requests return a browse plan; `subscription`
- * returns a Subscriptions plan and `mix` a Mixes plan.
- */
+async function interpretPlaylistSearch(
+  text: string,
+  now: Date,
+): Promise<AiPlaylistSearchResponse> {
+  const prompt = `Translate a search of the Playlists directory into JSON. Today is ${now.toISOString().slice(0, 10)}.
+Return {"plan":{"q":"","filters":[],"columnRanges":{},"sortBy":"name","direction":"asc"},"explanation":"...","assumptions":[]}.
+${sharedRules}
+${explanationRule}
+- q searches any text. Each filter is {"field":"type","value":"series","mode":"required"}. Type values are playlist, smart, collection or series. Other fields are name, owner, description, seriesType and source (library, spotify, spotify-liked, musicbrainz-core, musicbrainz, discogs, tmdb or nfo).
+- Use required for each constraint, exclude for negatives and any for a single OR group. Use lowercase field names except seriesType.
+- Optional columnRanges keys are count (members), added and updated (YYYY-MM-DD). Each range has inclusive min or max or both, for example {"count":{"min":10}}.
+- Sort by name, count, type, added or updated, direction asc or desc. No result limits. Use plan:null for other requests.`
+  const raw = await runAiText([
+    { role: 'system', content: prompt },
+    { role: 'user', content: text },
+  ])
+  const result = AiPlaylistInterpretationSchema.safeParse(modelOutput(raw))
+  if (!result.success) invalidPlan()
+  return { ...result.data, warnings: [] }
+}
+
 export async function interpretAiSearch(
   input: AiSearchInput,
   now = new Date(),
 ): Promise<
-  AiSearchResponse | AiSubscriptionSearchResponse | AiMixSearchResponse
+  | AiSearchResponse
+  | AiSubscriptionSearchResponse
+  | AiMixSearchResponse
+  | AiPlaylistSearchResponse
 > {
   const request = AiSearchInputSchema.parse(input)
+  if (request.mediaType === 'playlist')
+    return interpretPlaylistSearch(request.text, now)
   if (request.mediaType === 'subscription')
     return interpretSubscriptionSearch(request.text, now)
   if (request.mediaType === 'mix') return interpretMixSearch(request.text, now)

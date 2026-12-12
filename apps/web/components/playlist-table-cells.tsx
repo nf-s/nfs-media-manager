@@ -17,7 +17,11 @@ import {
   playableLibrary,
   smartPlaylistHref,
 } from '@/utils/library-playlists'
-import { playlistAlbumsHref, playlistTracksHref } from '@/utils/playlist-links'
+import {
+  collectionItemsHref,
+  playlistAlbumsHref,
+  playlistTracksHref,
+} from '@/utils/playlist-links'
 import { playlistSourceLabel } from '@/utils/playlist-sync'
 import { youtubeScheduleLabels } from '@/utils/youtube'
 import { DetailLink } from './detail-link'
@@ -33,7 +37,7 @@ import {
 } from './playlist-directory-cells'
 import { PlaylistPlayButton } from './playlist-detail'
 import { SecondaryCell, type TableColumn } from './secondary-table'
-import ServiceIconLinks from './service-icon-links'
+import ServiceIconLinks, { ServiceAnchor } from './service-icon-links'
 
 /** An ISO date, or date and time, with the machine value kept for sorting tools. */
 function DateValue({
@@ -54,7 +58,7 @@ function DateValue({
 export type PlaylistColumn = TableColumn &
   (
     | { key: PlaylistBrowseSort; sortable: true }
-    | { key: 'savedView' | 'actions'; sortable: false }
+    | { key: 'savedView' | 'actions' | 'seriesType'; sortable: false }
   )
 
 /** The Playlists table's columns that hold a number, aligned to the end. */
@@ -73,6 +77,7 @@ export const playlistNumericColumns = new Set<string>([
  */
 export function playlistColumnsFor(
   library: LibraryPlaylistLibrary,
+  directory = false,
 ): readonly PlaylistColumn[] {
   const columns: readonly PlaylistColumn[] = [
     {
@@ -84,6 +89,17 @@ export function playlistColumnsFor(
       required: true,
     },
     { key: 'type', sortable: true, label: 'Type', width: 120 },
+    ...(directory && library === 'albums'
+      ? [
+          {
+            key: 'seriesType',
+            sortable: false,
+            label: 'Series type',
+            width: 160,
+            defaultVisible: false,
+          } satisfies PlaylistColumn,
+        ]
+      : []),
     { key: 'source', sortable: true, label: 'Source', width: 120 },
     {
       key: 'count',
@@ -176,7 +192,11 @@ export function playlistColumnsFor(
   // imported playlists has none of them.
   return listsImportedPlaylists(library)
     ? columns
-    : columns.filter((column) => column.defaultVisible !== false)
+    : columns.filter(
+        (column) =>
+          column.defaultVisible !== false ||
+          (directory && column.key === 'added'),
+      )
 }
 
 /**
@@ -197,13 +217,22 @@ export function PlaylistNameCell({
   notes?: ReactNode
 }) {
   const kind = playlistRowKind(playlist)
-  const playable = playableLibrary(library)
+  const collection = playlist.collection
+  const target =
+    opens ??
+    (collection
+      ? ({
+          kind: 'collection',
+          id: playlist.id,
+          mediaType: library === 'albums' ? 'album' : 'film',
+        } satisfies NonNullable<typeof opens>)
+      : undefined)
   return (
     <span className="ds-cell-id">
       <MediaThumb kind="playlist" src={playlist.artworkUrl} />
       <SecondaryCell text={playlist.name}>
-        {opens ? (
-          <DetailLink {...opens} className="ds-cell-title">
+        {target ? (
+          <DetailLink {...target} className="ds-cell-title">
             {playlist.name}
           </DetailLink>
         ) : kind === 'smart' ? (
@@ -228,26 +257,43 @@ export function PlaylistNameCell({
         <span className="ds-muted">Outside library</span>
       )}
       {notes}
-      {opens ? null : kind === 'imported' ? (
-        <PlaylistPlayButton playlist={playlist} />
-      ) : playable && kind === 'playlist' ? (
-        <LibraryPlaylistPlayButton
-          playlist={{
-            id: playlist.id,
-            name: playlist.name,
-            entryCount: playlist.itemCount ?? 0,
-          }}
-          library={playable}
-        />
-      ) : playable && kind === 'smart' ? (
-        <SmartPlaylistPlayButton
-          playlist={playlist}
-          library={playable}
-          view={playlist.view ?? {}}
-        />
-      ) : null}
+      {collection?.seriesImportState && (
+        <span className="ds-row-by">
+          {collection.seriesImportState === 'imported' ? 'Imported' : 'Saved'}
+        </span>
+      )}
+      {!target && <PlaylistRowPlayback playlist={playlist} library={library} />}
     </span>
   )
+}
+
+export function PlaylistRowPlayback({
+  playlist,
+  library,
+}: {
+  playlist: PlaylistSummary
+  library: LibraryPlaylistLibrary
+}) {
+  const kind = playlistRowKind(playlist)
+  const playable = playableLibrary(library)
+  return kind === 'imported' ? (
+    <PlaylistPlayButton playlist={playlist} />
+  ) : playable && kind === 'playlist' ? (
+    <LibraryPlaylistPlayButton
+      playlist={{
+        id: playlist.id,
+        name: playlist.name,
+        entryCount: playlist.itemCount ?? 0,
+      }}
+      library={playable}
+    />
+  ) : playable && kind === 'smart' ? (
+    <SmartPlaylistPlayButton
+      playlist={playlist}
+      library={playable}
+      view={playlist.view ?? {}}
+    />
+  ) : null
 }
 
 /** A Playlists table cell's value for every column but Playlist and Actions. */
@@ -260,7 +306,58 @@ export function PlaylistColumnValue({
   playlist: PlaylistSummary
   library: LibraryPlaylistLibrary
 }) {
+  const collection = playlist.collection
+  if (collection) {
+    switch (column) {
+      case 'type':
+        return playlistTypeLabel(playlist)
+      case 'seriesType':
+        return collection.series?.type ?? <EmptyValue />
+      case 'added':
+        return <DateValue value={collection.createdAt} />
+      case 'count': {
+        const count = <PlaylistCountCell row={playlist} library={library} />
+        const mediaType = library === 'albums' ? 'album' : 'film'
+        return collection.sourceMemberCount !== undefined ? (
+          count
+        ) : (
+          <Link
+            href={collectionItemsHref(mediaType, collection.name)}
+            title={`Filter ${mediaType}s by ${collection.name}`}
+          >
+            {count}
+          </Link>
+        )
+      }
+      case 'source':
+        return collection.sources?.length || collection.sourceLinks.length ? (
+          <SecondaryCell
+            text={collection.sources?.map((source) => source.label).join(', ')}
+          >
+            <span className="service-links">
+              {collection.sourceLinks.map(
+                ({ provider, providerLabel, url }) => (
+                  <ServiceAnchor
+                    key={`${provider}:${url}`}
+                    link={{ provider, label: providerLabel, url }}
+                  />
+                ),
+              )}
+              <span>
+                {collection.sources?.map((source) => source.label).join(', ')}
+              </span>
+            </span>
+          </SecondaryCell>
+        ) : (
+          <EmptyValue />
+        )
+      default:
+        return <EmptyValue />
+    }
+  }
   switch (column) {
+    case 'seriesType':
+      return <EmptyValue />
     case 'type':
       return playlistTypeLabel(playlist)
     case 'source':

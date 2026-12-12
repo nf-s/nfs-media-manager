@@ -13,6 +13,7 @@ import {
 } from '@repo/schemas/ai-search'
 import {
   formatBrowseFilterValue,
+  browseFilterFieldLabel,
   formatBrowseValue,
   formatTagLevelsParam,
   type BrowseField,
@@ -116,8 +117,7 @@ export function describeAiSearchPlan(
         : filter.mode === 'exclude'
           ? 'Exclude'
           : 'Any'
-    const label =
-      fields.find((field) => field.key === filter.field)?.label ?? filter.field
+    const label = browseFilterFieldLabel(filter.field, fields)
     descriptions.push(
       `${mode} · ${label}: ${formatBrowseFilterValue(filter.field, filter.value)}`,
     )

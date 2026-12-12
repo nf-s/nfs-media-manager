@@ -24,6 +24,7 @@ import {
 import { Select } from '@repo/ui/components/ds/toolbar'
 import {
   BrowseRangeSchema,
+  browseFilterFieldLabel,
   formatBrowseFilterValue,
   LIBRARY_PLAYLIST_FILTER_FIELD,
   type BrowseField,
@@ -336,8 +337,7 @@ export function BrowseFilterChips({
     const playlist = filter.field === LIBRARY_PLAYLIST_FILTER_FIELD
     const fieldLabel = playlist
       ? 'Playlist'
-      : (fields.find((field) => field.key === filter.field)?.label ??
-        filter.field)
+      : browseFilterFieldLabel(filter.field, fields)
     const value = playlist
       ? 'playlist'
       : storedTagNames

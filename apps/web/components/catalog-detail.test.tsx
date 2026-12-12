@@ -97,11 +97,11 @@ test('album collection discoveries describe the scan and relationships in plain 
     assert.match(html, />Open response<\//)
     assert.match(
       html,
-      /href="\/collections\/fixture-albums\?mediaType=album">Open collection<\/a>/,
+      /href="\/playlists\/collections\/fixture-albums\?mediaType=album">Open collection<\/a>/,
     )
     assert.match(
       html,
-      /href="\/collections\/fixture-films">Open collection<\/a>/,
+      /href="\/playlists\/collections\/fixture-films\?mediaType=film">Open collection<\/a>/,
     )
     for (const [role, label] of roles) {
       assert.match(html, new RegExp(label))

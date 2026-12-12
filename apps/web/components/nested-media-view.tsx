@@ -270,6 +270,9 @@ export function NestedMediaCard({
       <DetailLink
         {...props}
         kind={kind}
+        mediaType={
+          kind === 'collection' && mediaType === 'album' ? 'album' : undefined
+        }
         id={id}
         view={detailView}
         workspaceLabel={title}

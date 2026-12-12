@@ -90,6 +90,38 @@ beforeEach(() => {
 })
 
 describe('AI search interpretation', () => {
+  it('validates playlist types and ranges without sending directory data', async () => {
+    const input = {
+      mediaType: 'playlist',
+      text: 'series with at least ten members',
+    } satisfies Parameters<typeof interpretAiSearch>[0]
+    const plan = {
+      q: '',
+      filters: [{ field: 'type', value: 'series', mode: 'required' }],
+      columnRanges: { count: { min: 10 } },
+      sortBy: 'count',
+      direction: 'desc',
+    }
+    const response = {
+      plan,
+      explanation: 'Series with at least ten members',
+      assumptions: [],
+    }
+    mocks.text.mockResolvedValueOnce(completion(response))
+    expect(await interpretAiSearch(input, now)).toEqual({
+      ...response,
+      warnings: [],
+    })
+    expect(mocks.database).not.toHaveBeenCalled()
+    expect(mocks.plugins).not.toHaveBeenCalled()
+    mocks.text.mockResolvedValueOnce(
+      completion({
+        ...response,
+        plan: { ...plan, filters: [{ field: 'type', value: 'other' }] },
+      }),
+    )
+    await expect(interpretAiSearch(input, now)).rejects.toThrow()
+  })
   it('interprets provider absence only in the track comparison workspace', async () => {
     const expected = plan({
       filters: [{ field: 'matchProvider', value: 'Spotify', mode: 'exclude' }],

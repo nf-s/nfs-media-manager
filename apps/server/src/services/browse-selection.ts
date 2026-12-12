@@ -234,6 +234,13 @@ function playlistIdentity(ids: string[], table: BrowseSelectionTable) {
         inArray(libraryPlaylist.id, ids),
       ),
     )
+  if (library === 'films' || library === 'albums') {
+    return readIdentityRows(sql`${saved}
+      union all select id, name as title from playlist
+        where id = any(${sql.param(ids)}::text[])
+          and ${library === 'albums' ? sql`kind in ('playlist', 'collection')` : sql`kind = 'collection'`}
+      ${library === 'albums' ? sql`union all ${seriesCollectionTitles(ids)}` : sql``}`)
+  }
   if (!listsImportedPlaylists(library)) return saved
   return saved.unionAll(
     db

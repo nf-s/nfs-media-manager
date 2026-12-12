@@ -30,7 +30,8 @@ import {
   DetailActionsSpacer,
   DetailHeader,
 } from '@repo/ui/components/ds/detail-header'
-import { Section } from '@repo/ui/components/ds/facts'
+import { Section, KeyValues } from '@repo/ui/components/ds/facts'
+import { TabsContent } from '@repo/ui/components/ui/tabs'
 import { Notice, State } from '@repo/ui/components/ds/feedback'
 import { ListHead, RowValue } from '@repo/ui/components/ds/list-row'
 import { EmptyValue, Pill } from '@repo/ui/components/ds/pill'
@@ -89,7 +90,9 @@ import { BrowseTagBadges } from './browse-controls'
 import { BrowseFilterMenu } from './browse-filter-menu'
 import BrowseToolbar, { BrowseColumnsSection } from './browse-toolbar'
 import { CreatorDetailState } from './creator-detail-state'
-import { DetailArt } from './detail-frame'
+import { DetailArt, useDetailTab } from './detail-frame'
+import { PlaylistDetailTabs } from './playlist-detail-tabs'
+import { ListeningTrend } from './listening-trend'
 import { useDetailInspector } from './detail-inspector-context'
 import { DetailMore } from './detail-more'
 import { ItemMore } from './item-more'
@@ -320,15 +323,85 @@ export function LibraryPlaylistView({
   /** Adds the playlist's filter to the Browse page behind the inspector. */
   addFilter?: (filter: BrowseFilter) => void
 }) {
+  const music = Boolean(playableLibrary(playlist.library))
+  const { tab, setTab } = useDetailTab(
+    music
+      ? ['overview', 'listening', 'coverage', 'sources']
+      : ['overview', 'coverage', 'sources'],
+  )
   return (
     <article className="dtl-detail">
       {stale && <CreatorDetailState stale retry={retry} subject="playlist" />}
       <LibraryPlaylistHeader playlist={playlist} onDeleted={onDeleted} />
-      {playlist.repeatCount > 0 && (
-        // A new count, as after Undo, starts the button afresh.
-        <RepeatsNotice key={playlist.updatedAt} playlist={playlist} />
-      )}
-      <LibraryPlaylistEntries playlist={playlist} addFilter={addFilter} />
+      <PlaylistDetailTabs
+        label="Playlist details"
+        value={tab}
+        onChange={setTab}
+        music={music}
+      >
+        <TabsContent value="overview">
+          {playlist.repeatCount > 0 && (
+            // A new count, as after Undo, starts the button afresh.
+            <RepeatsNotice key={playlist.updatedAt} playlist={playlist} />
+          )}
+          <LibraryPlaylistEntries playlist={playlist} addFilter={addFilter} />
+        </TabsContent>
+        {music && (
+          <TabsContent value="listening">
+            <ListeningTrend kind="library-playlist" id={playlist.id} />
+          </TabsContent>
+        )}
+        <TabsContent value="coverage">
+          <Section title="Coverage">
+            <KeyValues
+              items={[
+                {
+                  label: libraryItemsTitle(playlist.library),
+                  value: formatCount(playlist.entryCount ?? 0),
+                },
+                { label: 'Repeats', value: formatCount(playlist.repeatCount) },
+                {
+                  label: 'Distinct items',
+                  value: (
+                    <Link
+                      href={libraryPlaylistFilterHref(
+                        playlist.library,
+                        playlist.id,
+                      )}
+                    >
+                      {formatCount(
+                        (playlist.entryCount ?? 0) - playlist.repeatCount,
+                      )}
+                    </Link>
+                  ),
+                },
+              ]}
+            />
+          </Section>
+        </TabsContent>
+        <TabsContent value="sources">
+          <Section title="Library">
+            <KeyValues
+              items={[
+                {
+                  label: 'Source',
+                  value: (
+                    <Link
+                      href={libraryPlaylistFilterHref(
+                        playlist.library,
+                        playlist.id,
+                      )}
+                    >
+                      {filterItemsLabel(playlist.library)}
+                    </Link>
+                  ),
+                },
+                { label: 'Updated', value: formatDateTime(playlist.updatedAt) },
+              ]}
+            />
+          </Section>
+        </TabsContent>
+      </PlaylistDetailTabs>
     </article>
   )
 }

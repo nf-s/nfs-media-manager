@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mock, test } from 'node:test'
+import { before, mock, test } from 'node:test'
 import React, { type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime'
@@ -24,7 +24,7 @@ import {
   soundchartsReadKey,
 } from './soundcharts-refresh'
 import { PlaybackViewContext, type PlaybackView } from './playback-provider'
-import PlaylistsWorkspace from './playlists-workspace'
+import type PlaylistsWorkspaceComponent from './playlists-workspace'
 import { ConfigContext } from './providers'
 import { idlePlaybackState } from '@/utils/playback-engine'
 import {
@@ -70,6 +70,10 @@ const testRouter = {
 require.extensions['.css'] = (module) => {
   module.exports = {}
 }
+let PlaylistsWorkspace: typeof PlaylistsWorkspaceComponent
+before(async () => {
+  PlaylistsWorkspace = (await import('./playlists-workspace')).default
+})
 
 const network = mock.method(globalThis, 'fetch', async () => {
   throw new Error('Network forbidden in UI tests')

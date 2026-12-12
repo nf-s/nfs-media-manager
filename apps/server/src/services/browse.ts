@@ -13,6 +13,7 @@ import {
   BrowseCountSchema,
   BrowseFieldSchema,
   BrowseFacetQuerySchema,
+  browseFilterFieldLabel,
   LIBRARY_PLAYLIST_FILTER_FIELD,
   compareBrowseFacets,
   formatTagLevelsParam,
@@ -3483,9 +3484,14 @@ export async function browseFacetResult(
   options: BrowseFacetOptions,
 ) {
   const query = BrowseFacetQuerySchema.parse(input)
-  const fields = (options.fields ?? (await listBrowseFields(mediaType))).filter(
-    (field) => field.type === 'text' && field.filterable,
-  )
+  const available = options.fields ?? (await listBrowseFields(mediaType))
+  const fields = available
+    .filter((field) => field.type === 'text' && field.filterable)
+    .map((field) =>
+      field.key === 'playlist' || field.key === 'collection'
+        ? { ...field, label: browseFilterFieldLabel(field.key, available) }
+        : field,
+    )
   const providerNames = fields.some((field) => field.key === 'provider')
     ? await providerDisplayNames()
     : new Map<string, string>()

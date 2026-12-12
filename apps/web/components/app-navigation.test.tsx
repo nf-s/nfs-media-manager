@@ -17,7 +17,6 @@ test('each library lists its own pages; the operational pages sit under System',
     'Browse',
     'Ratings',
     'Playlists',
-    'Collections',
     'Imports',
   ])
   assert.deepEqual(labels('film'), [
@@ -25,7 +24,6 @@ test('each library lists its own pages; the operational pages sit under System',
     'Ratings',
     'People',
     'Playlists',
-    'Collections',
     'Imports',
   ])
   assert.deepEqual(labels('track'), ['Browse', 'Playlists', 'Imports'])

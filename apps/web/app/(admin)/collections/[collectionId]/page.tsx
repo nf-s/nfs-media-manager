@@ -1,5 +1,8 @@
-import { notFound } from 'next/navigation'
-import CollectionPageClient from '@/components/pages/collection-page-client'
+import { notFound, redirect } from 'next/navigation'
+import {
+  collectionRedirect,
+  type CollectionSearchParams,
+} from '@/utils/collection-redirects'
 
 /** The route keeps `:` in `musicbrainz-series:<MBID>` percent-encoded. */
 function collectionIdFrom(param: string) {
@@ -12,9 +15,16 @@ function collectionIdFrom(param: string) {
 
 export default async function CollectionDetailPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ collectionId: string }>
+  searchParams: Promise<CollectionSearchParams>
 }) {
   const { collectionId } = await params
-  return <CollectionPageClient collectionId={collectionIdFrom(collectionId)} />
+  redirect(
+    collectionRedirect(
+      await searchParams,
+      `/playlists/collections/${encodeURIComponent(collectionIdFrom(collectionId))}`,
+    ),
+  )
 }

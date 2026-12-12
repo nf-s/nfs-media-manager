@@ -4,7 +4,7 @@ import {
   ProviderSearchOpenInputSchema,
   type ProviderSearchOpenInput,
 } from '@repo/schemas/provider-search'
-import { mediaScopeForPath, scopedHref } from './media-scope'
+import { scopedHref } from './media-scope'
 import { parseSeriesAlbumDetailId } from './musicbrainz-series'
 
 const inspectorParam = 'inspect'
@@ -162,7 +162,9 @@ function legacyDetail(pathname: string, params: URLSearchParams) {
       ? params.get('playlist')
       : null
   const collection =
-    pathname === '/collections' ? params.get('collection') : null
+    pathname === '/collections' || pathname === '/playlists'
+      ? params.get('collection')
+      : null
   const parsed = DetailTargetSchema.safeParse(
     job
       ? { kind: 'job', id: job }
@@ -303,7 +305,6 @@ const libraries = {
   artists: { path: '/artists', label: 'Artists' },
   people: { path: '/people', label: 'People' },
   playlists: { path: '/playlists', label: 'Playlists' },
-  collections: { path: '/collections', label: 'Collections' },
   tags: { path: '/tags', label: 'Tags' },
   imports: { path: '/imports', label: 'Imports' },
   jobs: { path: '/jobs', label: 'Jobs' },
@@ -317,7 +318,7 @@ const pathLibraries: readonly LibraryPage[] = Object.values(libraries)
 /** The library page each kind belongs to. */
 const kindLibraries: Record<DetailTarget['kind'], LibraryPage> = {
   album: libraries.albums,
-  'musicbrainz-series-album': libraries.collections,
+  'musicbrainz-series-album': libraries.playlists,
   'spotify-album-reference': libraries.albums,
   'spotify-search-album': libraries.albums,
   'spotify-search-artist': libraries.artists,
@@ -328,7 +329,7 @@ const kindLibraries: Record<DetailTarget['kind'], LibraryPage> = {
   'library-playlist': libraries.playlists,
   subscription: libraries.subscriptions,
   mix: libraries.mixes,
-  collection: libraries.collections,
+  collection: libraries.playlists,
   artist: libraries.artists,
   person: libraries.people,
   channel: libraries.channels,
@@ -382,11 +383,20 @@ export function detailCrumbTrail(
       ({ path }) => pathname === path || pathname.startsWith(`${path}/`),
     ) ?? kindLibraries[root.kind]
   const libraryHref =
-    library === libraries.collections &&
-    (pathname.startsWith('/collections/')
-      ? mediaScopeForPath(pathname, workspaceMediaType)
-      : root.mediaType) === 'album'
-      ? scopedHref(library.path, 'album')
+    library === libraries.playlists &&
+    (root.kind === 'collection' ||
+      root.kind === 'musicbrainz-series-album' ||
+      pathname.startsWith('/playlists/collections/') ||
+      pathname.startsWith('/playlists/musicbrainz-series/'))
+      ? scopedHref(
+          library.path,
+          root.kind === 'musicbrainz-series-album' ||
+            root.mediaType === 'album' ||
+            workspaceMediaType === 'album' ||
+            pathname.startsWith('/playlists/musicbrainz-series/')
+            ? 'album'
+            : 'film',
+        )
       : library.path
   const trail: DetailCrumbStep[] = [
     pathname === library.path
@@ -412,7 +422,7 @@ export function detailPageHref(target: DetailTarget, view?: URLSearchParams) {
     const reference = parseSeriesAlbumDetailId(target.id)
     if (reference)
       return detailLocation(
-        `/collections/musicbrainz-series/${reference.seriesId}/albums/${reference.relationId}`,
+        `/playlists/musicbrainz-series/${reference.seriesId}/albums/${reference.relationId}`,
         new URLSearchParams(view),
       )
   }
@@ -447,8 +457,8 @@ export function detailPageHref(target: DetailTarget, view?: URLSearchParams) {
   if (target.kind === 'collection') {
     const params = new URLSearchParams(view)
     if (target.mediaType === 'album') params.set('mediaType', 'album')
-    else if (params.get('mediaType') !== 'film') params.delete('mediaType')
-    return detailLocation(`/collections/${id}`, params)
+    else params.set('mediaType', 'film')
+    return detailLocation(`/playlists/collections/${id}`, params)
   }
   const collection =
     target.kind === 'person'

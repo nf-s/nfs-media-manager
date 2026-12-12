@@ -14,8 +14,8 @@ export default function CollectionPageClient({
   return (
     <DetailPage
       back={{
-        href: scopedHref('/collections', mediaType),
-        label: 'Back to collections',
+        href: scopedHref('/playlists', mediaType),
+        label: 'Back to playlists',
       }}
     >
       <CollectionEntries id={collectionId} mediaType={mediaType} />

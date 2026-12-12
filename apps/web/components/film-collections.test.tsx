@@ -19,7 +19,7 @@ import {
   type AlbumCollectionDetail,
 } from '@repo/schemas/album-collections'
 import { ConfigContext } from './providers'
-import CollectionsWorkspace from './collections-workspace'
+import { PlaylistSummarySchema } from '@repo/schemas/tracks'
 import AppNavigation from './app-navigation'
 import { DetailInspectorProvider } from './detail-inspector-context'
 import { detailEntries } from '@/utils/detail-inspector'
@@ -165,7 +165,7 @@ const albumCollection = AlbumCollectionDetailSchema.parse({
 
 async function render(
   search: string,
-  path = '/collections',
+  path = '/playlists',
   directory: {
     page?: FilmCollectionBrowsePage | AlbumCollectionBrowsePage | null
     totalCount?: number
@@ -176,12 +176,14 @@ async function render(
   require.extensions['.css'] = (module) => {
     module.exports = {}
   }
+  const { default: PlaylistsWorkspace } = await import('./playlists-workspace')
   const { AppDetailInspector } = await import('./detail-inspector')
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   const params = new URLSearchParams(search)
   const mediaType = params.get('mediaType') === 'album' ? 'album' : 'film'
+  if (path === '/playlists') params.set('mediaType', mediaType)
   const fixture = mediaType === 'album' ? albumCollection : collection
   const details = members ?? fixture
   const page =
@@ -190,31 +192,40 @@ async function render(
       : directory.page
   const matchParams = {
     q: '',
-    ...(mediaType === 'album' ? { libraryScope: 'all' } : {}),
+    library: `${mediaType}s`,
+    includeCollections: 'true',
   }
   if (page)
     client.setQueryData(
-      [
-        `${mediaType}-collections`,
-        'browse',
-        'name',
-        'asc',
-        matchParams,
-        false,
-        1,
-      ],
+      ['playlists', 'browse', matchParams, 'name', 'asc', true, 1],
       {
         ...page,
+        items: page.items.map((item) =>
+          PlaylistSummarySchema.parse({
+            ...item,
+            origin: 'collection',
+            type: 'collection',
+            collection: item,
+            itemCount: 'albumCount' in item ? item.albumCount : item.filmCount,
+            source: null,
+            ownerName: null,
+            description: null,
+            artworkUrl: null,
+            spotifyUrl: null,
+            importedAt: null,
+            trackCount: 0,
+            linkedTrackCount: 0,
+            albumCount: 0,
+            durationSec: 0,
+          }),
+        ),
         totalCount: page.hasMore ? undefined : page.items.length,
       },
     )
   if (directory.totalCount !== undefined)
-    client.setQueryData(
-      [`${mediaType}-collections`, 'browse-count', matchParams],
-      {
-        totalCount: directory.totalCount,
-      },
-    )
+    client.setQueryData(['playlists', 'browse-count', matchParams], {
+      totalCount: directory.totalCount,
+    })
   client.setQueryData(
     [`${mediaType}-collection`, fixture.id, 'position', 'asc', '', [], {}, 1],
     { ...details.items, summary: { ...details, sourceLinks: [] } },
@@ -238,10 +249,10 @@ async function render(
                 <DetailInspectorProvider>
                   <AppNavigation />
                   {workspace ??
-                    (path === `/collections/${fixture.id}` ? (
+                    (path === `/playlists/collections/${fixture.id}` ? (
                       <CollectionPageClient collectionId={fixture.id} />
                     ) : (
-                      <CollectionsWorkspace />
+                      <PlaylistsWorkspace />
                     ))}
                   <AppDetailInspector />
                 </DetailInspectorProvider>
@@ -278,7 +289,7 @@ test('the collection directory renders a bounded window before and after countin
   }))
   const page = { items, page: 1, size: 100, hasMore: true }
   for (const totalCount of [undefined, 305]) {
-    const html = await render('', '/collections', { page, totalCount })
+    const html = await render('', '/playlists', { page, totalCount })
     const rowCount = (
       html.match(/<tbody>[\s\S]*?<\/tbody>/)?.[0].match(/<tr\b/g) ?? []
     ).length
@@ -289,10 +300,10 @@ test('the collection directory renders a bounded window before and after countin
     assert.match(html, /aria-rowindex="2"[^>]*>.*?>Fixture collection 1<\/a>/)
     assert.ok(!html.includes('Fixture collection 100'))
     if (totalCount === undefined) {
-      assert.match(html, /Counting collections/)
+      assert.match(html, /ds-skel/)
       assert.doesNotMatch(html, /aria-rowcount=/)
     } else {
-      assert.match(html, /305 collections/)
+      assert.match(html, /305 playlists/)
       assert.match(html, /aria-rowcount="306"/)
       assert.match(html, /style="height:9152px;padding:0;border:0"/)
     }
@@ -300,7 +311,7 @@ test('the collection directory renders a bounded window before and after countin
 })
 
 test('the collection directory reserves initial row placeholders', async () => {
-  const html = await render('', '/collections', { page: null })
+  const html = await render('', '/playlists', { page: null })
   assert.match(
     html,
     /<span class="ds-toolbar-count" role="status"><div class="ds-skel"/,
@@ -313,21 +324,21 @@ test('the collection directory reserves initial row placeholders', async () => {
   assert.doesNotMatch(html, /aria-rowcount=/)
 })
 
-test('Films navigation exposes Collections and its shared sortable table controls', async () => {
+test('Films navigation exposes Playlists and its shared sortable table controls', async () => {
   const html = await render('')
   assert.match(
     html,
-    /aria-current="page" href="\/collections\?mediaType=film"><svg.*?<\/svg><span>Collections</,
+    /aria-current="page" href="\/playlists\?mediaType=film"><svg.*?<\/svg><span>Playlists</,
   )
-  assert.match(html, /aria-label="Search collections"/)
+  assert.match(html, /aria-label="Search and filter library"/)
   assert.match(html, /secondary-table-scroll/)
-  assert.match(html, /title="Sort by Collection"/)
+  assert.match(html, /title="Sort by Playlist"/)
   assert.match(html, /title="Sort by Films"/)
   assert.match(html, /aria-label="Visible columns"/)
   assert.match(html, />Source<\/label>/)
-  assert.match(html, />Added<\/label>/)
+  assert.match(html, />Added to library<\/label>/)
   assert.doesNotMatch(html, /aria-label="Film collection details"/)
-  assert.doesNotMatch(html, /href="https:\/\/example.test\/collections\/17"/)
+  assert.match(html, /href="https:\/\/example.test\/collections\/17"/)
   assert.match(html, /title="Filter films by Synthetic collection"/)
 })
 
@@ -385,7 +396,7 @@ test('collection deep links open members in source order without renumbering gap
   const memberHref = /href="([^"]+)">Z first film<\/a>/.exec(drawer)?.[1]
   assert.ok(memberHref)
   const url = new URL(memberHref.replaceAll('&amp;', '&'), 'http://localhost')
-  assert.equal(url.pathname, '/collections')
+  assert.equal(url.pathname, '/playlists')
   assert.deepEqual(
     detailEntries(url.pathname, url.searchParams).map(({ kind, id }) => ({
       kind,
@@ -429,7 +440,7 @@ test('collection card views retain filtering, nested links, and bounded renderin
       view: `view=${view}`,
     }
     const search = new URLSearchParams({ inspect: JSON.stringify([entry]) })
-    const html = await render(search.toString(), '/collections', {}, members)
+    const html = await render(search.toString(), '/playlists', {}, members)
     const drawer = html.slice(
       html.indexOf('aria-label="Film collection details"'),
     )
@@ -484,7 +495,7 @@ test('collection Sources displays only saved collection destinations', async () 
   assert.doesNotMatch(drawer, /aria-label="Collection films"|Refresh selected/)
 })
 
-test('album and track navigation retain Playlists and only Albums gains Collections', async () => {
+test('album and track navigation retain Playlists without a second Collections link', async () => {
   for (const path of ['/albums', '/tracks']) {
     const html = await render('', path)
     assert.match(
@@ -494,19 +505,14 @@ test('album and track navigation retain Playlists and only Albums gains Collecti
         : /href="\/playlists\?mediaType=album"><svg.*?<\/svg><span>Playlists</,
     )
     const nav = html.slice(0, html.indexOf('</nav>'))
-    if (path === '/albums')
-      assert.match(
-        nav,
-        /href="\/collections\?mediaType=album"><svg.*?<\/svg><span>Collections/,
-      )
-    else assert.doesNotMatch(nav, /href="\/collections/)
+    assert.doesNotMatch(nav, /href="\/collections/)
   }
 })
 
 test('the album collection directory opens a scoped collection with album actions', async () => {
   const html = await render('mediaType=album')
-  assert.match(html, /aria-label="Music collections"/)
-  assert.match(html, /title="Sort by Members"/)
+  assert.match(html, /aria-label="Playlists"/)
+  assert.match(html, /title="Sort by Albums"/)
   assert.match(html, /title="Filter albums by Synthetic album collection"/)
   const href =
     /<a[^>]* href="([^"]+)"[^>]*>Synthetic album collection<\/a>/.exec(
@@ -557,7 +563,7 @@ test('album collection details open albums and expose each saved destination', a
   ])
   assert.match(
     inspector,
-    /href="\/collections\/collection\?mediaType=album&amp;view=table"[^>]*>Open page/,
+    /href="\/playlists\/collections\/collection\?view=table&amp;mediaType=album"[^>]*>Open page/,
   )
 })
 
@@ -569,9 +575,9 @@ test('standalone collections expose the saved destination and the scoped return 
         : collection.sourceLinks
     const html = await render(
       `mediaType=${mediaType}`,
-      '/collections/collection',
+      '/playlists/collections/collection',
     )
-    assert.ok(html.includes(`href="/collections?mediaType=${mediaType}"`))
+    assert.ok(html.includes(`href="/playlists?mediaType=${mediaType}"`))
     assert.ok(sources.every(({ url }) => html.includes(`href="${url}"`)))
   }
 })

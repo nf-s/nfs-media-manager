@@ -2,9 +2,17 @@
 
 import { useState, type ReactNode } from 'react'
 import { Filter } from 'lucide-react'
-import { LibraryPlaylistTypeSchema } from '@repo/schemas/browse'
+import { useQuery } from '@tanstack/react-query'
+import {
+  CollectionBrowseOptionsSchema,
+  collectionSourcesByMedia,
+} from '@repo/schemas/collections'
+import { fetchApiData } from '@/utils/api'
+import { useConfig } from './providers'
+import { playlistTypeLabels } from './playlist-directory-cells'
 import {
   PlaylistBrowseQuerySchema,
+  PlaylistDirectoryTypeSchema,
   PlaylistSourceSchema,
   PlaylistSyncScheduleSchema,
   type PlaylistBrowseSort,
@@ -23,13 +31,19 @@ import { BrowseFilterPill } from './browse-controls'
 import { FilterPanelSection } from './browse-filter-panel'
 import { ColumnFilterOptions, SecondaryHeaderFilter } from './secondary-table'
 
-type FilterColumn = { key: PlaylistBrowseSort | 'savedView'; label: string }
+type FilterColumn = {
+  key: PlaylistBrowseSort | 'savedView' | 'seriesType'
+  label: string
+}
 
 const filterSchema = PlaylistBrowseQuerySchema.pick({
   name: true,
   owner: true,
   description: true,
   types: true,
+  filters: true,
+  seriesType: true,
+  collectionSources: true,
   sources: true,
   savedView: true,
   savedViewText: true,
@@ -37,8 +51,6 @@ const filterSchema = PlaylistBrowseQuerySchema.pick({
   columnRanges: true,
 })
 
-const typeLabel = (value: 'playlist' | 'smart') =>
-  value === 'smart' ? 'Smart playlist' : 'Playlist'
 const sourceLabel = (value: 'library' | 'spotify' | 'spotify-liked') =>
   playlistSourceLabel(value === 'library' ? null : value)
 
@@ -56,21 +68,73 @@ export function usePlaylistDirectoryFilters(
   library: LibraryPlaylistLibrary,
 ) {
   const notation = useKeyNotation()
+  const { apiBaseUrl } = useConfig()
+  const album = library === 'albums'
+  const collections = album || library === 'films'
+  const mediaType = album ? 'album' : 'film'
+  const options = useQuery({
+    queryKey: [`${mediaType}-collections`, 'browse-options'],
+    enabled: collections,
+    queryFn: ({ signal }) =>
+      fetchApiData(
+        apiBaseUrl,
+        `/api/v1/${album ? 'album-collections' : 'collections'}/browse-options`,
+        CollectionBrowseOptionsSchema,
+        { signal },
+      ),
+  })
+  const typeOptions = PlaylistDirectoryTypeSchema.options
+    .filter((type) =>
+      type === 'series' ? album : type !== 'collection' || collections,
+    )
+    .map((value) => ({ value, label: playlistTypeLabels[value] }))
+  const sourceOptions = [
+    { value: 'library', label: 'Library' },
+    ...(listsImportedPlaylists(library)
+      ? PlaylistSourceSchema.options.map((value) => ({
+          value,
+          label: sourceLabel(value),
+        }))
+      : []),
+    ...(collections
+      ? (options.data?.sources ?? collectionSourcesByMedia[mediaType]).map(
+          ({ id, label }) => ({ value: id, label }),
+        )
+      : []),
+  ]
   const filters =
     filterSchema.safeParse(Object.fromEntries(host.params)).data ?? {}
+  if (!album) delete filters.seriesType
+  if (!collections) delete filters.collectionSources
+  const seriesOptions = [
+    ...new Set([
+      ...(options.data?.seriesTypes ?? []),
+      ...(filters.seriesType ?? []),
+    ]),
+  ].map((value) => ({ value, label: value }))
+  const selectedSources = [
+    ...(filters.sources ?? []),
+    ...(filters.collectionSources?.split(',') ?? []),
+  ]
   if (!listsImportedPlaylists(library)) {
     delete filters.owner
     delete filters.description
     delete filters.schedules
     if (filters.columnRanges) {
-      const { count, updated } = filters.columnRanges
-      filters.columnRanges = count || updated ? { count, updated } : undefined
+      const { count, updated, added } = filters.columnRanges
+      filters.columnRanges =
+        count || updated || added ? { count, updated, added } : undefined
     }
   }
   const params: Record<string, string> = {}
   for (const [key, value] of Object.entries(filters)) {
     if (value !== undefined)
-      params[key] = typeof value === 'string' ? value : JSON.stringify(value)
+      params[key] =
+        typeof value === 'string'
+          ? value
+          : key === 'seriesType' && Array.isArray(value)
+            ? value.join(',')
+            : JSON.stringify(value)
   }
   if (
     (library === 'tracks' && filters.savedViewText) ||
@@ -101,9 +165,19 @@ export function usePlaylistDirectoryFilters(
   function summary(key: FilterColumn['key']) {
     switch (key) {
       case 'type':
-        return filters.types?.map(typeLabel).join(', ')
+        return filters.types
+          ?.map((value) => playlistTypeLabels[value])
+          .join(', ')
+      case 'seriesType':
+        return filters.seriesType?.join(', ')
       case 'source':
-        return filters.sources?.map(sourceLabel).join(', ')
+        return selectedSources
+          .map(
+            (value) =>
+              sourceOptions.find((option) => option.value === value)?.label ??
+              value,
+          )
+          .join(', ')
       case 'schedule':
         return filters.schedules
           ?.map((value) => youtubeScheduleLabels[value])
@@ -140,7 +214,9 @@ export function usePlaylistDirectoryFilters(
       case 'type':
         return update({ types: undefined })
       case 'source':
-        return update({ sources: undefined })
+        return update({ sources: undefined, collectionSources: undefined })
+      case 'seriesType':
+        return update({ seriesType: undefined })
       case 'schedule':
         return update({ schedules: undefined })
       case 'savedView':
@@ -153,7 +229,18 @@ export function usePlaylistDirectoryFilters(
         return range(key)
     }
   }
-  return { filters, params, update, range, summary, clear }
+  return {
+    filters,
+    params,
+    update,
+    range,
+    summary,
+    clear,
+    typeOptions,
+    sourceOptions,
+    selectedSources,
+    seriesOptions,
+  }
 }
 
 type DirectoryFilters = ReturnType<typeof usePlaylistDirectoryFilters>
@@ -266,7 +353,7 @@ type ControlProps = {
   imports: boolean
 }
 
-function FilterControls({ column, state, imports }: ControlProps) {
+function FilterControls({ column, state }: ControlProps) {
   const { key, label } = column
   const { filters, update } = state
   const list = (name: string, values: string[]) =>
@@ -278,29 +365,39 @@ function FilterControls({ column, state, imports }: ControlProps) {
       return (
         <ColumnFilterOptions
           label={label}
-          options={LibraryPlaylistTypeSchema.options.map((value) => ({
-            value,
-            label: typeLabel(value),
-          }))}
+          options={state.typeOptions}
           value={filters.types ?? []}
           onChange={(next) => list('types', next)}
+        />
+      )
+    case 'seriesType':
+      return (
+        <ColumnFilterOptions
+          label={label}
+          options={state.seriesOptions}
+          value={filters.seriesType ?? []}
+          onChange={(next) => update({ seriesType: next.sort().join(',') })}
         />
       )
     case 'source':
       return (
         <ColumnFilterOptions
           label={label}
-          options={[
-            { value: 'library', label: 'Library' },
-            ...(imports
-              ? PlaylistSourceSchema.options.map((value) => ({
-                  value,
-                  label: sourceLabel(value),
-                }))
-              : []),
-          ]}
-          value={filters.sources ?? []}
-          onChange={(next) => list('sources', next)}
+          options={state.sourceOptions}
+          value={state.selectedSources}
+          onChange={(next) => {
+            const playlist = (value: string) =>
+              value === 'library' ||
+              PlaylistSourceSchema.safeParse(value).success
+            const sources = next.filter(playlist).sort()
+            update({
+              sources: sources.length ? JSON.stringify(sources) : undefined,
+              collectionSources: next
+                .filter((value) => !playlist(value))
+                .sort()
+                .join(','),
+            })
+          }}
         />
       )
     case 'schedule':

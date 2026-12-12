@@ -45,7 +45,10 @@ import {
 import { clientQueryDefaults } from '@/utils/query-cache'
 import { seriesMembersKey, UndoSeriesMatch } from './collection-series-match'
 import { CreatorDetailState } from './creator-detail-state'
-import { DetailArt } from './detail-frame'
+import { DetailArt, useDetailTab } from './detail-frame'
+import { TabsContent } from '@repo/ui/components/ui/tabs'
+import { ListeningTrend } from './listening-trend'
+import { PlaylistDetailTabs } from './playlist-detail-tabs'
 import { useDetailView } from './detail-inspector-context'
 import { DetailLink } from './detail-link'
 import { useConfig } from './providers'
@@ -620,6 +623,14 @@ export function SeriesCollectionDetail({
     />
   )
   const name = series.data?.name ?? placeholder?.name
+  const entityType = series.data?.entityType ?? placeholder?.series?.entityType
+  const music =
+    entityType === 'recording' || albumEntityTypes.includes(entityType ?? '')
+  const { tab, setTab } = useDetailTab(
+    music
+      ? ['overview', 'series', 'listening', 'coverage', 'sources']
+      : ['overview', 'series', 'coverage', 'sources'],
+  )
   if (!name)
     return (
       <CreatorDetailState
@@ -632,7 +643,7 @@ export function SeriesCollectionDetail({
     <article className="dtl-detail">
       <DetailHeader
         art={art}
-        kind="Collection"
+        kind="Series"
         title={name}
         facts={[
           series.data?.type ?? placeholder?.series?.type,
@@ -652,7 +663,32 @@ export function SeriesCollectionDetail({
         }
       />
       {series.data ? (
-        <CollectionSeriesSections seriesId={seriesId} />
+        <PlaylistDetailTabs
+          label="Series details"
+          value={tab}
+          onChange={setTab}
+          music={music}
+          series
+        >
+          <TabsContent value="overview">
+            <CollectionSeriesSections seriesId={seriesId} />
+          </TabsContent>
+          <TabsContent value="series">
+            <SeriesFacts series={series.data} />
+            <RelatedSeries series={series.data} />
+          </TabsContent>
+          {music && (
+            <TabsContent value="listening">
+              <ListeningTrend kind="collection" id={id} />
+            </TabsContent>
+          )}
+          <TabsContent value="coverage">
+            <SeriesMembers series={series.data} />
+          </TabsContent>
+          <TabsContent value="sources">
+            <SeriesFacts series={series.data} />
+          </TabsContent>
+        </PlaylistDetailTabs>
       ) : (
         <CreatorDetailState
           partial

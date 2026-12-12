@@ -17,6 +17,7 @@ import {
   PlaylistBrowsePageSchema,
   PlaylistBrowseQuerySchema,
   PlaylistColumnRangesSchema,
+  PlaylistDirectoryTypeSchema,
   PlaylistPresentationSchema,
   PlaylistSummarySchema,
   PlaylistSyncScheduleSchema,
@@ -24,6 +25,7 @@ import {
   type PlaylistBrowseQuery,
   type PlaylistBrowseSort,
   type PlaylistColumnRanges,
+  type PlaylistDirectoryFilter,
   type PlaylistPresentation,
   type PlaylistSummary,
 } from '@repo/schemas/tracks'
@@ -41,6 +43,7 @@ import {
 } from '@/lib/playlist-sync'
 import { queryBrowseCount } from './browse'
 import { catalogScopeCondition } from './catalog-scope'
+import { collectionDirectoryReader } from './collection-directory-query'
 import { listedEntry } from './library-playlist-entries'
 import { ensureLegacySavedViews } from './library-playlist-legacy-views'
 import { listsImportedPlaylists } from './library-playlist-names'
@@ -257,9 +260,8 @@ const directorySource = sql`coalesce(p.source,
 // Sort by the labels used in the table: Library, Liked Songs, Spotify.
 const sourceOrder = (source: SQL) =>
   sql`array_position(array['library', 'spotify-liked', 'spotify'], ${source})`
-// Playlist, then Smart playlist.
 const typeOrder = (type: SQL) =>
-  sql`array_position(array['playlist', 'smart'], ${type})`
+  sql`array_position(array['playlist', 'smart', 'collection', 'series'], ${type})`
 
 export const playlistSortColumns = {
   name: sql`lower(p.name)`,
@@ -361,11 +363,53 @@ function hasRange(range?: { min?: number | string; max?: number | string }) {
   return range?.min !== undefined || range?.max !== undefined
 }
 
+/** The same single Any group, Required and Exclude rules as Tracks Browse.
+ * Missing values don't match an exclusion. */
+function directoryConditions(
+  query: PlaylistBrowseQuery,
+  columns: {
+    name: SQL
+    type: SQL
+    source: (value: string) => SQL
+    owner?: SQL
+    description?: SQL
+    seriesType?: SQL
+  },
+) {
+  const conditions: SQL[] = []
+  const any: SQL[] = []
+  function matches({ field, value }: PlaylistDirectoryFilter) {
+    if (field === 'source') return columns.source(value)
+    const column = columns[field]
+    if (!column) return sql`false`
+    if (field === 'type' || field === 'seriesType')
+      return sql`${column} = ${value}`
+    return matchesSubstring(column, value)
+  }
+  for (const filter of query.filters ?? []) {
+    const match = matches(filter)
+    if (filter.mode === 'exclude') conditions.push(sql`(${match}) is not true`)
+    else if (filter.mode === 'required') conditions.push(match)
+    else any.push(match)
+  }
+  if (any.length) conditions.push(sql`(${sql.join(any, sql` or `)})`)
+  return conditions
+}
+
 function playlistDirectoryFilter(query: PlaylistBrowseQuery) {
   const conditions = [
     visiblePlaylists,
     catalogScopeCondition(sql`p.id`, playlistMember, query, 'playlist'),
+    ...directoryConditions(query, {
+      name: sql`p.name`,
+      owner: sql`p.owner_name`,
+      description: sql`p.description`,
+      type: sql`'playlist'::text`,
+      source: (value) => sql`${directorySource} = ${value}`,
+    }),
   ]
+  if (query.seriesType || (query.collectionSources && !query.sources?.length))
+    conditions.push(sql`false`)
   if (query.q) {
     const pattern = escapedSubstring(query.q)
     conditions.push(
@@ -663,7 +707,14 @@ function libraryDirectoryFilter(
     sql`lp.library = ${library}`,
     sql`lp.deleted_at is null`,
     catalogScopeCondition(sql`lp.id`, sql`true`, query, 'playlist'),
+    ...directoryConditions(query, {
+      name: sql`lp.name`,
+      type: sql`lp.type`,
+      source: (value) => sql`${value === 'library'}`,
+    }),
   ]
+  if (query.seriesType || (query.collectionSources && !query.sources?.length))
+    conditions.push(sql`false`)
   for (const text of [query.q, query.name])
     if (text) conditions.push(matchesSubstring(sql`lp.name`, text))
   if (query.sources?.length && !query.sources.includes('library'))
@@ -971,6 +1022,115 @@ export function librarySummary(
   })
 }
 
+const CollectionDataSchema = z.object({
+  in_library: z.boolean(),
+  catalog_provider: z.string().nullable(),
+  catalog_external_id: z.string().nullable(),
+  series_id: z.string().nullable(),
+  series_type: z.string().nullable(),
+  series_entity_type: z.string().nullable(),
+  series_checked: z.boolean(),
+  series_member_count: z.number().int().nullable(),
+  series_only: z.boolean(),
+})
+const CombinedRowsSchema = z.array(
+  DirectoryRowsSchema.element.extend({
+    origin: z.enum(['imported', 'library', 'collection']),
+    type: PlaylistDirectoryTypeSchema,
+    collection: CollectionDataSchema.nullable(),
+  }),
+)
+
+const collectionType = sql`case when c.series_id is null then 'collection' else 'series' end`
+
+function collectionSortColumn(key: PlaylistBrowseSort) {
+  switch (key) {
+    case 'name':
+      return sql`lower(c.name)`
+    case 'type':
+      return typeOrder(collectionType)
+    case 'count':
+      return sql`c.member_count`
+    case 'added':
+      return sql`c.created_at`
+    case 'source':
+      return sql`4`
+    default:
+      return sql`null`
+  }
+}
+
+async function collectionPart(
+  query: PlaylistBrowseQuery,
+  library: LibraryPlaylistLibrary,
+) {
+  if (
+    !query.includeCollections ||
+    (library !== 'albums' && library !== 'films') ||
+    (query.types?.length &&
+      !query.types.some(
+        (type) => type === 'collection' || type === 'series',
+      )) ||
+    query.owner ||
+    query.description ||
+    query.savedViewText ||
+    query.savedView === 'present' ||
+    query.schedules?.length ||
+    (query.sources?.length && !query.collectionSources) ||
+    query.acceptsAdditions === 'true'
+  )
+    return
+  const mediaType = library === 'albums' ? 'album' : 'film'
+  const { playlistCollectionRows, playlistCollectionSource } =
+    await import('./collections')
+  const rows = await playlistCollectionRows(mediaType, {
+    ...query,
+    sources: query.collectionSources,
+    sortBy: 'name',
+  })
+  const missing = sql`null::timestamp`
+  const conditions = [
+    ...directoryConditions(query, {
+      name: sql`c.name`,
+      type: collectionType,
+      seriesType: sql`c.series_type`,
+      source: (value) => playlistCollectionSource(mediaType, value),
+    }),
+    ...columnRangeConditions(query, {
+      count: sql`c.member_count`,
+      added: sql`c.created_at`,
+      updated: missing,
+      imported: missing,
+      checked: missing,
+      nextSync: missing,
+      tracks: sql`null::int`,
+      linkedTracks: sql`null::int`,
+      albums: sql`null::int`,
+      duration: sql`null::int`,
+    }),
+  ]
+  if (query.ids?.length) conditions.push(oneOf(sql`c.id`, query.ids))
+  if (query.types?.length) conditions.push(oneOf(collectionType, query.types))
+  if (query.name) conditions.push(matchesSubstring(sql`c.name`, query.name))
+  return sql`select 'collection' as origin, c.id, c.name, null::text as library,
+      ${collectionType} as type, null::jsonb as view, c.created_at,
+      null::timestamp as updated_at, c.member_count::int as smart_count,
+      ${collectionSortColumn(query.sortBy)} as sort_value, to_jsonb(c) as collection
+    from (${rows}) c
+    ${conditions.length ? sql`where ${sql.join(conditions, sql` and `)}` : sql``}`
+}
+
+function directoryReader(query: PlaylistBrowseQuery) {
+  return collectionDirectoryReader(
+    Boolean(
+      query.includeCollections &&
+      (query.collectionSources ||
+        query.discoverySources ||
+        query.filters?.some((filter) => filter.field === 'source')),
+    ),
+  )
+}
+
 /**
  * PL-17: imported playlists, in Albums and Tracks, and the library's
  * playlists and smart playlists as one list, searched, sorted and paged in
@@ -989,21 +1149,28 @@ async function orderedPlaylistDirectory(
     ? sql`select 'imported' as origin, p.id, p.name, null as library,
         'playlist' as type, null::jsonb as view, null::timestamp as created_at,
         null::timestamp as updated_at, null::int as smart_count,
-        ${importedSortColumn(query)} as sort_value
+        ${importedSortColumn(query)} as sort_value, null::jsonb as collection
       from playlist p
       ${importJobsJoin(query, true)}
       where ${playlistDirectoryFilter(query)} and ${await playlistSyncEligibility(query, userId)}`
     : sql``
   const order = sql`order by sort_value ${direction} nulls last, lower(name), id, origin`
-  if (eligibleOnly) return { directory: imported, order }
+  const collections = await collectionPart(query, library)
+  const combined = (playlists: SQL) => ({
+    directory: collections
+      ? sql`${playlists} union all ${collections}`
+      : playlists,
+    order,
+  })
+  if (eligibleOnly) return combined(imported)
   const smart = await libraryDirectoryRead(query, library)
   const directory = sql`${listsImportedPlaylists(library) ? sql`${imported} union all` : sql``}
     select 'library' as origin, lp.id, lp.name, lp.library, lp.type,
       lp.view, lp.created_at, lp.updated_at, ${smart.count} as smart_count,
-      ${librarySortColumn(query.sortBy, smart.count)} as sort_value
+      ${librarySortColumn(query.sortBy, smart.count)} as sort_value, null::jsonb as collection
     from library_playlist lp ${smart.join}
     where ${smart.where}`
-  return { directory, order }
+  return combined(directory)
 }
 
 export async function queryPlaylistBrowseSelectionRows(
@@ -1033,10 +1200,11 @@ async function listDirectoryPage(
     library,
     userId,
   )
-  const rows = DirectoryRowsSchema.parse(
+  const rows = CombinedRowsSchema.parse(
     (
-      await db.execute(sql`
-    select origin, id, name, library, type, view,
+      await directoryReader(query)((database) =>
+        database.execute(sql`
+    select origin, id, name, library, type, view, collection,
       ${isoTimestamp(sql`created_at`)} as created_at,
       ${isoTimestamp(sql`updated_at`)} as updated_at,
       case when origin = 'library' and type = 'playlist' then (
@@ -1048,10 +1216,33 @@ async function listDirectoryPage(
       limit ${query.size + 1} offset ${(query.page - 1) * query.size}
     ) page
     ${order}
-  `)
+  `),
+      )
     ).rows,
   )
   const page = rows.slice(0, query.size)
+  const stored = page.flatMap(({ id, name, collection }) =>
+    collection && !collection.series_only
+      ? [
+          {
+            id,
+            name,
+            catalogProvider: collection.catalog_provider,
+            catalogExternalId: collection.catalog_external_id,
+          },
+        ]
+      : [],
+  )
+  const sources =
+    query.includeSources === 'true' && stored.length
+      ? await (
+          await import('./collections')
+        ).collectionSourceDetails(
+          library === 'films' ? 'film' : 'album',
+          stored,
+          query,
+        )
+      : undefined
   const summaries = new Map(
     (
       await loadPlaylistSummaries(
@@ -1060,7 +1251,56 @@ async function listDirectoryPage(
     ).map((summary) => [summary.id, summary]),
   )
   const items = page.flatMap((row): PlaylistSummary[] => {
-    if (row.origin === 'library') return [librarySummary(row, library)]
+    if (row.origin === 'library')
+      return [librarySummary(DirectoryRowsSchema.element.parse(row), library)]
+    if (row.origin === 'collection' && row.collection) {
+      const data = row.collection
+      const series =
+        data.series_id && data.series_type
+          ? {
+              id: data.series_id,
+              type: data.series_type,
+              entityType: data.series_entity_type ?? undefined,
+            }
+          : undefined
+      const collection = {
+        id: row.id,
+        name: row.name,
+        inLibrary: data.in_library,
+        createdAt: row.created_at,
+        series,
+        seriesImportState:
+          data.series_only || data.series_member_count === null
+            ? undefined
+            : data.series_checked
+              ? 'imported'
+              : 'saved',
+        sourceMemberCount: data.series_member_count ?? undefined,
+        ...(data.series_only && query.includeSources === 'true'
+          ? { sources: [{ id: 'musicbrainz-core', label: 'MusicBrainz Core' }] }
+          : sources?.get(row.id)),
+      }
+      return [
+        PlaylistSummarySchema.parse({
+          ...collection,
+          origin: 'collection',
+          type: row.type,
+          collection,
+          source: null,
+          ownerName: null,
+          description: null,
+          artworkUrl: null,
+          spotifyUrl: null,
+          importedAt: null,
+          trackCount: 0,
+          linkedTrackCount: 0,
+          albumCount: 0,
+          durationSec: 0,
+          itemCount: row.entry_count,
+          library,
+        }),
+      ]
+    }
     const summary = summaries.get(row.id)
     return summary
       ? [
@@ -1091,6 +1331,17 @@ async function countDirectory(
   library: LibraryPlaylistLibrary,
   userId: string | null,
 ) {
+  if (query.includeCollections) {
+    const { directory } = await orderedPlaylistDirectory(
+      { ...query, sortBy: 'name' },
+      library,
+      userId,
+    )
+    const result = await directoryReader(query)((database) =>
+      database.execute(sql`select count(*) from (${directory}) directory`),
+    )
+    return { totalCount: CountRowsSchema.parse(result.rows)[0]?.count ?? 0 }
+  }
   if (query.eligibleOnly === 'true' && listsImportedPlaylists(library)) {
     const [matching] = CountRowsSchema.parse(
       (

@@ -12,6 +12,7 @@ import {
 } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Library } from 'lucide-react'
+import Link from 'next/link'
 import {
   albumBrowseFields,
   filmBrowseFields,
@@ -44,7 +45,7 @@ import {
   DetailActionsSpacer,
   DetailHeader,
 } from '@repo/ui/components/ds/detail-header'
-import { Section } from '@repo/ui/components/ds/facts'
+import { Section, KeyValues } from '@repo/ui/components/ds/facts'
 import { Notice } from '@repo/ui/components/ds/feedback'
 import { RowValue } from '@repo/ui/components/ds/list-row'
 import { EmptyValue, Pill } from '@repo/ui/components/ds/pill'
@@ -100,7 +101,9 @@ import { CreatorDetailState } from './creator-detail-state'
 import { DetailMore } from './detail-more'
 import { BrowseFilterMenu } from './browse-filter-menu'
 import { libraryAddMenuItem, libraryItemMore } from './item-more'
-import { DetailArt, DetailTabs, useDetailTab } from './detail-frame'
+import { DetailArt, useDetailTab } from './detail-frame'
+import { PlaylistDetailTabs } from './playlist-detail-tabs'
+import { ListeningTrend } from './listening-trend'
 import { ProviderSources } from './provider-sources'
 import BrowseToolbar, {
   BrowseColumnFilterSection,
@@ -245,15 +248,24 @@ function collectionColumns(
 /** The Album match column of a series roster: one row control. */
 const ALBUM_MATCH_WIDTH = 140
 
-type CollectionTab = 'overview' | 'series' | 'sources'
+type CollectionTab =
+  | 'overview'
+  | 'series'
+  | 'listening'
+  | 'coverage'
+  | 'sources'
 const collectionTabs: readonly [CollectionTab, ...CollectionTab[]] = [
   'overview',
   'series',
+  'listening',
+  'coverage',
   'sources',
 ]
 /** A collection without a series has no Series tab; a link to it opens Overview. */
 const plainCollectionTabs: readonly [CollectionTab, ...CollectionTab[]] = [
   'overview',
+  'listening',
+  'coverage',
   'sources',
 ]
 const collectionTabAliases: Readonly<Record<string, CollectionTab>> = {
@@ -467,11 +479,14 @@ function CollectionContent({
   const seriesTabs = useDetailTab(collectionTabs, {
     aliases: collectionTabAliases,
   })
-  const plainTabs = useDetailTab(plainCollectionTabs, {
-    aliases: collectionTabAliases,
-  })
-  const { tab, setTab } =
-    knownRecord && !knownRecord.series ? plainTabs : seriesTabs
+  const plainTabs = useDetailTab<CollectionTab>(
+    album ? plainCollectionTabs : ['overview', 'coverage', 'sources'],
+    {
+      aliases: collectionTabAliases,
+    },
+  )
+  const { tab, setTab, tabHref } =
+    !album || (knownRecord && !knownRecord.series) ? plainTabs : seriesTabs
   const showSources = tab === 'sources'
   const showSeries = tab === 'series'
   type CatalogParams = ReturnType<typeof libraryScopeQuery>
@@ -672,7 +687,7 @@ function CollectionContent({
       listHead: true,
     },
     fitDetail: !missingSpotify,
-    enabled: !showSources && !showSeries && rowsReady,
+    enabled: tab === 'overview' && rowsReady,
     network: detailNetwork,
     loadPage: async (page, size, signal) => {
       if (roster) {
@@ -704,8 +719,7 @@ function CollectionContent({
   const sources = useQuery({
     queryKey: sourcesKey,
     enabled:
-      showSources ||
-      showSeries ||
+      tab !== 'overview' ||
       firstPage !== undefined ||
       query.isError ||
       identity.isError,
@@ -1418,7 +1432,7 @@ function CollectionContent({
     <article className="dtl-detail">
       <DetailHeader
         art={art}
-        kind="Collection"
+        kind={summary?.series ? 'Series' : 'Collection'}
         title={summary?.name ?? placeholder?.name ?? 'Collection'}
         facts={[
           displayedTotal !== undefined
@@ -1468,15 +1482,12 @@ function CollectionContent({
           )
         }
       />
-      <DetailTabs
+      <PlaylistDetailTabs
+        music={album}
+        series={Boolean(summary?.series)}
         label="Collection details"
         value={tab}
         onChange={setTab}
-        tabs={[
-          { value: 'overview', label: 'Overview' },
-          ...(summary?.series ? [{ value: 'series', label: 'Series' }] : []),
-          { value: 'sources', label: 'Sources' },
-        ]}
       >
         <TabsContent value="overview">
           {sources.isError && !sources.data && (
@@ -1512,6 +1523,39 @@ function CollectionContent({
             <CollectionSeriesSections seriesId={summary.series.id} />
           </TabsContent>
         )}
+        {album && (
+          <TabsContent value="listening">
+            <ListeningTrend kind="collection" id={id} />
+          </TabsContent>
+        )}
+        <TabsContent value="coverage">
+          {summary && (
+            <Section title="Coverage">
+              <KeyValues
+                items={[
+                  {
+                    label,
+                    value: (
+                      <Link href={collectionItemsHref(mediaType, summary.name)}>
+                        {formatCount(collectionCount(summary))}
+                      </Link>
+                    ),
+                  },
+                  {
+                    label: 'Sources',
+                    value: (
+                      <Link href={tabHref('sources')}>
+                        {sources.data
+                          ? formatCount(sources.data.sources?.length ?? 0)
+                          : 'Open sources'}
+                      </Link>
+                    ),
+                  },
+                ]}
+              />
+            </Section>
+          )}
+        </TabsContent>
         <TabsContent value="sources">
           {providers.map(({ id, label }) => (
             <Button
@@ -1571,7 +1615,7 @@ function CollectionContent({
             }
           />
         </TabsContent>
-      </DetailTabs>
+      </PlaylistDetailTabs>
     </article>
   )
 }

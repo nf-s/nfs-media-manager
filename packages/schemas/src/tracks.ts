@@ -4,6 +4,10 @@ import {
   CatalogScopeQuerySchema,
 } from './catalog'
 import { musicDisplayTags } from './music-tags'
+import {
+  CollectionBrowseFiltersSchema,
+  CollectionSummarySchema,
+} from './collections'
 import { CamelotKeySchema, KeyNotationSchema } from './musical-keys'
 import { spotifyIdPattern } from './playback'
 import {
@@ -611,6 +615,29 @@ export const UpdatePlaylistPresentationSchema = z
   .object({ presentation: PlaylistPresentationSchema.nullable() })
   .strict()
 
+export const PlaylistDirectoryTypeSchema = z.enum([
+  ...LibraryPlaylistTypeSchema.options,
+  'collection',
+  'series',
+])
+export const PlaylistListeningQuerySchema = z.object({
+  origin: z.enum(['library', 'collection']).optional(),
+})
+export const PlaylistDirectoryFilterSchema = BrowseFilterSchema.extend({
+  field: z.enum([
+    'name',
+    'owner',
+    'description',
+    'type',
+    'source',
+    'seriesType',
+  ]),
+  value: z.string().trim().min(1).max(200),
+}).strict()
+export type PlaylistDirectoryFilter = z.infer<
+  typeof PlaylistDirectoryFilterSchema
+>
+
 export const PlaylistSummarySchema = z.object({
   inLibrary: z.boolean().optional(),
   /** When this playlist was first added to this library, not saved on Spotify. */
@@ -651,9 +678,10 @@ export const PlaylistSummarySchema = z.object({
    * library row's source is null (Library) and its imported-playlist counts
    * are 0.
    */
-  origin: z.enum(['imported', 'library']).optional(),
+  origin: z.enum(['imported', 'library', 'collection']).optional(),
+  collection: CollectionSummarySchema.optional(),
   /** `smart` for a smart playlist; an imported playlist is a `playlist`. */
-  type: LibraryPlaylistTypeSchema.optional(),
+  type: PlaylistDirectoryTypeSchema.optional(),
   /** A library row's library; null for an imported playlist. */
   library: LibraryPlaylistLibrarySchema.nullable().optional(),
   /** A smart playlist's view; null otherwise. */
@@ -744,6 +772,15 @@ export const PlaylistBrowseQuerySchema = PaginationQuerySchema.extend({
   description: z.string().trim().max(200).optional(),
   savedViewText: z.string().trim().max(200).optional(),
   savedView: PlaylistSavedViewFilterSchema.optional(),
+  /** Only the directory, never the playlist picker or a provider import. */
+  includeCollections: z.literal('true').optional(),
+  includeSources: z.enum(['true', 'false']).optional(),
+  collectionSources: CollectionBrowseFiltersSchema.shape.sources,
+  seriesType: CollectionBrowseFiltersSchema.shape.seriesType,
+  filters: z.preprocess(
+    readJsonQuery,
+    z.array(PlaylistDirectoryFilterSchema).max(50).optional(),
+  ),
   size: PaginationQuerySchema.shape.size.default(100),
   sortBy: PlaylistBrowseSortSchema.default('name'),
   direction: DirectionSchema.default('asc'),
@@ -756,7 +793,7 @@ export const PlaylistBrowseQuerySchema = PaginationQuerySchema.extend({
   ),
   types: z.preprocess(
     readJsonQuery,
-    z.array(LibraryPlaylistTypeSchema).max(2).optional(),
+    z.array(PlaylistDirectoryTypeSchema).max(4).optional(),
   ),
   schedules: z.preprocess(
     readJsonQuery,

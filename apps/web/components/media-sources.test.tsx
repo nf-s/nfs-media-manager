@@ -369,7 +369,7 @@ test('album Appears in links collection memberships to album collection details'
     assert.match(html, /aria-label="Appears in"/)
     assert.match(
       html,
-      /href="\/collections\/fixture-collection\?mediaType=album"/,
+      /href="\/playlists\/collections\/fixture-collection\?mediaType=album"/,
     )
     assert.doesNotMatch(html, />Collections<\/h3>/)
     assert.doesNotMatch(
@@ -552,7 +552,7 @@ test('album Core Sources show matched series and reported ranks without a live c
   assert.match(html, /aria-label="Series memberships"/)
   assert.ok(
     html.includes(
-      `/collections/${encodeURIComponent('musicbrainz-series:' + seriesId)}?mediaType=album`,
+      `/playlists/collections/${encodeURIComponent('musicbrainz-series:' + seriesId)}?mediaType=album`,
     ),
   )
   assert.match(html, /Sources for Stored series fixture/)

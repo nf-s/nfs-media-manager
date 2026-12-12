@@ -20,6 +20,7 @@ import {
   PlaylistBrowseQuerySchema,
   PlaylistDetailQuerySchema,
   PlaylistDetailSchema,
+  PlaylistListeningQuerySchema,
   PlaylistAlbumCheckSchema,
   PlaylistRemovalSchema,
   PlaylistSummarySchema,
@@ -274,7 +275,10 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
       method: 'get',
       path: '/:id/listening/series',
       middleware: [authMiddleware()],
-      request: { params: PlaylistParamsSchema },
+      request: {
+        params: PlaylistParamsSchema,
+        query: PlaylistListeningQuerySchema,
+      },
       responses: {
         200: {
           description:
@@ -297,6 +301,7 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
           c.req.valid('param').id,
           undefined,
           userId(c),
+          c.req.valid('query').origin,
         ),
         200,
       ),

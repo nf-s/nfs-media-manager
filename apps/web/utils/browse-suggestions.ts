@@ -7,6 +7,8 @@ import { albumDisplayArtists } from '@repo/schemas/album-artist-credits'
 export type FilterSuggestion = BrowseFilter & {
   label: string
   count: number
+  /** A field choice or free text condition without a facet count. */
+  uncounted?: boolean
   /** Visible tags beneath a tag value; `count` covers them too. */
   subtags?: number
   /** Ranked in place of `value` when the value is an ID: a playlist's name. */
@@ -231,8 +233,9 @@ export function browseSuggestions(
 
 /** The muted text after a filter suggestion: `1,204 · 38 subtags`. */
 export function filterSuggestionNote(
-  filter: Pick<FilterSuggestion, 'count' | 'subtags'>,
+  filter: Pick<FilterSuggestion, 'count' | 'subtags' | 'uncounted'>,
 ) {
+  if (filter.uncounted) return 'Filter'
   return filter.subtags
     ? `${formatCount(filter.count)} · ${formatItemCount(filter.subtags, { one: 'subtag', other: 'subtags' })}`
     : formatCount(filter.count)

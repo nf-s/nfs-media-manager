@@ -60,6 +60,19 @@ export const BrowseFieldSchema = z.object({
 })
 export type BrowseField = z.infer<typeof BrowseFieldSchema>
 
+/** Albums and Films offer one Playlist filter while preserving each membership key. */
+export function browseFilterFieldLabel(
+  key: string,
+  fields: readonly BrowseField[],
+) {
+  if (
+    key === 'collection' ||
+    (key === 'playlist' && fields.some((field) => field.key === 'collection'))
+  )
+    return 'Playlist'
+  return fields.find((field) => field.key === key)?.label ?? key
+}
+
 /** Where a Tags filter reads tags: the track's own, its album's, its artists'. */
 export const TagLevelSchema = z.enum(['track', 'album', 'artist'])
 export type TagLevel = z.infer<typeof TagLevelSchema>

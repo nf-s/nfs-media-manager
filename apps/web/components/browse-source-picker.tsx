@@ -89,6 +89,12 @@ function pickersFor(
             evidenceTable: target,
             noun: playlistNoun,
           },
+          ...(target === 'albums/playlists'
+            ? pickersFor('albums/collections', 'Collection').map((picker) => ({
+                ...picker,
+                label: 'Scrape collections…',
+              }))
+            : []),
           items,
         ]
       return [items]

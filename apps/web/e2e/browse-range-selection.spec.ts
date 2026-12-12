@@ -46,8 +46,6 @@ const selectionResponse = z.object({ data: BrowseSelectionResultSchema })
 
 const searchBoxes: Partial<Record<BrowseSelectionTable, string>> = {
   'films/people': 'Search people',
-  'albums/collections': 'Search collections',
-  'films/collections': 'Search collections',
   'albums/tags': 'Search tags',
   'films/tags': 'Search tags',
   'subscriptions/channels': 'Filter by name',
@@ -55,9 +53,7 @@ const searchBoxes: Partial<Record<BrowseSelectionTable, string>> = {
 }
 
 async function narrowResults(page: Page, table: BrowseSelectionTable) {
-  const label = table.endsWith('/playlists')
-    ? 'Search playlists'
-    : searchBoxes[table]
+  const label = searchBoxes[table]
   if (label) {
     await page
       .getByRole('searchbox', { name: label })
@@ -130,10 +126,13 @@ for (const table of BrowseSelectionTableSchema.options) {
         resolved.push(response)
     })
     await page.goto(pages[table])
-    if (table.endsWith('/playlists'))
-      await page
-        .getByRole('searchbox', { name: 'Search playlists' })
-        .fill('Range fixture')
+    if (table.endsWith('/playlists')) {
+      const search = page.getByRole('combobox', {
+        name: 'Search and filter library',
+      })
+      await search.fill('Range fixture')
+      await search.press('Enter')
+    }
     const anchor = row(page, 1)
     const end = row(page, 1001)
     await expect(anchor).toHaveAccessibleName(/range fixture/i)

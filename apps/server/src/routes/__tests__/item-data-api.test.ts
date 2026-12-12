@@ -142,7 +142,22 @@ describe('item data api', () => {
       'playlist-1',
       undefined,
       'user-1',
+      undefined,
     )
+    expect(
+      (await get('/api/v1/playlists/list/listening/series?origin=collection'))
+        .status,
+    ).toBe(200)
+    expect(mocks.playlistSeries).toHaveBeenLastCalledWith(
+      'list',
+      undefined,
+      'user-1',
+      'collection',
+    )
+    expect(
+      (await get('/api/v1/playlists/list/listening/series?origin=other'))
+        .status,
+    ).toBe(422)
   })
 
   it('returns field provenance for a media item', async () => {

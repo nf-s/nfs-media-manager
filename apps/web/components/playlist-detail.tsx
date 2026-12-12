@@ -112,7 +112,8 @@ import { queueButtonRequest, usePlaybackPair } from './playback-button-feedback'
 import { useDetailInspector, useDetailView } from './detail-inspector-context'
 import { JobStatusIndicator } from './job-indicator'
 import { CreatorDetailState } from './creator-detail-state'
-import { DetailArt, DetailTabs } from './detail-frame'
+import { DetailArt } from './detail-frame'
+import { PlaylistDetailTabs } from './playlist-detail-tabs'
 import { DetailMore, type DetailMenuItem } from './detail-more'
 import { libraryAddMenuItem } from './item-more'
 import ServiceIconLinks from './service-icon-links'
@@ -1436,19 +1437,14 @@ export default function PlaylistDetailView({
             : undefined
         }
       />
-      <DetailTabs
+      <PlaylistDetailTabs
+        music
         label="Playlist details"
         value={tab}
         onChange={(value) => {
           const parsed = PlaylistTabSchema.safeParse(value)
           if (parsed.success) onTabChange(parsed.data)
         }}
-        tabs={[
-          { value: 'overview', label: 'Overview' },
-          { value: 'listening', label: 'Listening' },
-          { value: 'coverage', label: 'Coverage' },
-          { value: 'sources', label: 'Sources' },
-        ]}
       >
         <TabsContent value="overview">
           {showSnapshot && snapshot.status}
@@ -1576,7 +1572,7 @@ export default function PlaylistDetailView({
             publicSource={publicSync ? snapshot : undefined}
           />
         </TabsContent>
-      </DetailTabs>
+      </PlaylistDetailTabs>
     </article>
   )
 }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mock, test } from 'node:test'
+import { before, mock, test } from 'node:test'
 import React, { type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -11,9 +11,26 @@ import {
   PlaylistSummarySchema,
   type PlaylistSummary,
 } from '@repo/schemas/tracks'
-import PlaylistsWorkspace from './playlists-workspace'
+import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime'
+import type PlaylistsWorkspaceComponent from './playlists-workspace'
 import { ConfigContext } from './providers'
 
+require.extensions['.css'] = (module) => {
+  module.exports = {}
+}
+let PlaylistsWorkspace: typeof PlaylistsWorkspaceComponent
+before(async () => {
+  PlaylistsWorkspace = (await import('./playlists-workspace')).default
+})
+const testRouter = {
+  back: () => undefined,
+  forward: () => undefined,
+  refresh: () => undefined,
+  hmrRefresh: () => undefined,
+  push: () => undefined,
+  replace: () => undefined,
+  prefetch: () => undefined,
+}
 const network = mock.method(globalThis, 'fetch', async () => {
   throw new Error('Network forbidden in UI tests')
 })
@@ -53,7 +70,9 @@ function render(
         >
           <PathnameContext.Provider value="/playlists">
             <SearchParamsContext.Provider value={new URLSearchParams(search)}>
-              {children}
+              <AppRouterContext.Provider value={testRouter}>
+                {children}
+              </AppRouterContext.Provider>
             </SearchParamsContext.Provider>
           </PathnameContext.Provider>
         </ConfigContext.Provider>
@@ -71,7 +90,21 @@ function playlistPage(
   library = 'tracks',
 ): [unknown[], unknown] {
   return [
-    ['playlists', 'browse', { library, q: '' }, 'name', 'asc', 1],
+    [
+      'playlists',
+      'browse',
+      {
+        library,
+        q: '',
+        ...(['albums', 'films'].includes(library)
+          ? { includeCollections: 'true' }
+          : {}),
+      },
+      'name',
+      'asc',
+      ...(['albums', 'films'].includes(library) ? [true] : []),
+      1,
+    ],
     {
       items,
       page: 1,
@@ -220,7 +253,7 @@ test('Type, Source, count and Saved view for each kind of row', () => {
   const [, , smartType, smartSource, smartTotal, smartText] = cellsOf(smart)
   assert.deepEqual(
     [smartType, smartSource, smartTotal, smartText],
-    ['Smart playlist', 'Library', '7', 'Tag: Ambient · Added, newest first'],
+    ['Smart', 'Library', '7', 'Tag: Ambient · Added, newest first'],
   )
   assert.match(smart, /title="Tag: Ambient · Added, newest first"/)
 })
@@ -330,7 +363,7 @@ test('the playlists directory renders only its visible rows while counting and a
       assert.match(html, /aria-rowcount="306"/)
       assert.match(html, /style="height:9152px;padding:0;border:0"/)
     } else {
-      assert.match(html, /Counting playlists/)
+      assert.match(html, /ds-skel/)
       assert.doesNotMatch(html, /aria-rowcount=/)
     }
   }
@@ -356,7 +389,7 @@ test('the page head has New playlist, then the toolbar: search, count, columns',
     /<button class="ds-btn" type="button" popoverTarget="[^"]+" aria-haspopup="dialog" aria-controls="[^"]+"><svg[^>]*lucide-plus[^>]*>[\s\S]*?<\/svg>New playlist<\/button>/,
   )
   const create = html.indexOf('>New playlist</button>')
-  const search = html.indexOf('aria-label="Search playlists"')
+  const search = html.indexOf('aria-label="Search and filter library"')
   const count = html.indexOf('3 playlists')
   const columns = html.indexOf('aria-label="Visible columns"')
   const actions = html.indexOf(
@@ -366,6 +399,30 @@ test('the page head has New playlist, then the toolbar: search, count, columns',
   assert.ok(search > 0 && actions < search && count > search && columns > count)
   assert.match(html, /placeholder="Search playlists"/)
   assert.match(html, /aria-label="Filter Source"/)
+})
+
+test('Playlists shares the Browse views, autocomplete and filter modes', () => {
+  for (const view of ['grid', 'list', 'table']) {
+    const html = render(
+      <PlaylistsWorkspace />,
+      [playlistPage([playlist])],
+      `view=${view}`,
+    )
+    assert.match(html, /role="combobox"/)
+    assert.match(html, /Search and filter library/)
+    assert.match(html, /Synthetic mix/)
+    assert.equal(html.includes('<table'), view === 'table')
+  }
+  const params = new URLSearchParams({
+    mediaType: 'album',
+    types: JSON.stringify(['collection', 'series']),
+    filters: JSON.stringify([
+      { field: 'name', value: 'Studio', mode: 'exclude' },
+    ]),
+  })
+  const html = render(<PlaylistsWorkspace />, [], params.toString())
+  assert.match(html, /Type · Collection, Series/)
+  assert.match(html, /Excluded · Name: Studio/)
 })
 
 test('playlist imports preserve Albums', () => {

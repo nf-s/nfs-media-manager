@@ -31,6 +31,16 @@ beforeAll(async () => {
       ('film-1', 'film-1', 'film', 'Synthetic film 1'),
       ('film-2', 'film-2', 'film', 'Synthetic film 2');
     insert into film (media_item_id) values ('film-1'), ('film-2');
+    insert into musicbrainz_series (id, name, type, type_id, entity_type, ordering, disambiguation, aliases, revision, snapshot_date)
+      values ('11111111-1111-4111-8111-111111111111','Chamber series','Release group series','fixture','release_group','automatic','','{}','1','2026-01-01'),
+        ('22222222-2222-4222-8222-222222222222','Unlinked series','Artist series','fixture','artist','automatic','','{}','1','2026-01-01');
+    insert into playlist (id, name, kind, catalog_provider, catalog_external_id, added_to_library)
+      values ('album-series','Chamber series','collection','musicbrainz','11111111-1111-4111-8111-111111111111',true),
+        ('album-collection','Bravo box','collection','discogs','123',true),
+        ('film-collection','Film box','collection','tmdb','456',true);
+    insert into playlist_item (playlist_id, media_item_id, position)
+      values ('album-series','album-1',4), ('album-collection','album-1',1), ('album-collection','album-2',3),
+        ('film-collection','film-1',2);
     insert into playlist (id, name, kind, source, spotify_id, owner_name, imported_at, added_to_library) values
       ('imported-alpha', 'Alpha imported', 'playlist', 'spotify', 'alpha', 'Synthetic owner', '2025-03-01', false),
       ('imported-delta', 'Delta liked', 'playlist', 'spotify-liked', null, null, '2025-01-01', false),
@@ -133,6 +143,82 @@ const byName = (left: string, right: string) =>
   left.toLowerCase() < right.toLowerCase() ? -1 : 1
 
 describe('Playlists directory of a library', () => {
+  it('orders collections, series and playlists together before pagination and range selection', async () => {
+    const query = {
+      library: 'albums',
+      includeCollections: 'true',
+      size: 2,
+      page: 2,
+    }
+    const result = await directory(query)
+    expect(names(result.items)).toEqual(['Bravo box', 'Chamber series'])
+    expect(result.items.map((item) => item.type)).toEqual([
+      'collection',
+      'series',
+    ])
+    expect(result.items.map((item) => item.itemCount)).toEqual([2, 1])
+    expect(result.count).toBe(listed.albums.length + 2)
+    const { queryPlaylistBrowseSelectionRows } =
+      await import('@/services/playlist-directory')
+    const { selectionPositions } = await import('@/lib/browse-selection')
+    const selected = await queryPlaylistBrowseSelectionRows(
+      PlaylistBrowseQuerySchema.parse(query),
+      'albums',
+      selectionPositions([[2, 3]]),
+    )
+    expect(selected.map((row) => row.id)).toEqual(
+      result.items.map((row) => row.id),
+    )
+    expect(
+      (
+        await directory({
+          ...query,
+          page: 1,
+          library: 'films',
+          types: ['collection'],
+        })
+      ).items,
+    ).toMatchObject([{ name: 'Film box', type: 'collection', itemCount: 1 }])
+  })
+
+  it('filters series and collections with the playlist count, scope and Any/Required/Exclude rules', async () => {
+    const query = {
+      library: 'albums',
+      includeCollections: 'true',
+      libraryScope: 'all',
+    }
+    const series = await directory({ ...query, types: ['series'] })
+    expect(names(series.items)).toEqual(['Chamber series', 'Unlinked series'])
+    expect(series.count).toBe(2)
+    const required = { field: 'type', value: 'collection', mode: 'required' }
+    const result = await directory({
+      ...query,
+      filters: [
+        required,
+        { field: 'name', value: 'box' },
+        { field: 'name', value: 'other' },
+        { field: 'name', value: 'film', mode: 'exclude' },
+      ],
+      columnRanges: { count: { min: 2 } },
+    })
+    expect(names(result.items)).toEqual(['Bravo box'])
+    expect(result.count).toBe(1)
+    expect(
+      (await directory({ ...query, seriesType: 'Artist series' })).count,
+    ).toBe(1)
+    expect(
+      (await directory({ ...query, collectionSources: 'discogs' })).count,
+    ).toBe(1)
+    expect(
+      (
+        await directory({
+          ...query,
+          library: 'tracks',
+          types: ['collection', 'series'],
+        })
+      ).count,
+    ).toBe(0)
+  })
   it('lists each library with its own rows, imported ones in Albums and Tracks', async () => {
     for (const library of libraries) {
       const result = await directory({ library })

@@ -29,16 +29,29 @@ import { SecondaryCell } from './secondary-table'
 import { SourcePlayButton } from './source-play-button'
 
 /** A directory row's kind: imported, a library playlist or a smart playlist. */
-export type PlaylistRowKind = 'imported' | 'playlist' | 'smart'
+export type PlaylistRowKind =
+  | 'imported'
+  | 'playlist'
+  | 'smart'
+  | 'collection'
+  | 'series'
 
 export function playlistRowKind(row: PlaylistSummary): PlaylistRowKind {
+  if (row.origin === 'collection')
+    return row.type === 'series' ? 'series' : 'collection'
   if (row.origin !== 'library') return 'imported'
   return row.type === 'smart' ? 'smart' : 'playlist'
 }
 
-/** The Type column: "Playlist" or "Smart playlist". */
+export const playlistTypeLabels = {
+  playlist: 'Playlist',
+  smart: 'Smart',
+  collection: 'Collection',
+  series: 'Series',
+}
+
 export function playlistTypeLabel(row: PlaylistSummary) {
-  return row.type === 'smart' ? 'Smart playlist' : 'Playlist'
+  return playlistTypeLabels[row.type ?? 'playlist']
 }
 
 /** The count column's heading: the library's noun, "Tracks" or "Albums". */

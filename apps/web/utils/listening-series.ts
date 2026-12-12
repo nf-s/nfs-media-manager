@@ -1,12 +1,20 @@
 import type { ListeningMonth } from '@repo/schemas/lastfm'
 
-export type ListeningSeriesKind = 'album' | 'track' | 'artist' | 'playlist'
+export type ListeningSeriesKind =
+  | 'album'
+  | 'track'
+  | 'artist'
+  | 'playlist'
+  | 'library-playlist'
+  | 'collection'
 
 const resources: Record<ListeningSeriesKind, string> = {
   album: 'albums',
   track: 'tracks',
   artist: 'artists',
   playlist: 'playlists',
+  'library-playlist': 'playlists',
+  collection: 'playlists',
 }
 
 /** Album listening with names and tracks, optionally for one scrobbled track. */
@@ -16,7 +24,13 @@ export function albumListeningPath(albumId: string, track: string) {
 }
 
 export function listeningSeriesPath(kind: ListeningSeriesKind, id: string) {
-  return `/api/v1/${resources[kind]}/${encodeURIComponent(id)}/listening/series`
+  const origin =
+    kind === 'library-playlist'
+      ? '?origin=library'
+      : kind === 'collection'
+        ? '?origin=collection'
+        : ''
+  return `/api/v1/${resources[kind]}/${encodeURIComponent(id)}/listening/series${origin}`
 }
 
 /**

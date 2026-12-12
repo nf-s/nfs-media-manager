@@ -6,7 +6,6 @@ import {
   Activity,
   Download,
   LayoutGrid,
-  Library,
   ListMusic,
   Star,
   Users,
@@ -163,12 +162,6 @@ export function libraryNavigation(view: LibraryName): NavItem[] {
       label: 'Playlists',
       Icon: ListMusic,
       section: '/playlists',
-    },
-    {
-      href: scopedHref('/collections', view),
-      label: 'Collections',
-      Icon: Library,
-      section: '/collections',
     },
     {
       href: scopedHref('/imports', view),

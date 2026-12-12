@@ -47,7 +47,7 @@ test('Albums playlist headers and Filters share a query that survives reload', a
   await expect(ordinary).toBeVisible()
   await table.getByRole('button', { name: 'Filter Type', exact: true }).click()
   const header = page.getByRole('dialog', { name: 'Filter Type', exact: true })
-  await header.getByRole('checkbox', { name: 'Smart playlist' }).check()
+  await header.getByRole('checkbox', { name: 'Smart' }).check()
   await header.press('Escape')
   await expect(smart).toBeVisible()
   await expect(ordinary).toHaveCount(0)
@@ -57,9 +57,7 @@ test('Albums playlist headers and Filters share a query that survives reload', a
   })
   await showFilters.click()
   const drawer = page.getByRole('dialog', { name: 'Filters and view' })
-  await expect(
-    drawer.getByRole('checkbox', { name: 'Smart playlist' }),
-  ).toBeChecked()
+  await expect(drawer.getByRole('checkbox', { name: 'Smart' })).toBeChecked()
   const column = drawer.getByRole('combobox', { name: 'Column', exact: true })
   await column.selectOption('savedView')
   await drawer
@@ -93,6 +91,7 @@ test('hidden columns can narrow the directory alongside an album count range', a
   await expect(column.locator('option')).toHaveText([
     'Playlist',
     'Type',
+    'Series type',
     'Source',
     'Albums',
     'Saved view',
@@ -159,3 +158,21 @@ for (const [scope, library, playlist] of [
     ])
   })
 }
+
+test('the Films playlist toolbar fits a 375px screen with collection filters', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.goto('/collections?mediaType=film&libraryScope=all')
+  await expect(page).toHaveURL(/\/playlists\?/)
+  const search = page.getByRole('combobox', {
+    name: 'Search and filter library',
+  })
+  await expect(search).toBeInViewport({ ratio: 1 })
+  await expect(
+    page.getByRole('button', { name: /^Filters, columns and grid size/ }),
+  ).toBeInViewport({ ratio: 1 })
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(375)
+})
