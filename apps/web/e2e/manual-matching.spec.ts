@@ -4,6 +4,171 @@ import { MatchDecisionPageSchema } from '@repo/schemas/match-decisions'
 import { queuedJob, routeQueuedJob } from './fixtures/jobs'
 import { apiOrigin } from './preview'
 
+test('reviews a film alias from saved evidence and searches only saved people', async ({
+  page,
+}) => {
+  const title = 'Fixture billing'
+  const identity = { title, credits: ['actor'], year: null }
+  const requests: string[] = []
+  const message = 'Success'
+  const item = {
+    id: 'review',
+    identity,
+    provider: 'nfo',
+    jobId: null,
+    step: 'film-person',
+    outcome: 'needs-review',
+    reason: 'name-only',
+    attemptedAt: null,
+    candidateCount: 0,
+    review: {
+      revision: 'revision',
+      sourceId: 'film',
+      sourceName: 'Fixture feature',
+      target: 'person',
+      candidates: [],
+    },
+  }
+  const data = NeedsMatchPageSchema.parse({
+    page: 1,
+    size: 30,
+    totalCount: 1,
+    pageCount: 1,
+    items: [item],
+  })
+  await page.route('**/api/v1/find-match/**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    requests.push(url.pathname)
+    if (url.pathname.endsWith('/needs-match'))
+      return route.fulfill({ json: { statusCode: 200, message, data } })
+    if (
+      url.pathname.endsWith('/targets') &&
+      url.searchParams.get('target') === 'person'
+    )
+      return route.fulfill({
+        json: {
+          statusCode: 200,
+          message,
+          data: {
+            page: 1,
+            size: 10,
+            pageCount: 1,
+            totalCount: 1,
+            items: [
+              {
+                id: 'person',
+                identity: {
+                  ...identity,
+                  title: 'Fixture performer',
+                  credits: [],
+                },
+              },
+            ],
+          },
+        },
+      })
+    if (url.pathname.endsWith('/choose') && request.method() === 'POST')
+      return route.fulfill({
+        json: { statusCode: 200, message, data: { decisionId: 'decision' } },
+      })
+    return route.abort()
+  })
+  await page.goto('/films/matches?matchView=needs')
+  await page.getByRole('button', { name: title }).click()
+  const panel = page.getByRole('dialog', { name: 'Needs match' })
+  await expect(panel).toContainText('Fixture feature')
+  await expect(panel).toContainText('name-only')
+  await panel
+    .getByRole('textbox', { name: 'Search saved people' })
+    .fill('Fixture')
+  await expect(
+    panel.getByRole('link', { name: 'Fixture performer' }),
+  ).toBeVisible()
+  await panel.getByRole('button', { name: 'Choose', exact: true }).click()
+  const confirmation = page.getByRole('dialog', {
+    name: 'Match Fixture billing to Fixture performer?',
+  })
+  const write = page.waitForRequest(
+    (r) => r.url().endsWith('/find-match/choose') && r.method() === 'POST',
+  )
+  await confirmation
+    .getByRole('button', { name: 'Choose', exact: true })
+    .click()
+  expect((await write).postDataJSON()).toEqual({
+    id: 'review',
+    revision: 'revision',
+    targetId: 'person',
+  })
+  await expect(panel).toBeHidden()
+  expect(
+    requests.every((path) => /\/(needs-match|targets|choose)$/.test(path)),
+  ).toBe(true)
+})
+
+test('shows the saved Last.fm alternatives in track review', async ({
+  page,
+}) => {
+  const data = NeedsMatchPageSchema.parse({
+    page: 1,
+    size: 30,
+    totalCount: 1,
+    pageCount: 1,
+    items: [
+      {
+        id: 'track',
+        identity: {
+          title: 'Fixture recording',
+          year: null,
+          credits: ['Fixture artist'],
+        },
+        provider: 'lastfm',
+        jobId: null,
+        step: 'scrobble-track-match',
+        outcome: 'needs-review',
+        reason: 'several-exact-tracks',
+        attemptedAt: null,
+        candidateCount: 2,
+        review: {
+          revision: 'tie',
+          sourceId: 'track',
+          sourceName: 'Fixture artist · Fixture recording',
+          target: null,
+          scrobble: {
+            artistKey: 'fixture artist',
+            trackKey: 'fixture recording',
+          },
+          candidates: ['Original', 'Live'].map((title, i) => ({
+            rank: i + 1,
+            referenceType: 'library-track',
+            externalId: 'target-' + i,
+            title,
+            credits: [],
+            year: 2010 + i,
+            type: null,
+            url: null,
+            reason: 'several-exact-tracks',
+            plausible: null,
+          })),
+        },
+      },
+    ],
+  })
+  await page.route('**/api/v1/find-match/needs-match?**', (route) =>
+    route.fulfill({ json: { statusCode: 200, message: 'Success', data } }),
+  )
+  await page.goto('/tracks/matches?matchView=needs')
+  await page.getByRole('button', { name: 'Fixture recording' }).click()
+  const panel = page.getByRole('dialog', { name: 'Needs match' })
+  await expect(
+    panel.getByRole('link', { name: /Original.*2010/ }),
+  ).toBeVisible()
+  await expect(panel.getByRole('link', { name: /Live.*2011/ })).toBeVisible()
+  await expect(
+    panel.getByRole('button', { name: 'Choose', exact: true }),
+  ).toHaveCount(2)
+})
+
 test('dismissing and reopening a saved lookup keeps its evidence', async ({
   page,
 }, testInfo) => {
