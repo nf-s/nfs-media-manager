@@ -6,6 +6,7 @@ const trackCount = /^[\d,]+ tracks$/
 for (const library of ['album', 'film']) {
   test(`Metadata uses Browse titles and actions beside ${library} selection`, async ({
     page,
+    isMobile,
   }) => {
     await page.goto(`/jobs/metadata?mediaType=${library}`)
     const table = page.getByRole('table', {
@@ -23,6 +24,7 @@ for (const library of ['album', 'film']) {
       'href',
       href,
     )
+    if (!isMobile) await title.hover()
     await expect(row.locator('[data-place="row"]')).toBeVisible()
     const checkbox = row.getByRole('checkbox')
     await checkbox.check()

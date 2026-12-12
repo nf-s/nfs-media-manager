@@ -696,7 +696,9 @@ test('the phone filter line is not cut off by Save as smart playlist', async ({
   const chips = bar.locator('.bi-filter-row .ds-pill-label')
   await expect(chips).toHaveCount(3)
   for (const chip of await chips.all()) {
-    await chip.scrollIntoViewIfNeeded()
+    await chip.evaluate((label) =>
+      label.scrollIntoView({ inline: 'center', block: 'nearest' }),
+    )
     await expect(chip).toBeInViewport({ ratio: 1 })
     await chip.click({ trial: true })
   }

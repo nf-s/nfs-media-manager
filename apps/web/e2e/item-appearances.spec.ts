@@ -1,5 +1,8 @@
 import { expect, test } from '@playwright/test'
-import { ItemAppearancePageSchema } from '@repo/schemas/appearances'
+import {
+  ItemAppearancePageSchema,
+  type ItemAppearancePage,
+} from '@repo/schemas/appearances'
 
 const trackId = 'track_3c533604ddc8e1666b42'
 const artistId = 'artist_b1bb0af101554be25bf8'
@@ -43,6 +46,7 @@ test('keeps the Appears in table one view tall while it loads and reads further 
   page,
 }) => {
   const pages: number[] = []
+  let firstPage: ItemAppearancePage | undefined
   await page.route(
     `**/api/v1/tracks/${trackId}/appearances?*`,
     async (route) => {
@@ -50,11 +54,13 @@ test('keeps the Appears in table one view tall while it loads and reads further 
         new URL(route.request().url()).searchParams.get('page'),
       )
       pages.push(index)
-      // The preview's own row is the template for the synthetic ones.
-      const response = await route.fetch()
-      const { data } = await response.json()
-      const real = ItemAppearancePageSchema.parse(data)
-      const template = real.items[0]
+      // Later synthetic pages extend the preview's single page of rows.
+      if (!firstPage) {
+        const response = await route.fetch()
+        const { data } = await response.json()
+        firstPage = ItemAppearancePageSchema.parse(data)
+      }
+      const template = firstPage.items[0]
       if (!template) throw new Error('The preview track has no appearance')
       // A slow network: each page arrives well after it was asked for.
       await new Promise((resolve) => setTimeout(resolve, 600))
@@ -75,7 +81,7 @@ test('keeps the Appears in table one view tall while it loads and reads further 
           statusCode: 200,
           message: 'OK',
           data: {
-            ...real,
+            ...firstPage,
             page: index,
             size,
             totalCount: total,
