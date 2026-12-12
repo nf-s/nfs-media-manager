@@ -257,6 +257,7 @@ export async function undoSeriesMemberMatch(id: string, userId: string | null) {
     const [member] = await tx
       .select({
         groupId: typedSeriesMember.entityId,
+        linkRunId: typedSeriesMember.linkRunId,
         title: typedSeriesMember.title,
         artistCredit: typedSeriesMember.artistCredit,
       })
@@ -275,22 +276,39 @@ export async function undoSeriesMemberMatch(id: string, userId: string | null) {
       relationId,
       albumId,
     })
+    const manual = member?.linkRunId?.startsWith('manual-')
     if (vetoed && subject)
       await recordMatchDecision(tx, {
-        subject,
+        subject:
+          manual && member
+            ? {
+                kind: 'series-member',
+                id: 'series:' + seriesId + ':' + relationId,
+                identity: matchIdentity({
+                  title: member.title,
+                  credits: [member.artistCredit],
+                }),
+              }
+            : subject,
         provider: 'musicbrainz',
         step: 'series-member',
         action: 'reject-match',
-        chosen: member
+        chosen: manual
           ? {
-              referenceType: 'release-group',
-              externalId: member.groupId,
-              identity: matchIdentity({
-                title: member.title,
-                credits: [member.artistCredit],
-              }),
+              referenceType: 'library-album',
+              externalId: albumId,
+              identity: subject.identity,
             }
-          : null,
+          : member
+            ? {
+                referenceType: 'release-group',
+                externalId: member.groupId,
+                identity: matchIdentity({
+                  title: member.title,
+                  credits: [member.artistCredit],
+                }),
+              }
+            : null,
         origin: 'current-match',
         details: { seriesId, relationId, runId },
         userId,

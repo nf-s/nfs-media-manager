@@ -329,6 +329,14 @@ it('links one unlinked release to a saved album in its series', async () => {
   expect(await fixture.select().from(schema.typedSeriesMember)).toMatchObject([
     { albumId: 'a' },
   ])
+  expect(
+    (
+      await pool.query(
+        "select i.media_item_id from playlist p join playlist_item i on i.playlist_id=p.id where p.catalog_provider='musicbrainz' and p.catalog_external_id=$1",
+        [id],
+      )
+    ).rows,
+  ).toEqual([{ media_item_id: 'a' }])
 })
 
 it('keeps mix choices per billing in both directions, even after a refresh', async () => {
@@ -380,14 +388,14 @@ it('keeps a film billing and collection separate from the name-only identities',
  insert into catalog_observation(id,target_kind,target_id,provider,operation,subject_kind,subject_id) values ('credit','person','person','tmdb','film-details','film','f');
  insert into playlist(id,kind,name) values('original','collection','Original'),('replacement','collection','Replacement');
  insert into playlist_item(playlist_id,media_item_id) values('original','f'),('replacement','f')`)
-  const refresh = () =>
+  const refresh = (name = 'A person', collection = 'Original') =>
     fixture.transaction((tx) =>
       retainFilmRelations(tx, 'f', 'tmdb', [
         {
           filmId: 'f',
           provider: 'tmdb',
           role: 'actor',
-          name: 'A person',
+          name,
           externalId: '451',
           observedId: 'person',
           position: 0,
@@ -396,7 +404,8 @@ it('keeps a film billing and collection separate from the name-only identities',
           filmId: 'f',
           provider: 'tmdb',
           role: 'collection',
-          name: 'Original',
+          name: collection,
+          externalId: '100',
           observedId: 'original',
           position: 0,
         },
@@ -423,8 +432,30 @@ it('keeps a film billing and collection separate from the name-only identities',
       'owner',
     )
   }
-  await refresh()
+  await pool.query(`
+    delete from media_credit where media_item_id='f' and role='actor';
+    insert into artist(id,name,sort_name) values('renamed','New name','New name');
+    insert into media_credit(media_item_id,artist_id,role,billing_order) values('f','renamed','actor',0);
+    update playlist set name='New collection' where id='original';
+    insert into playlist_item(playlist_id,media_item_id) values ('original','f')`)
+  await refresh('New name', 'New collection')
   expect((await read()).totalCount).toBe(0)
+  expect(
+    (
+      await pool.query(
+        "select credited_as from media_credit where media_item_id='f' and role='actor'",
+      )
+    ).rows,
+  ).toEqual([{ credited_as: 'New name' }])
+  const decisions = await listMatchDecisions({
+    page: 1,
+    size: 10,
+    library: 'film',
+  })
+  expect(decisions.items.map((d) => d.subject.identity.title).sort()).toEqual([
+    'A person',
+    'Original',
+  ])
   expect(
     (
       await pool.query(
@@ -446,4 +477,60 @@ it('keeps a film billing and collection separate from the name-only identities',
     (await listMatchDecisions({ page: 1, size: 10, library: 'film' }))
       .totalCount,
   ).toBe(2)
+})
+
+it('supersedes the manual series choice when a release group is undone', async () => {
+  const { undoSeriesMemberMatch } =
+    await import('@/services/musicbrainz-series-members')
+  const { completeMatchDecisionReport } =
+    await import('@/services/match-decisions')
+  const seriesId = '22222222-2222-4222-8222-222222222222'
+  await fixture.insert(schema.musicBrainzSeries).values({
+    id: seriesId,
+    name: 'Groups',
+    type: 'Release group',
+    typeId: 'type',
+    entityType: 'release_group',
+    ordering: 'automatic',
+    disambiguation: '',
+    aliases: [],
+    revision: 'two',
+    snapshotDate: '2026-01-02',
+  })
+  await fixture.insert(schema.typedSeriesMember).values({
+    seriesId,
+    relationId: 2,
+    ordinal: 1,
+    entityType: 'release_group',
+    entityId: '33333333-3333-4333-8333-333333333333',
+    title: 'Manual group',
+    linkOrder: 1,
+    ended: false,
+  })
+  const [pending] = (
+    await listNeedsMatch({
+      kind: 'album',
+      page: 1,
+      size: 10,
+      q: 'Manual group',
+    })
+  ).items
+  if (!pending?.review) throw new Error('Missing group')
+  await chooseReviewTarget(
+    { id: pending.id, revision: pending.review.revision, targetId: 'a' },
+    'owner',
+  )
+  const undoId = Buffer.from(JSON.stringify([seriesId, 2, 'a'])).toString(
+    'base64url',
+  )
+  expect(await undoSeriesMemberMatch(undoId, 'owner')).toEqual({ undone: true })
+  const decisions = (await completeMatchDecisionReport()).items
+    .flatMap((group) => group.decisions)
+    .filter((d) => d.library.title === 'Manual group')
+  expect(decisions).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ action: 'choose-candidate', superseded: true }),
+      expect.objectContaining({ action: 'reject-match', superseded: false }),
+    ]),
+  )
 })

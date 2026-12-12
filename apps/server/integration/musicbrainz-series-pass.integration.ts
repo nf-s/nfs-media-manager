@@ -894,6 +894,50 @@ describe('MusicBrainz series pass', () => {
     expect(result.collections.itemsWithoutMember).toBe(1)
   })
 
+  it('verifies an explicit member choice independently of automatic MBID matching', async () => {
+    const { chooseReviewTarget } =
+      await import('@/services/match-review-choices')
+    const seriesId = ids.series.group
+    const [row] = await databaseClient
+      .select({
+        revision: schema.musicBrainzSeries.revision,
+        entityId: schema.typedSeriesMember.entityId,
+      })
+      .from(schema.typedSeriesMember)
+      .innerJoin(
+        schema.musicBrainzSeries,
+        sql`musicbrainz_series.id=typed_series_member.series_id`,
+      )
+      .where(
+        sql`typed_series_member.series_id=${seriesId} and typed_series_member.relation_id=111`,
+      )
+    if (!row) throw new Error('Missing fixture member')
+    const id = 'series:' + seriesId + ':111'
+    await databaseClient.insert(schema.user).values({
+      id: 'choice-owner',
+      name: 'Fixture',
+      email: 'choice@example.test',
+    })
+    try {
+      await chooseReviewTarget(
+        {
+          id,
+          revision: row.revision + ':' + row.entityId,
+          targetId: albums.amberOwned,
+        },
+        'choice-owner',
+      )
+      expect((await verify()).ok).toBe(true)
+    } finally {
+      await pool.query(
+        'update typed_series_member set album_id=null,link_run_id=null where series_id=$1 and relation_id=111',
+        [seriesId],
+      )
+      await pool.query('delete from match_decision where subject_id=$1', [id])
+      await pool.query('delete from "user" where id=\'choice-owner\'')
+    }
+  })
+
   it('links members by MBID in the link order', async () => {
     const group = await members(ids.series.group)
     expect(group.map((row) => [row.relationId, row.albumId])).toEqual([

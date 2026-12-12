@@ -320,6 +320,12 @@ export async function verifyMusicBrainzSeriesPass(
         m.link_run_id is not null as pass_set
       from ${member}
       where m.album_id is not null and m.entity_type in ('release', 'release_group')
+        -- A manual choice asserts membership only. Check its collection item below.
+        and not exists (select from match_decision d
+          where m.link_run_id like 'manual-%' and d.subject_kind='series-member'
+            and d.subject_id='series:'||m.series_id||':'||m.relation_id
+            and d.provider='musicbrainz' and d.step='series-member' and d.action='choose-candidate'
+            and d.chosen_external_id=m.album_id and d.superseded_by_id is null)
         and not exists (select from series_pass_identified i
           where i.id = m.album_id and ${identifiedAlbum})
       union all

@@ -8,6 +8,7 @@ import {
   type ReviewChoice,
 } from '@repo/schemas/find-match'
 import { db } from '@/lib/db'
+import { nativeCollectionId } from '@/lib/media-utils'
 import { ServerError } from '@/lib/error'
 import { matchReviewItem, mediaItem, playlistItem } from '@/schemas/db'
 import { lockLibraryTrackWrites } from './library-write-coordination'
@@ -97,6 +98,10 @@ async function chooseSeriesAlbum(
       ).rows,
     )
   if (!row) throw changed()
+  await tx.execute(sql`insert into playlist(id,name,kind,catalog_provider,catalog_external_id)
+    select ${nativeCollectionId('musicbrainz', row.series_id)},name,'collection','musicbrainz',id
+    from musicbrainz_series where id=${row.series_id} and entity_type in ('release','release_group')
+    on conflict (kind,catalog_provider,catalog_external_id) do nothing`)
   await tx.execute(sql`insert into playlist_item (playlist_id,media_item_id,position,admits_to_library,musicbrainz_series_run_id)
  select id,${targetId},${row.ordinal},false,${runId} from playlist where kind='collection' and catalog_provider='musicbrainz' and catalog_external_id=${row.series_id}
  on conflict do nothing`)

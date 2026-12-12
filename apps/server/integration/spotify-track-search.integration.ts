@@ -781,7 +781,7 @@ it('links an exact catalog result at completion and keeps the saved results', as
     await fixture.transaction((tx) =>
       readSpotifyTrackSearchCandidate(tx, selection),
     ),
-  ).toEqual(providerCandidates[0])
+  ).toEqual({ ...providerCandidates[0], declineReasons: [] })
   await expect(
     fixture.transaction((tx) =>
       readSpotifyTrackSearchCandidate(tx, {

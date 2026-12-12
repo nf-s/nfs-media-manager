@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
 import type { db } from '@/lib/db'
 import { createStableId } from '@/lib/media-utils'
@@ -32,7 +32,11 @@ export async function storeReviewItems(tx: Transaction, items: ReviewItem[]) {
           revision: sql`excluded.revision`,
           observedAt: sql`excluded.observed_at`,
         },
-        setWhere: isNull(matchReviewItem.targetId),
+        // Film aliases follow new provider spellings. The decision keeps the original evidence.
+        setWhere: or(
+          isNull(matchReviewItem.targetId),
+          inArray(matchReviewItem.step, ['film-person', 'film-collection']),
+        ),
       })
   }
 }
