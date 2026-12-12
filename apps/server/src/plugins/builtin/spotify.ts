@@ -21,7 +21,7 @@ import {
   normalizeSpotifyAlbum,
   spotifyAlbumId,
   spotifyJson,
-  spotifyToken,
+  spotifyClientGrant,
   type SpotifyRequest,
 } from '@/lib/spotify-api'
 import { isAcceptedAlbumReference } from '@/lib/album-match-identities'
@@ -97,23 +97,22 @@ async function searchSpotifyAlbums(
     ).albums
 }
 
+function clientCredentials(secrets: Record<string, string>) {
+  const clientId = secrets['clientId']
+  const clientSecret = secrets['clientSecret']
+  if (!clientId?.trim() || !clientSecret?.trim())
+    throw new Error('Spotify client credentials are missing')
+  return { clientId, clientSecret }
+}
+
 export async function spotifyClientToken(
   secrets: Record<string, string>,
   request: SpotifyRequest,
 ) {
-  const clientId = secrets['clientId']
-  const clientSecret = secrets['clientSecret']
-  if (!clientId || !clientSecret)
-    throw new Error('Spotify client credentials are missing')
-  return (
-    await spotifyToken(
-      request,
-      new URLSearchParams({
-        grant_type: 'client_credentials',
-      }),
-      { clientId, clientSecret },
-    )
-  ).access_token
+  const credentials = clientCredentials(secrets)
+  if (request.reuseSpotifyClientToken)
+    return request.reuseSpotifyClientToken(credentials, request)
+  return (await spotifyClientGrant(credentials, request)).access_token
 }
 
 async function hintedSpotifyAlbum(
@@ -163,7 +162,7 @@ export const spotifyPlugin: MediaProviderPlugin = {
     supportsNameLookup: true,
     requireExplicitSelection: true,
     maxItemsPerJob: 1,
-    rateLimit: { maxConcurrent: 1, minTimeMs: 1500 },
+    rateLimit: { maxConcurrent: 1, minTimeMs: 1000 },
     secrets: [
       {
         key: 'clientId',
@@ -194,7 +193,7 @@ export const spotifyPlugin: MediaProviderPlugin = {
     ],
   },
   async testConnection({ secrets, request }) {
-    await spotifyClientToken(secrets, request)
+    await spotifyClientGrant(clientCredentials(secrets), request)
   },
   async searchMatchCandidates(context) {
     if (context.mediaType !== 'album')

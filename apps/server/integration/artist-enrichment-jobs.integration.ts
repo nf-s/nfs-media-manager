@@ -213,6 +213,7 @@ beforeEach(async () => {
   await databaseClient.delete(schema.artist)
   await databaseClient.delete(schema.providerRequestState)
   await databaseClient.delete(schema.providerRequestEvent)
+  await databaseClient.delete(schema.providerSecret)
   await databaseClient
     .insert(schema.artist)
     .values({ id: artistId, name: artistName })

@@ -129,6 +129,37 @@ describe('job summary', () => {
     })
   })
 
+  it('identifies quota exhaustion through a wrapped Spotify error', () => {
+    const summary = summarizeJob(
+      job({
+        provider: 'spotify',
+        logs: [
+          errorLog({
+            name: 'ServerError',
+            message: 'Stopped',
+            causes: [
+              {
+                name: 'ProviderRequestError',
+                message: 'Quota exhausted',
+                stack: null,
+                code: 'rate-limit',
+                diagnostics: {
+                  source: 'provider-response',
+                  httpStatus: 429,
+                  responseReceivedAt: new Date(now).toISOString(),
+                  quotaError: true,
+                  spotifyLimit: 'quota',
+                },
+              },
+            ],
+          }),
+        ],
+      }),
+      state(),
+    )
+    expect(summary.headline).toBe('Spotify quota exhausted')
+  })
+
   it('offers a retry for a cooldown failure once the provider is free', () => {
     expect(
       summarizeJob(

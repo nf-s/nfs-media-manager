@@ -28,6 +28,7 @@ export const ProviderRequestDiagnosticsSchema = z
     httpStatus: z.number().int().min(100).max(599).optional(),
     responseReceivedAt: z.string().datetime().optional(),
     quotaError: z.boolean().optional(),
+    spotifyLimit: z.enum(['burst', 'quota']).optional(),
     retryAfter: z
       .union([
         z.object({ seconds: QuotaHeaderValueSchema }).strict(),
@@ -37,6 +38,15 @@ export const ProviderRequestDiagnosticsSchema = z
     quotaHeaders: ProviderQuotaHeadersSchema.optional(),
   })
   .strict()
+  .refine(
+    (value) =>
+      value.spotifyLimit === undefined ||
+      (value.source === 'provider-response' &&
+        value.httpStatus === 429 &&
+        value.quotaError === (value.spotifyLimit === 'quota')) ||
+      (value.source === 'local-cooldown' && value.spotifyLimit === 'quota'),
+    { message: 'Spotify limit requires a 429 or a local quota hold' },
+  )
   .refine(
     (value) =>
       value.source === 'provider-response'

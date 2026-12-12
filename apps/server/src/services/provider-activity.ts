@@ -14,7 +14,7 @@ import {
 import { JobErrorReviewSchema } from '@repo/schemas/job'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
-import { DAY_MS } from '@/lib/request-policy'
+import { DAY_MS, isSpotifyLimit } from '@/lib/request-policy'
 import { providerTaskCoverageSources } from '@/lib/provider-task-coverage'
 import { listProviderCatalog } from '@/plugins/registry'
 import {
@@ -301,6 +301,11 @@ export async function clearProviderCooldown(
         statusCode: 409,
         message:
           'Provider state changed. Refresh before clearing the cooldown.',
+      })
+    if (isSpotifyLimit(provider, state.lastError))
+      throw new ServerError({
+        statusCode: 409,
+        message: 'Wait for the Spotify request limit to reset.',
       })
     await tx.insert(providerCooldownReset).values({
       id: randomUUID(),

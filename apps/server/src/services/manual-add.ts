@@ -1024,7 +1024,7 @@ function withdrawnReleaseRequest(
   request: MediaPluginTestContext['request'],
   spotifyAlbumId: string,
 ): MediaPluginTestContext['request'] {
-  return (input, init, requestOptions) =>
+  const wrapped: typeof request = (input, init, requestOptions) =>
     request(
       input,
       init,
@@ -1032,6 +1032,7 @@ function withdrawnReleaseRequest(
         ? { ...requestOptions, notFoundOn404: true }
         : requestOptions,
     )
+  return Object.assign(wrapped, request)
 }
 
 export async function addManualMedia(

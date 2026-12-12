@@ -18,8 +18,10 @@ import {
   type SpotifyTrackSearchFreshness,
 } from '@repo/schemas/spotify-track-search'
 import { env } from '@/env'
-import { encryptSecretValue } from '@/lib/crypto'
-import { spotifyPlugin } from '@/plugins/builtin/spotify'
+import { decryptSecretValue, encryptSecretValue } from '@/lib/crypto'
+import { spotifyClientToken, spotifyPlugin } from '@/plugins/builtin/spotify'
+import { createProviderRequest } from '@/services/provider-requests'
+import { invalidateSpotifyClientToken } from '@/services/spotify-client-token'
 import { spotifyTokenFixture } from '@/plugins/builtin/__tests__/fixtures/spotify'
 import * as schema from '@/schemas/db'
 
@@ -31,7 +33,12 @@ const connection = {
   password: env.DATABASE_PASSWORD,
 }
 const admin = new pg.Client({ ...connection, database: env.DATABASE_NAME })
-const pool = new pg.Pool({ ...connection, database })
+const pool = new pg.Pool({
+  ...connection,
+  database,
+  max: 4,
+  connectionTimeoutMillis: 5000,
+})
 const fixture = drizzle(pool, { schema })
 const request = vi.fn<typeof fetch>()
 const userId = 'fixture-owner'
@@ -277,6 +284,90 @@ function mockCandidates(
     Response.json({ tracks: { items, offset: 0 } }),
   )
 }
+
+const credentials = {
+  clientId: 'fixture-client',
+  clientSecret: 'fixture-secret',
+}
+
+it('shares one app grant between concurrent requests and independent searches', async () => {
+  const grant = () =>
+    spotifyClientToken(credentials, createProviderRequest(spotifyPlugin))
+  const grants = await Promise.allSettled(Array.from({ length: 12 }, grant))
+  expect(grants.map((result) => result.status)).toEqual(
+    Array(12).fill('fulfilled'),
+  )
+  const job = await queueOne()
+  await fixture
+    .update(schema.providerRequestState)
+    .set({ nextAllowedAt: new Date(0) })
+  await processQueuedJobs()
+  expect((await getJob(job.id))?.status).toBe('succeeded')
+  expect(
+    request.mock.calls.map(([url]) => new URL(String(url)).pathname),
+  ).toEqual(['/api/token', '/v1/search'])
+  const evidence = await readProviderResponseAttempt({
+    jobId: job.id,
+    attempt: 1,
+  })
+  expect(evidence).toHaveLength(1)
+  expect(JSON.stringify(evidence)).not.toContain(
+    spotifyTokenFixture.access_token,
+  )
+})
+
+it('binds the encrypted app token to both credentials and the returned expiry', async () => {
+  const grant = (values = credentials) =>
+    spotifyClientToken(values, createProviderRequest(spotifyPlugin))
+  request.mockResolvedValueOnce(
+    Response.json({ ...spotifyTokenFixture, expires_in: 0 }),
+  )
+  await expect(grant()).rejects.toThrow(
+    'Spotify returned an invalid token response',
+  )
+  expect(await fixture.$count(schema.providerSecret)).toBe(0)
+  request.mockResolvedValueOnce(
+    Response.json({ ...spotifyTokenFixture, expires_in: 45 }),
+  )
+  await grant()
+  request.mockResolvedValueOnce(
+    Response.json({ ...spotifyTokenFixture, access_token: 'replacement' }),
+  )
+  expect(await grant()).toBe('replacement')
+  expect(await grant()).toBe('replacement')
+  await invalidateSpotifyClientToken(spotifyTokenFixture.access_token)
+  expect(await grant()).toBe('replacement')
+  expect(request).toHaveBeenCalledTimes(3)
+  const changed = { ...credentials, clientSecret: 'rotated' }
+  await grant(changed)
+  await grant({ ...changed, clientId: 'other-app' })
+  expect(request).toHaveBeenCalledTimes(5)
+  const rows = await fixture.select().from(schema.providerSecret)
+  expect(rows).toHaveLength(1)
+  const [row] = rows
+  if (!row) throw new Error('Missing encrypted app grant')
+  expect(JSON.stringify(row)).not.toContain(spotifyTokenFixture.access_token)
+  const saved = decryptSecretValue(row.encryptedValue)
+  expect(saved).not.toContain(spotifyTokenFixture.refresh_token)
+  expect(saved).not.toContain(changed.clientSecret)
+  expect(saved).not.toContain('other-app')
+})
+
+it('evicts a rejected app bearer without retrying or touching the account', async () => {
+  await connectFixtureSpotifyAccount()
+  const live = createProviderRequest(spotifyPlugin)
+  const token = await spotifyClientToken(credentials, live)
+  request.mockResolvedValueOnce(Response.json({}, { status: 401 }))
+  await expect(
+    live('https://api.spotify.com/v1/search', {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+  ).rejects.toMatchObject({ code: 'access-denied' })
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(await fixture.select().from(schema.providerSecret)).toMatchObject([
+    { id: 'fixture-spotify-tokens' },
+  ])
+})
 
 it('queues explicit tracks once across concurrent selections and keeps the batch in Tracks Jobs', async () => {
   const second = 'fixture-second'
@@ -2589,7 +2680,9 @@ it('returns manual matches in one request and keeps direct and legacy results re
   await fixture
     .update(schema.providerRequestState)
     .set({ nextAllowedAt: new Date(0) })
-  mockCandidates(otherEdition)
+  request.mockResolvedValueOnce(
+    Response.json({ tracks: { items: [otherEdition], offset: 0 } }),
+  )
   await processQueuedJobs()
   expect(await getSpotifyTrackSearch(recordingId, userId)).toMatchObject({
     query: 'Older API search',
@@ -2716,7 +2809,7 @@ it('automatically matches one corroborated interactive result and remembers Undo
   })
   expect(await memberTracks()).toMatchObject([{ spotifyTrackId: null }])
   expect(await fixture.select().from(schema.libraryChange)).toHaveLength(1)
-  expect(request).toHaveBeenCalledTimes(4)
+  expect(request).toHaveBeenCalledTimes(3)
 })
 
 it.each([
@@ -2923,7 +3016,7 @@ it('keeps a corroborated recording in review when the owner kept the pair separa
   expect(result.acceptedTrackId).toBeUndefined()
   expect(result.candidates).toMatchObject([{ catalogMediaItemId: catalogId }])
   expect(await memberTracks()).toMatchObject([{ spotifyTrackId: null }])
-  expect(request).toHaveBeenCalledTimes(4)
+  expect(request).toHaveBeenCalledTimes(3)
 })
 
 it('keeps a corroborated album recording in review when it would be matched in place', async () => {
@@ -2980,14 +3073,13 @@ it('shares Spotify cooldown between direct searches and keeps the last result', 
     userId,
   )
   expect(direct.candidates).toEqual([])
-  request.mockImplementationOnce(async () => Response.json(spotifyTokenFixture))
   request.mockImplementationOnce(async () =>
     Response.json({}, { status: 429, headers: { 'retry-after': '60' } }),
   )
   expect((await post('Limited search')).status).toBe(429)
-  expect(request).toHaveBeenCalledTimes(4)
+  expect(request).toHaveBeenCalledTimes(3)
   expect((await post('Search during cooldown')).status).toBe(429)
-  expect(request).toHaveBeenCalledTimes(4)
+  expect(request).toHaveBeenCalledTimes(3)
   expect(
     (await getSpotifyTrackSearch(recordingId, userId)).interactiveResults,
   ).toEqual([direct])
@@ -3039,7 +3131,7 @@ it('keeps interactive responses with the retained recording and restores them on
     { query: 'Earlier search' },
     userId,
   )
-  mockCandidates(catalogTrack)
+  request.mockImplementationOnce(async () => Response.json(searchBody))
   const direct = await searchSpotifyTrackInRequest(
     trackId,
     { query: 'Current search' },
@@ -3092,7 +3184,7 @@ it('keeps interactive responses with the retained recording and restores them on
     normalizedData: { acceptedTrackId: targetId },
   })
   expect(await fixture.select().from(schema.scrapeJob)).toHaveLength(0)
-  expect(request).toHaveBeenCalledTimes(4)
+  expect(request).toHaveBeenCalledTimes(3)
 })
 
 it('accepts an explicit market over the API when only app credentials are configured', async () => {
@@ -3137,7 +3229,9 @@ it('accepts an explicit market over the API when only app credentials are config
   expect(await getSpotifyTrackSearch(recordingId, userId)).toMatchObject({
     job: { jobId: retried.id, status: 'succeeded', matchMethod: 'automatic' },
   })
-  expect(await fixture.select().from(schema.providerSecret)).toHaveLength(0)
+  expect(await fixture.select().from(schema.providerSecret)).toMatchObject([
+    { provider: 'spotify-client-credentials', key: 'token' },
+  ])
 })
 
 it('keeps the configured market ahead of the requested fallback', async () => {

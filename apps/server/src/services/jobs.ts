@@ -1496,6 +1496,7 @@ async function runClaimedJob(
         usedLiveRequest = true
         return liveRequest(...args)
       }
+      Object.assign(request, liveRequest)
       if (
         plugin.manifest.id === 'spotify' &&
         nextJob.options.batchId &&

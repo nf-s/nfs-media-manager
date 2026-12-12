@@ -154,6 +154,18 @@ export function summarizeJob(
       actions: [...findMatch, ...retry],
     }
   if (job.status === 'failed' && code !== null) {
+    const quota =
+      failure &&
+      [failure.error, ...failure.error.causes].some(
+        (entry) => entry.diagnostics?.spotifyLimit === 'quota',
+      )
+    if (quota)
+      return {
+        headline: 'Spotify quota exhausted',
+        code,
+        retryAt,
+        actions: cooling ? ['open-provider'] : [...retry, 'open-provider'],
+      }
     const actions: JobSummaryAction[] =
       code === 'access-denied'
         ? [credentialAction(job), ...(state?.halted ? [] : retry)]

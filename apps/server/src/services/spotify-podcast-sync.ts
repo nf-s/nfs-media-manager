@@ -524,8 +524,8 @@ type ChunkOptions = { maxSteps?: number; budgetMs?: number }
 /**
  * One sync job: reads pages from the saved checkpoint until the run completes
  * or the chunk limit is reached. `continue` asks the job system to queue a
- * follow-on job. A rate limit or cooldown pauses the run for the schedule to
- * resume; any other failure ends the job.
+ * follow-on job. The schedule resumes a paused run after a burst limit or
+ * ordinary cooldown. Quota exhaustion and other failures end the job.
  */
 export async function runSpotifyPodcastSyncJob(
   context: LastfmSyncJobContext & { jobId?: string },
@@ -626,6 +626,7 @@ export async function runSpotifyPodcastSyncJob(
     if (!(await context.isActive())) return { outcome: 'stopped' }
     if (
       error instanceof ProviderRequestError &&
+      error.diagnostics?.spotifyLimit !== 'quota' &&
       (error.code === 'rate-limit' || error.code === 'cooldown')
     ) {
       const resumeAfter = new Date(

@@ -121,8 +121,8 @@ const PLAYBACK_ACCESS: AccountAccess = {
   missing: 'Spotify playback permission is missing',
 }
 
-function unavailable(message: string) {
-  return new ServerError({ statusCode: 422, message })
+function unavailable(message: string, cause?: ProviderRequestError) {
+  return new ServerError({ statusCode: 422, message, cause })
 }
 
 function hasScopes(granted: string | undefined, required: readonly string[]) {
@@ -260,6 +260,7 @@ export async function spotifyOperation<T>(
       error instanceof ProviderRequestError
         ? error.message
         : 'Spotify request failed or returned invalid data. No further requests were made; review provider status before retrying.',
+      error instanceof ProviderRequestError ? error : undefined,
     )
   }
 }

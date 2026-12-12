@@ -3,7 +3,7 @@ import pg from 'pg'
 import { and, eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
-import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import {
   AlbumCollectionQuerySchema,
   QueueAlbumCollectionSpotifyJobsSchema,
@@ -259,6 +259,10 @@ beforeAll(async () => {
   )
 })
 
+beforeEach(async () => {
+  await fixture.delete(schema.providerSecret)
+})
+
 afterAll(async () => {
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
@@ -508,9 +512,7 @@ it('queues the reviewed scope across pages and preserves identity safeguards at 
   expect(paths).toEqual([
     '/api/token',
     '/v1/search',
-    '/api/token',
     '/v1/search',
-    '/api/token',
     '/v1/search',
     `/v1/albums/${matchedAlbum.id}`,
   ])

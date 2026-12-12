@@ -3,7 +3,7 @@ import {
   ProviderRequestError,
   type MediaPluginScrapeContext,
 } from '@repo/media-plugin-sdk'
-import { spotifyPlugin } from '../spotify'
+import { spotifyClientToken, spotifyPlugin } from '../spotify'
 import {
   normalizeSpotifyAlbum,
   spotifyAlbumId as parseId,
@@ -36,6 +36,30 @@ function scrape(input: MediaPluginScrapeContext) {
 }
 
 describe('Spotify read-only album adapter', () => {
+  it('uses the shared grant only for configured live reads and tests credentials afresh', async () => {
+    const { secrets } = context([])
+    const reuseSpotifyClientToken = vi.fn(async () => 'shared-app-token')
+    const request = Object.assign(
+      vi.fn(async () => Response.json(spotifyTokenFixture)),
+      { reuseSpotifyClientToken },
+    )
+    await expect(
+      spotifyClientToken({ ...secrets, clientSecret: ' ' }, request),
+    ).rejects.toThrow('Spotify client credentials are missing')
+    expect(reuseSpotifyClientToken).not.toHaveBeenCalled()
+    expect(await spotifyClientToken(secrets, request)).toBe('shared-app-token')
+    expect(request).not.toHaveBeenCalled()
+    if (!spotifyPlugin.testConnection)
+      throw new Error('Expected connection test')
+    await spotifyPlugin.testConnection({ secrets, request })
+    expect(reuseSpotifyClientToken).toHaveBeenCalledTimes(1)
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(spotifyPlugin.manifest.rateLimit).toMatchObject({
+      maxConcurrent: 1,
+      minTimeMs: 1000,
+    })
+  })
+
   it('preserves track-level artist credits independently of album artists', () => {
     const album = spotifyAlbumFixture()
     const result = normalizeSpotifyAlbum({

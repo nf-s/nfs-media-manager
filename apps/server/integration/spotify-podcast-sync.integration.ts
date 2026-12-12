@@ -192,6 +192,7 @@ const api: {
   /** Answers this numbered API request with `failStatus`; a 429 carries Retry-After. */
   failAt: number
   failStatus: number
+  quota?: boolean
   apiRequests: number
   before: typeof idle
 } = {
@@ -276,7 +277,13 @@ async function fakeSpotify(input: Parameters<typeof fetch>[0]) {
   if (api.apiRequests === api.failAt)
     return api.failStatus === 429
       ? Response.json(
-          { error: { status: 429, message: 'API rate limit exceeded' } },
+          {
+            error: {
+              status: 429,
+              message: 'API rate limit exceeded',
+              reason: api.quota ? 'QUOTA_EXCEEDED' : undefined,
+            },
+          },
           { status: 429, headers: { 'Retry-After': '120' } },
         )
       : Response.json(
@@ -419,6 +426,7 @@ beforeEach(async () => {
     listedTotal: null,
     failAt: 0,
     failStatus: 500,
+    quota: false,
     apiRequests: 0,
     before: idle,
   })
@@ -822,6 +830,29 @@ describe('Spotify podcast sync jobs with offline HTTP and a temporary database',
     // The run continues at the second episode page; nothing is read twice.
     expect(apiCalls()[0]).toBe(`shows/${KITCHEN}@2`)
     expect(apiCalls().some((call) => call.startsWith('me/shows'))).toBe(false)
+  })
+
+  it('keeps podcast progress and does not schedule another attempt after quota exhaustion', async () => {
+    const { queueDueSpotifyPodcastSync } =
+      await import('@/services/spotify-podcast-sync-jobs')
+    api.failAt = 4
+    api.failStatus = 429
+    api.quota = true
+    expect(await syncToEnd()).toMatchObject({
+      state: 'failed',
+      storedItems: 2,
+      nextScheduledAt: null,
+      resumeAfter: null,
+      errorMessage: 'Spotify quota exhausted (HTTP 429)',
+    })
+    const jobs = await syncJobs()
+    expect(jobs.at(-1)?.status).toBe('failed')
+    const { getJob } = await import('@/services/jobs')
+    const job = await getJob(jobs.at(-1)?.id ?? '')
+    expect(job?.summary?.headline).toBe('Spotify quota exhausted')
+    await clearProviderState()
+    expect(await queueDueSpotifyPodcastSync(Date.now() + 86400000)).toBe(false)
+    expect(api.apiRequests).toBe(4)
   })
 
   it('halts Spotify and fails the run when Spotify rejects the token', async () => {

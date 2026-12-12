@@ -863,7 +863,11 @@ function nextOrigin(saved: SavedPlayback, journal: ConnectJournal) {
 function providerErrorDelay(error: unknown) {
   if (isProviderItemNotFoundError(error)) return null
   if (error instanceof ProviderRequestError) {
-    if (error.code === 'access-denied') return null
+    if (
+      error.code === 'access-denied' ||
+      error.diagnostics?.spotifyLimit === 'quota'
+    )
+      return null
     if (error.retryAt !== null)
       return Math.max(NEXT_CHECK_MS, error.retryAt - Date.now())
   }

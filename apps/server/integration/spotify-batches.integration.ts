@@ -3,7 +3,7 @@ import pg from 'pg'
 import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
-import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { QueueAlbumSelectionSchema } from '@repo/schemas/album-selection'
 import { SPOTIFY_TRACK_SEARCH_TASK } from '@repo/schemas/spotify-track-search'
 import { env } from '@/env'
@@ -78,6 +78,10 @@ beforeAll(async () => {
     email: 'owner@example.test',
   })
   await fixture.insert(schema.artist).values(artist)
+})
+
+beforeEach(async () => {
+  await fixture.delete(schema.providerSecret)
 })
 
 afterAll(async () => {

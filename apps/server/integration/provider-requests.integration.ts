@@ -29,6 +29,7 @@ import { encryptSecretValue } from '@/lib/crypto'
 import * as schema from '@/schemas/db'
 import { mdblistPlugin } from '@/plugins/builtin/mdblist'
 import { soundchartsPlugin } from '@/plugins/builtin/soundcharts'
+import { spotifyPlugin } from '@/plugins/builtin/spotify'
 
 // Keep explicit test connection settings isolated from local application overrides.
 vi.mock('@/lib/load-workspace-env', () => ({ loadWorkspaceEnv: () => {} }))
@@ -96,6 +97,13 @@ vi.mock('@/plugins/registry', () => ({
     {
       ...quotaPlugin.manifest,
       id: 'quota-fixture',
+      surface: 'provider',
+      supportsScrape: true,
+      supportsLegacyImport: false,
+      pluginPath: null,
+    },
+    {
+      ...spotifyPlugin.manifest,
       surface: 'provider',
       supportsScrape: true,
       supportsLegacyImport: false,
@@ -182,6 +190,79 @@ function delayReservationResult() {
 
 describe('provider request dispatch timing', () => {
   afterEach(() => vi.restoreAllMocks())
+
+  it('spaces Spotify starts across callers and counts only dispatched attempts', async () => {
+    const { createProviderRequest, getProviderSafety } =
+      await import('@/services/provider-requests')
+    const starts: number[] = []
+    let active = 0
+    let peak = 0
+    fetchMock.mockImplementation(async () => {
+      starts.push(Date.now())
+      peak = Math.max(peak, ++active)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      active -= 1
+      return Response.json({})
+    })
+    await Promise.all(
+      Array.from({ length: 4 }, () =>
+        createProviderRequest(spotifyPlugin)(
+          'https://api.spotify.com/v1/search?q=synthetic',
+        ),
+      ),
+    )
+    expect(peak).toBe(1)
+    expect(starts).toHaveLength(4)
+    const events = await databaseClient
+      .select()
+      .from(schema.providerRequestEvent)
+      .orderBy(schema.providerRequestEvent.requestedAt)
+    expect(events).toHaveLength(starts.length)
+    const recorded = events.map((event) => event.requestedAt.getTime())
+    for (const [index, start] of recorded.entries()) {
+      const previous = recorded[index - 1]
+      if (previous !== undefined)
+        expect(start - previous).toBeGreaterThanOrEqual(1000)
+      expect(start).toBeLessThanOrEqual(starts[index] ?? 0)
+    }
+    expect(await getProviderSafety('spotify')).toMatchObject({
+      requestsLastHour: 4,
+      cooldownUntil: null,
+    })
+  })
+
+  it.each([
+    ['QUOTA_EXCEEDED', 'Spotify quota exhausted'],
+    [undefined, 'Provider rate limit reached'],
+  ])(
+    'prevents a manual reset from resuming Spotify before Retry-After (%s)',
+    async (reason, message) => {
+      const { createProviderRequest, getProviderSafety } =
+        await import('@/services/provider-requests')
+      const { clearProviderCooldown } =
+        await import('@/services/provider-activity')
+      fetchMock.mockResolvedValueOnce(
+        Response.json(
+          { error: { reason } },
+          { status: 429, headers: { 'retry-after': '1800' } },
+        ),
+      )
+      const request = createProviderRequest(spotifyPlugin)
+      await expect(
+        request('https://api.spotify.com/v1/search'),
+      ).rejects.toMatchObject({ code: 'rate-limit' })
+      const status = await getProviderSafety('spotify')
+      expect(status.lastError).toContain(message)
+      await expect(
+        clearProviderCooldown('spotify', status.cooldownUntil ?? '', null),
+      ).rejects.toThrow('Wait for the Spotify request limit to reset.')
+      await expect(
+        request('https://api.spotify.com/v1/albums'),
+      ).rejects.toMatchObject({ code: 'cooldown' })
+      expect(fetchMock).toHaveBeenCalledOnce()
+      expect(await getProviderSafety('spotify')).toEqual(status)
+    },
+  )
 
   it('does not await an activity callback after reserving', async () => {
     const { createProviderRequest } =
@@ -2907,6 +2988,33 @@ describe('persistent provider request safety', () => {
       plugin.manifest.rateLimit.minTimeMs = minTimeMs
     }
   })
+  it('requests a fresh app grant after re-saving Spotify credentials', async () => {
+    const { updateProviderSecrets } = await import('@/services/providers')
+    const { createProviderRequest } =
+      await import('@/services/provider-requests')
+    const { spotifyClientToken } = await import('@/plugins/builtin/spotify')
+    const credentials = {
+      clientId: 'fixture-client',
+      clientSecret: 'fixture-value',
+    }
+    const grant = () =>
+      spotifyClientToken(credentials, createProviderRequest(spotifyPlugin))
+    fetchMock.mockImplementation(async () =>
+      Response.json({
+        access_token: 'fixture-grant',
+        token_type: 'Bearer',
+        expires_in: 3600,
+      }),
+    )
+    await updateProviderSecrets('spotify', credentials, null)
+    await grant()
+    await grant()
+    expect(fetchMock).toHaveBeenCalledOnce()
+    await updateProviderSecrets('spotify', credentials, null)
+    await grant()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
   it('an explicit credential change never clears quota cooldowns', async () => {
     const { clearProviderAccessHalt, getProviderSafety } =
       await import('@/services/provider-requests')

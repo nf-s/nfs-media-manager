@@ -331,13 +331,14 @@ async function runSavedVerification(
     beginResponseCapture: capture('artist', artistId),
   })
   let providerAnswered = false
+  const checkedRequest: typeof request = async (...parameters) => {
+    const response = await request(...parameters)
+    providerAnswered = true
+    return response
+  }
   const result = await verifySavedArtistRecordings(provider, name, profile, {
     secrets,
-    request: async (...parameters) => {
-      const response = await request(...parameters)
-      providerAnswered = true
-      return response
-    },
+    request: Object.assign(checkedRequest, request),
     recordDiagnostic: diagnostics.recordDiagnostic,
     ...(provider === 'spotify'
       ? {

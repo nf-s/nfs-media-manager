@@ -110,6 +110,7 @@ beforeEach(async () => {
   await databaseClient.delete(schema.mediaItem)
   await databaseClient.delete(schema.providerRequestState)
   await databaseClient.delete(schema.providerRequestEvent)
+  await databaseClient.delete(schema.providerSecret)
 })
 afterAll(async () => {
   await pool.end()

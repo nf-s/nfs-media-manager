@@ -358,12 +358,21 @@ export const SpotifyTokenSchema = z.object({
   scope: z.string().optional(),
 })
 type Request = MediaPluginTestContext['request']
+export type SpotifyClientCredentials = {
+  clientId: string
+  clientSecret: string
+}
 type ReadCatalogItem = (
   url: URL,
   options?: { notFoundOn404?: boolean },
 ) => Promise<Response>
 
 export type SpotifyRequest = Request & {
+  /** Only live requests have access to the server's encrypted app grant. */
+  reuseSpotifyClientToken?: (
+    credentials: SpotifyClientCredentials,
+    request: SpotifyRequest,
+  ) => Promise<string>
   /** Installed only by queued jobs. A shared result needs no token exchange. */
   spotifyBatch?: (read: ReadCatalogItem) => ReadCatalogItem
 }
@@ -412,7 +421,7 @@ export function spotifyAuthorization(
 export async function spotifyToken(
   request: SpotifyRequest,
   body: URLSearchParams,
-  credentials?: { clientId: string; clientSecret: string },
+  credentials?: SpotifyClientCredentials,
 ) {
   const response = await request('https://accounts.spotify.com/api/token', {
     method: 'POST',
@@ -438,6 +447,17 @@ export async function spotifyToken(
   if (!parsed.success)
     throw new Error('Spotify returned an invalid token response')
   return parsed.data
+}
+
+export function spotifyClientGrant(
+  credentials: SpotifyClientCredentials,
+  request: SpotifyRequest,
+) {
+  return spotifyToken(
+    request,
+    new URLSearchParams({ grant_type: 'client_credentials' }),
+    credentials,
+  )
 }
 
 export async function spotifyJson(

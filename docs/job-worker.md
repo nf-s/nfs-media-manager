@@ -61,6 +61,42 @@ The [MusicBrainz series pass](musicbrainz-series-pass.md) task (`musicbrainz-loc
 
 The similar-albums tasks (SIMILAR-13 in [ISRC and TIDAL](requirements/isrc-and-tidal.md#similar-albums-from-lists)) are also MusicBrainz tasks run in the request with no provider requests: `collection-similarity-lists`, which `collection-similarity:lists apply` runs in-process to weigh every album collection, and `collection-similar`, which ranks one album's similar albums in the request that opens its Lists source.
 
+### Spotify request pacing
+
+Spotify requests share one slot across workers. Starts are at least 1,000 ms
+apart, including token requests. Searches using client credentials share an
+encrypted app token until 60 seconds before its reported expiry. A change to
+either credential requires a new grant. Connected accounts keep separate
+grants. Testing the connection still checks the credentials with Spotify.
+
+The [concurrent grant test](../apps/server/integration/spotify-track-search.integration.ts)
+starts 12 callers with four database connections. Waiting on a blocking
+transaction lock exhausted the pool before the first caller could reserve a
+request. Waiting callers now release their connection between lock attempts.
+
+The [Personal API](https://developer.spotify.com/personal/documentation/web-api/concepts/rate-limits-personal)
+uses HTTP 429 for both bursts and exhausted quota. The gate waits at least
+60 seconds and respects a longer `Retry-After`. The server refuses **Clear
+cooldown** until the hold ends. After a cooldown the gate spaces starts by at
+least 1,500 ms for 15 minutes. The recovery period is a local precaution.
+
+A response with `error.reason` equal to `QUOTA_EXCEEDED` stops the affected
+operation without automatic retry. Spotify does not publish its shared quota
+groups, so the hold covers Spotify across the app.
+Without a usable reset time the usual minimum cooldown applies.
+The provider status API exposes the reason, deadline and hourly count in
+`safety.lastError`, `safety.cooldownUntil` and `safety.requestsLastHour`.
+The Providers overview counts requests over 24 hours. Job diagnostics record
+`spotifyLimit` (`quota` or `burst`) and the supplied retry time.
+
+For an ordinary workload, count `spotify.request` events by operation and
+status. Divide the number of 429s of each kind by total attempts. Sort by
+`startedAtMs` across operations, subtract consecutive starts to measure
+spacing, and compare with `spacingMs` (the minimum), `gateWaitMs` (time
+from gate entry to dispatch) and `cooldownMs` (applied hold after a 429).
+Include idle periods separately when comparing active selections. A batch's
+`items` counts requested IDs. A reused response adds no dispatch event.
+
 ### Spotify catalog batches
 
 When an explicit Metadata selection queues several Spotify jobs, the first

@@ -4,7 +4,7 @@ import pg from 'pg'
 import { and, eq, isNotNull, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
-import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import type { JsonValue } from '@repo/media-plugin-sdk'
 import {
   DIRECT_PROVIDER_RESPONSE_SOURCE,
@@ -197,6 +197,10 @@ beforeAll(async () => {
     email: 'owner@example.test',
   })
 })
+beforeEach(async () => {
+  await fixture.delete(schema.providerSecret)
+})
+
 afterAll(async () => {
   await pool.end()
   if (created) await admin.query(`drop database ${database}`)
@@ -354,10 +358,7 @@ it('resolves the artist, retains pages and relationships, resumes once and serve
       const url = new URL(String(input))
       return [url.pathname, url.searchParams.get('offset')]
     }),
-  ).toEqual([
-    ['/api/token', null],
-    [listingPath, '2'],
-  ])
+  ).toEqual([[listingPath, '2']])
   expect(
     await fixture.$count(
       schema.mediaItem,
@@ -798,7 +799,7 @@ it('reads a fresh first page after a continuation proves the saved one is stale'
   expect(headReads).toBe(2)
   expect(
     request.mock.calls.map(([input]) => new URL(String(input)).pathname),
-  ).toEqual(['/api/token', path])
+  ).toEqual([path])
   expect(
     await fixture.$count(
       schema.track,

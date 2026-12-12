@@ -48,13 +48,23 @@ import {
   hasProviderQuotaError,
   fixedRequestWindow,
   unsignedHeaderInteger,
+  SPOTIFY_QUOTA_ERROR,
+  PROVIDER_RATE_LIMIT_ERROR,
+  isSpotifyLimit,
+  spotifyQuotaExceeded,
+  requestSpacingMs,
 } from '@/lib/request-policy'
+import { writeRequestLog, spotifyRequestKind } from '@/lib/request-log'
 import {
   sonosControlPath,
   sonosRateLimit,
   type SonosRateLimit,
 } from '@/lib/sonos-rate-limit'
 import { logSonosRateLimit } from '@/lib/sonos-request-log'
+import {
+  invalidateSpotifyClientToken,
+  reuseSpotifyClientToken,
+} from './spotify-client-token'
 import {
   findRetryProviderResponse,
   hasJobRetryResponses,
@@ -124,6 +134,7 @@ export async function getProviderBudgetStatus(
 
 type ReadyReservation = {
   kind: 'ready'
+  spacingMs: number
   token: string
   reservedAt: number
   dispatchBefore: number
@@ -367,7 +378,7 @@ async function reserve(
         kind: 'blocked',
         source: 'local-cooldown',
         until: state.cooldownUntil.getTime(),
-        reason: 'Provider cooldown is active',
+        reason: cooldownReason(provider, state.lastError),
       }
     const requestClass = method.toUpperCase() === 'GET' ? 'read' : 'write'
     const fixedWindow = plugin.manifest.rateLimit.fixedWindow
@@ -442,12 +453,16 @@ async function reserve(
           state.leaseUntil.getTime() - now,
         ),
       }
+    const spacingMs = requestSpacingMs(
+      provider,
+      plugin.manifest.rateLimit.minTimeMs,
+      state.cooldownUntil,
+      now,
+    )
     // An expired dispatch lock may belong to a process that sent its request
     // but never persisted the start time. Do not reclaim it with stale spacing.
     const abandonedSpacing = state.leaseId
-      ? (state.leaseUntil?.getTime() ?? 0) +
-        plugin.manifest.rateLimit.minTimeMs -
-        now
+      ? (state.leaseUntil?.getTime() ?? 0) + spacingMs - now
       : 0
     if (abandonedSpacing > 0)
       return { kind: 'wait', ms: Math.min(abandonedSpacing, 1000) }
@@ -488,7 +503,7 @@ async function reserve(
         // Configurable budgets use the event log. Only hard hourly limits
         // need the rolling cache on the provider state row.
         requests: budget ? [...budget.recent, now] : [],
-        nextAllowedAt: new Date(now + plugin.manifest.rateLimit.minTimeMs),
+        nextAllowedAt: new Date(now + spacingMs),
         // Concurrent providers also hold this lock until actual dispatch pacing
         // is durable; their in-flight slots remain in requestLeases afterwards.
         leaseId: paced ? null : token,
@@ -499,7 +514,7 @@ async function reserve(
         updatedAt: new Date(),
       })
       .where(eq(providerRequestState.provider, provider))
-    return { kind: 'ready', token, reservedAt: now, dispatchBefore }
+    return { kind: 'ready', token, reservedAt: now, dispatchBefore, spacingMs }
   })
 }
 
@@ -528,6 +543,18 @@ function expiredReservation() {
   )
 }
 
+function cooldownReason(provider: string, lastError: string | null) {
+  return provider === 'spotify' && lastError === SPOTIFY_QUOTA_ERROR
+    ? SPOTIFY_QUOTA_ERROR
+    : 'Provider cooldown is active'
+}
+
+function cooldownDiagnostics(reason: string): ProviderRequestDiagnostics {
+  return reason === SPOTIFY_QUOTA_ERROR
+    ? { source: 'local-cooldown', spotifyLimit: 'quota' }
+    : { source: 'local-cooldown' }
+}
+
 /** The provider's request state; throws while access is halted or cooling down. */
 async function openProviderState(provider: string) {
   const [state] = await db
@@ -542,14 +569,16 @@ async function openProviderState(provider: string) {
       true,
       { diagnostics: { source: 'local-access-halt' } },
     )
-  if (state?.cooldownUntil && state.cooldownUntil.getTime() > Date.now())
+  if (state?.cooldownUntil && state.cooldownUntil.getTime() > Date.now()) {
+    const reason = cooldownReason(provider, state.lastError)
     throw new ProviderRequestError(
-      `Provider cooldown is active. Retry after ${state.cooldownUntil.toISOString()}.`,
+      `${reason}. Retry after ${state.cooldownUntil.toISOString()}.`,
       'cooldown',
       state.cooldownUntil.getTime(),
       true,
-      { diagnostics: { source: 'local-cooldown' } },
+      { diagnostics: cooldownDiagnostics(reason) },
     )
+  }
   return state
 }
 
@@ -607,7 +636,7 @@ async function recordDispatch(
         nextAllowedAt: new Date(
           Math.max(
             state.nextAllowedAt?.getTime() ?? 0,
-            startedAt + plugin.manifest.rateLimit.minTimeMs,
+            startedAt + reservation.spacingMs,
           ),
         ),
         ...(plugin.manifest.rateLimit.concurrentRequests
@@ -699,7 +728,11 @@ async function recordFailure(
           state.halted ||
           (error instanceof ProviderRequestError &&
             error.code === 'access-denied'),
-        cooldownUntil,
+        // Spotify uses the last deadline for recovery spacing even if the
+        // next request times out. Report only an active hold to the caller.
+        cooldownUntil:
+          cooldownUntil ??
+          (provider === 'spotify' ? state.cooldownUntil : null),
         ...(requestBackoff
           ? {
               nextAllowedAt: new Date(
@@ -708,9 +741,11 @@ async function recordFailure(
             }
           : {}),
         lastError:
-          error instanceof ProviderRequestError
-            ? error.message
-            : 'Provider execution failed',
+          existing > now && isSpotifyLimit(provider, state.lastError)
+            ? state.lastError
+            : error instanceof ProviderRequestError
+              ? error.message
+              : 'Provider execution failed',
         updatedAt: new Date(),
       })
       .where(eq(providerRequestState.provider, provider))
@@ -999,7 +1034,7 @@ export function createDirectProviderRequest(
         const errorBackoff = limits.errorBackoffMs ?? 60000
         throw new ProviderRequestError(
           limited
-            ? 'Provider rate limit reached (HTTP 429)'
+            ? PROVIDER_RATE_LIMIT_ERROR
             : `Provider request failed (HTTP ${response.status})`,
           limited
             ? 'rate-limit'
@@ -1200,6 +1235,7 @@ export function createProviderRequest(
       )
     const pending = retryPolicy?.pending
     if (pending && Date.now() >= pending.retryBefore) await expireRetry(pending)
+    const gateEnteredAt = Date.now()
     let reservation = await reserve(
       plugin,
       init?.method ?? 'GET',
@@ -1234,10 +1270,18 @@ export function createProviderRequest(
         reservation.until === null ? 'access-denied' : 'cooldown',
         reservation.until,
         true,
-        { diagnostics: { source: reservation.source } },
+        {
+          diagnostics:
+            reservation.source === 'local-cooldown'
+              ? cooldownDiagnostics(reservation.reason)
+              : { source: reservation.source },
+        },
       )
     const token = reservation.token
     const reservedAt = reservation.reservedAt
+    const spacingMs = reservation.spacingMs
+    let spotifyLimit: ProviderRequestDiagnostics['spotifyLimit']
+    let cooldownMs: number | undefined
     let requestStartedAt: number | undefined
     let remoteAccountingComplete = false
     let transient: TransientFailure | undefined
@@ -1361,7 +1405,10 @@ export function createProviderRequest(
       const captureConfigured = configuration.beginResponseCapture !== undefined
       const recordingResponse = finishCapture !== undefined
       let errorBody: CapturedProviderBody | undefined
-      const inspectDenial = response.status === 403 && jsonResponse
+      const spotify429 =
+        response.status === 429 && plugin.manifest.id === 'spotify'
+      const inspectDenial =
+        (response.status === 403 && jsonResponse) || spotify429
       const captureErrorBody = () => {
         const captureTimeout = AbortSignal.timeout(
           ERROR_BODY_CAPTURE_TIMEOUT_MS,
@@ -1395,8 +1442,7 @@ export function createProviderRequest(
           throw error
         }
       } else if (inspectDenial) {
-        // A structured quota denial is the only failed response that needs its
-        // body classified before persisting provider safety.
+        // Reuse the bounded evidence read for denials whose reason determines policy.
         errorBody = await captureErrorBody()
         if (
           errorBody.state === 'captured' &&
@@ -1407,7 +1453,14 @@ export function createProviderRequest(
       }
       let apiLimit = false
       let privatePlaylist = false
-      if (jsonResponse && (response.ok || response.status === 403)) {
+      if (spotify429) {
+        spotifyLimit = 'burst'
+        try {
+          if (spotifyQuotaExceeded(JSON.parse(body))) spotifyLimit = 'quota'
+        } catch {
+          // An absent or malformed reason still triggers the normal 429 hold.
+        }
+      } else if (jsonResponse && (response.ok || response.status === 403)) {
         try {
           const payload: unknown = JSON.parse(body)
           apiLimit = hasProviderQuotaError(payload, response.ok)
@@ -1439,8 +1492,12 @@ export function createProviderRequest(
         const diagnostics = responseDiagnostics(
           response,
           responseReceivedAt,
-          apiLimit || transientQuota || soundchartsQuotaExhausted,
+          apiLimit ||
+            transientQuota ||
+            soundchartsQuotaExhausted ||
+            spotifyLimit === 'quota',
         )
+        if (spotifyLimit) diagnostics.spotifyLimit = spotifyLimit
         const attachEvidence = (error: Error) => {
           retainResponseEvidence = async () => {
             const evidenceBody =
@@ -1611,15 +1668,17 @@ export function createProviderRequest(
               ? retryAfterTime(retryAfter, responseReceivedAt, errorBackoff)
               : null))
         const error = new ProviderRequestError(
-          creditsExhausted
-            ? 'Provider credits exhausted (HTTP 402)'
-            : soundchartsQuotaExhausted
-              ? 'Soundcharts catalogue quota exhausted (HTTP 429)'
-              : limited
-                ? response.status === 429
-                  ? 'Provider rate limit reached (HTTP 429)'
-                  : `Provider quota error (HTTP ${response.status})`
-                : `Provider request failed (HTTP ${response.status})`,
+          spotifyLimit === 'quota'
+            ? SPOTIFY_QUOTA_ERROR
+            : creditsExhausted
+              ? 'Provider credits exhausted (HTTP 402)'
+              : soundchartsQuotaExhausted
+                ? 'Soundcharts catalogue quota exhausted (HTTP 429)'
+                : limited
+                  ? response.status === 429
+                    ? PROVIDER_RATE_LIMIT_ERROR
+                    : `Provider quota error (HTTP ${response.status})`
+                  : `Provider request failed (HTTP ${response.status})`,
           limited ? 'rate-limit' : denied ? 'access-denied' : 'request-failed',
           until,
           false,
@@ -1680,13 +1739,31 @@ export function createProviderRequest(
       const recording = recordFailure(plugin, safe, transient?.disposition)
       if (transient?.disposition !== 'retry')
         configuration.onFinalFailure?.(ownCooldown(recording))
-      await recording
+      const recordedFailure = await recording
+      if (
+        spotifyLimit &&
+        recordedFailure?.cooldownUntil &&
+        archiveResponse.receivedAt
+      )
+        cooldownMs =
+          recordedFailure.cooldownUntil - Date.parse(archiveResponse.receivedAt)
       await retainResponseEvidence?.()
       await capture(
         { state: 'unavailable', reason: 'transport-error' },
         false,
         pairedError,
       )
+      if (
+        plugin.manifest.id === 'spotify' &&
+        safe.diagnostics?.httpStatus === 401
+      ) {
+        const bearer = new Headers(init?.headers)
+          .get('authorization')
+          ?.match(/^Bearer (.+)$/i)?.[1]
+        // A cache failure must not replace the access halt and its evidence.
+        if (bearer)
+          await invalidateSpotifyClientToken(bearer).catch(() => undefined)
+      }
       const recorded = new ProviderRequestError(
         safe.message,
         safe.code,
@@ -1702,6 +1779,17 @@ export function createProviderRequest(
         }
       throw recorded
     } finally {
+      if (plugin.manifest.id === 'spotify' && requestStartedAt !== undefined) {
+        writeRequestLog({
+          event: 'spotify.request',
+          ...spotifyRequestKind(url),
+          startedAtMs: requestStartedAt,
+          gateWaitMs: Math.max(0, requestStartedAt - gateEnteredAt),
+          spacingMs,
+          status: archiveResponse.status,
+          ...(spotifyLimit ? { limit: spotifyLimit, cooldownMs } : {}),
+        })
+      }
       if (pacedFromReservation(plugin) && transport === null)
         // One statement frees this request's slot without locking the row
         // across round trips; pacing was set when it was reserved.
@@ -1748,8 +1836,7 @@ export function createProviderRequest(
                       nextAllowedAt: new Date(
                         Math.max(
                           state.nextAllowedAt?.getTime() ?? 0,
-                          requestStartedAt +
-                            plugin.manifest.rateLimit.minTimeMs,
+                          requestStartedAt + spacingMs,
                         ),
                       ),
                     }),
@@ -1767,7 +1854,7 @@ export function createProviderRequest(
     }
   }
   const onRetry = configuration.onRetry
-  return async (...args) => {
+  const request: MediaPluginTestContext['request'] = async (...args) => {
     const [, init] = args
     const retryEnabled =
       onRetry !== undefined &&
@@ -1794,4 +1881,7 @@ export function createProviderRequest(
       }
     }
   }
+  if (plugin.manifest.id === 'spotify')
+    Object.assign(request, { reuseSpotifyClientToken })
+  return request
 }

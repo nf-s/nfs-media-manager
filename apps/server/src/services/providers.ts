@@ -19,6 +19,7 @@ import { ServerError } from '@/lib/error'
 import { FAILURE_COOLDOWN_MS } from '@/lib/request-policy'
 import { providerTaskLimits } from '@/lib/provider-task-coverage'
 import { ProviderRequestError } from '@repo/media-plugin-sdk'
+import { clearSpotifyClientToken } from './spotify-client-token'
 import {
   clearProviderAccessHalt,
   createProviderRequest,
@@ -258,6 +259,8 @@ export async function updateProviderSecrets(
     }
   }
 
+  if (providerId === 'spotify' && entries.length)
+    await clearSpotifyClientToken()
   if (entries.length) await clearProviderAccessHalt(providerId)
   return getProviderSecrets(providerId)
 }

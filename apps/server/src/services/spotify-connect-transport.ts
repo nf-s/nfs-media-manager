@@ -216,6 +216,11 @@ export async function openSpotifyConnect(userId: string, signal?: AbortSignal) {
   const { accessToken } = await spotifyPlaybackToken(userId).catch(
     async (error: unknown) => {
       if (error instanceof ServerError && error.response.statusCode === 422) {
+        if (
+          error.cause instanceof ProviderRequestError &&
+          error.cause.diagnostics?.spotifyLimit === 'quota'
+        )
+          throw error.cause
         // OAuth reports both missing grants and provider cooldowns as 422.
         const status = await getProviderSafety('spotify')
         if (status.cooldownUntil && !status.halted)

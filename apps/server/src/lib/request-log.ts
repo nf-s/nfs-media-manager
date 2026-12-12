@@ -134,6 +134,30 @@ interface SonosDispatch {
   method: string
 }
 
+interface SpotifyRequestKind {
+  operation: 'token' | 'search' | 'tracks' | 'albums' | 'other'
+  items?: number
+}
+
+/** Only fixed labels and counts leave the gate, never the URL or its values. */
+export function spotifyRequestKind(input: string | URL): SpotifyRequestKind {
+  const url = URL.parse(String(input))
+  if (
+    url?.origin === 'https://accounts.spotify.com' &&
+    url.pathname === '/api/token'
+  )
+    return { operation: 'token' }
+  if (url?.origin === 'https://api.spotify.com') {
+    if (url.pathname === '/v1/search') return { operation: 'search' }
+    if (url.pathname === '/v1/tracks' || url.pathname === '/v1/albums')
+      return {
+        operation: url.pathname === '/v1/tracks' ? 'tracks' : 'albums',
+        items: url.searchParams.get('ids')?.split(',').length ?? 0,
+      }
+  }
+  return { operation: 'other' }
+}
+
 type RequestEvent =
   | ({ event: 'browser.browse' } & BrowserBrowseTiming)
   | {
@@ -175,6 +199,15 @@ type RequestEvent =
         localWorkerPollFailure?: LocalWorkerPollFailure
         localWorkerPollRecovery?: LocalWorkerPollRecovery
       })
+  | (SpotifyRequestKind & {
+      event: 'spotify.request'
+      startedAtMs: number
+      gateWaitMs: number
+      spacingMs: number
+      status: number | null
+      limit?: 'burst' | 'quota'
+      cooldownMs?: number
+    })
   | (SonosDispatch & { event: 'sonos.dispatch' })
   | (SonosDispatch & {
       event: 'sonos.request'

@@ -415,6 +415,7 @@ beforeEach(async () => {
   await fixture.delete(schema.providerResponse)
   await fixture.delete(schema.providerRequestState)
   await fixture.delete(schema.providerRequestEvent)
+  await fixture.delete(schema.providerSecret)
   await fixture.delete(schema.mediaItem)
   await fixture.delete(schema.artist)
   await libraryTrack(seed, 'Seed Song', 'Seed Band')

@@ -965,7 +965,10 @@ describe('Spotify owner/session-bound OAuth (mock database and gate)', () => {
       spotifyOperation((request) =>
         request('https://api.spotify.com/v1/me/albums'),
       ),
-    ).rejects.toThrow('Provider rate limit reached')
+    ).rejects.toMatchObject({
+      message: 'Provider rate limit reached',
+      cause: error,
+    })
     expect(mocks.request).toHaveBeenCalledTimes(1)
     expect(mocks.failure).toHaveBeenCalledWith(
       expect.objectContaining({

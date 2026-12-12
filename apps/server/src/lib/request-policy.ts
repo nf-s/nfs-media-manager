@@ -7,6 +7,41 @@ export const MAX_CONSECUTIVE_PROVIDER_FAILURES = 5
 /** Maximum time an interactive request waits for a provider slot. */
 export const IN_REQUEST_SLOT_WAIT_MS = 10000
 
+export const SPOTIFY_QUOTA_ERROR = 'Spotify quota exhausted (HTTP 429)'
+export const PROVIDER_RATE_LIMIT_ERROR =
+  'Provider rate limit reached (HTTP 429)'
+
+export function isSpotifyLimit(provider: string, lastError: string | null) {
+  return (
+    provider === 'spotify' &&
+    (lastError === SPOTIFY_QUOTA_ERROR ||
+      lastError === PROVIDER_RATE_LIMIT_ERROR)
+  )
+}
+
+const SpotifyQuotaSchema = z.object({
+  error: z.object({ reason: z.literal('QUOTA_EXCEEDED') }),
+})
+
+export function spotifyQuotaExceeded(payload: unknown) {
+  return SpotifyQuotaSchema.safeParse(payload).success
+}
+
+/** Use the previous conservative pace for 15 minutes after a Spotify cooldown.
+ * The persisted deadline survives both a successful job and a worker restart. */
+export function requestSpacingMs(
+  provider: string,
+  minimum: number,
+  cooldownUntil: Date | null,
+  now: number,
+) {
+  return provider === 'spotify' &&
+    cooldownUntil &&
+    now < cooldownUntil.getTime() + 15 * 60 * 1000
+    ? Math.max(1500, minimum)
+    : minimum
+}
+
 export function fixedRequestWindow(durationMs: number, now: number) {
   const from = Math.floor(now / durationMs) * durationMs
   return { from, resetsAt: from + durationMs }

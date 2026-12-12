@@ -1118,6 +1118,33 @@ describe('server-managed Spotify Connect', () => {
     ])
   })
 
+  it('stops on Spotify quota exhaustion without rescheduling the append', async () => {
+    const speaker = spotify(track(1))
+    const playback = account(track(1), [track(2)])
+    vi.mocked(speaker.api.append).mockRejectedValueOnce(
+      new ProviderRequestError(
+        'Quota exhausted',
+        'rate-limit',
+        Date.now() + 90000,
+        true,
+        {
+          diagnostics: {
+            source: 'provider-response',
+            httpStatus: 429,
+            responseReceivedAt: new Date().toISOString(),
+            quotaError: true,
+            spotifyLimit: 'quota',
+          },
+        },
+      ),
+    )
+    await playback.wake()
+    expect(await playback.wake()).toBeNull()
+    expect(playback.left).toBe('command-failed')
+    expect(speaker.api.append).toHaveBeenCalledOnce()
+    expect(playback.saved.queue).toHaveLength(1)
+  })
+
   it('honors a definite rate limit without forgetting the track or resending before Retry-After', async () => {
     const speaker = spotify(track(1))
     const playback = account(track(1), [track(2)])

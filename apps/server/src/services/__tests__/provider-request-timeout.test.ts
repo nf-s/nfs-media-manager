@@ -10,6 +10,7 @@ import {
   type ProviderResponseCapture,
 } from '@/lib/provider-response-history'
 import { providerRequestEvent, providerRequestState } from '@/schemas/db'
+import * as requestLog from '@/lib/request-log'
 import {
   PROVIDER_ERROR_BODY_BYTES,
   providerResponseEvidence,
@@ -646,6 +647,122 @@ describe('provider-specific request timeout', () => {
 })
 
 describe('provider request diagnostics', () => {
+  it('stops Spotify quota requests across callers and keeps the response evidence', async () => {
+    const log = vi
+      .spyOn(requestLog, 'writeRequestLog')
+      .mockImplementation(() => undefined)
+    const spotify = plugin()
+    spotify.manifest.id = 'spotify'
+    mocks.fetch.mockResolvedValue(
+      Response.json(
+        { error: { status: 429, reason: 'QUOTA_EXCEEDED' } },
+        { status: 429, headers: { 'Retry-After': '3600' } },
+      ),
+    )
+    const onRetry = vi.fn()
+    const error: unknown = await createProviderRequest(spotify, undefined, {
+      onRetry,
+    })('https://api.spotify.com/v1/tracks?ids=fixture-id-one,fixture-id-two', {
+      headers: { Authorization: 'Bearer fixture-authorization' },
+    }).catch((failure: unknown) => failure)
+    expect(error).toMatchObject({
+      code: 'rate-limit',
+      retryAt: Date.now() + 3600000,
+      diagnostics: {
+        quotaError: true,
+        spotifyLimit: 'quota',
+        retryAfter: { seconds: 3600 },
+      },
+    })
+    expect(providerResponseEvidence(error, [])).toMatchObject([
+      {
+        evidence: {
+          responseBody: { text: expect.stringContaining('QUOTA_EXCEEDED') },
+        },
+      },
+    ])
+    expect(state.lastError).toContain('Spotify quota exhausted')
+    await expect(
+      createProviderRequest(spotify)('https://api.spotify.com/v1/tracks'),
+    ).rejects.toMatchObject({
+      code: 'cooldown',
+      diagnostics: { source: 'local-cooldown', spotifyLimit: 'quota' },
+    })
+    expect(onRetry).not.toHaveBeenCalled()
+    expect(mocks.fetch).toHaveBeenCalledOnce()
+    expect(log).toHaveBeenCalledExactlyOnceWith({
+      event: 'spotify.request',
+      operation: 'tracks',
+      items: 2,
+      startedAtMs: Date.now(),
+      gateWaitMs: 0,
+      spacingMs: 250,
+      status: 429,
+      limit: 'quota',
+      cooldownMs: 3600000,
+    })
+  })
+
+  it.each([undefined, 'invalid'])(
+    'keeps the minimum quota hold without a usable reset (%s)',
+    async (header) => {
+      const spotify = plugin()
+      spotify.manifest.id = 'spotify'
+      mocks.fetch.mockResolvedValue(
+        new Response(JSON.stringify({ error: { reason: 'QUOTA_EXCEEDED' } }), {
+          status: 429,
+          headers: header ? { 'Retry-After': header } : {},
+        }),
+      )
+      await expect(
+        createProviderRequest(spotify)('https://api.spotify.com/v1/search'),
+      ).rejects.toMatchObject({
+        retryAt: Date.now() + 60000,
+        diagnostics: { spotifyLimit: 'quota' },
+      })
+      expect(mocks.fetch).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('slows Spotify dispatch after a burst, then returns to the configured spacing', async () => {
+    const spotify = plugin()
+    spotify.manifest.id = 'spotify'
+    spotify.manifest.rateLimit.minTimeMs = 1000
+    mocks.fetch.mockResolvedValueOnce(
+      Response.json(
+        { error: { status: 429 } },
+        { status: 429, headers: { 'Retry-After': '90' } },
+      ),
+    )
+    const request = createProviderRequest(spotify)
+    await expect(
+      request('https://api.spotify.com/v1/search'),
+    ).rejects.toMatchObject({
+      retryAt: Date.now() + 90000,
+      diagnostics: { quotaError: false, spotifyLimit: 'burst' },
+    })
+    vi.setSystemTime(Date.now() + 90000)
+    mocks.fetch.mockImplementation(async () => Response.json({}))
+    await request('https://api.spotify.com/v1/search')
+    await recordProviderSuccess('spotify')
+    expect(state.nextAllowedAt?.getTime()).toBe(Date.now() + 1500)
+    expect(
+      await recordProviderFailure(
+        spotify,
+        new ProviderRequestError(
+          'Provider request failed or timed out',
+          'request-failed',
+        ),
+      ),
+    ).toBeNull()
+    vi.setSystemTime(Date.now() + 1500)
+    await createProviderRequest(spotify)('https://api.spotify.com/v1/search')
+    expect(state.nextAllowedAt?.getTime()).toBe(Date.now() + 1500)
+    vi.setSystemTime(Date.now() + 900000)
+    await request('https://api.spotify.com/v1/search')
+    expect(state.nextAllowedAt?.getTime()).toBe(Date.now() + 1000)
+  })
+
   it.each([429, 503])(
     'retains the HTTP %s error response body',
     async (status) => {
