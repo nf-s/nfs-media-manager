@@ -77,6 +77,8 @@ type TrackBrowseItemProps = TrackBrowseFiltering & {
    * row also shows the release year, which the card shows already.
    */
   position?: number
+  /** A reason the playlist could not send this entry. */
+  byline?: ReactNode
   /**
    * A playlist entry in a compact card or row, which hides the duration:
    * the duration follows in the byline, as the entry list showed it.
@@ -111,6 +113,7 @@ export function TrackBrowseCard({
   selected,
   index,
   position,
+  byline,
   durationInByline,
   onFilter,
   filterHref,
@@ -128,18 +131,20 @@ export function TrackBrowseCard({
       compact={compact}
       titleActions={titleActions}
       artists={
-        <>
-          <PositionPrefix position={position} />
-          <TrackArtistLinks
-            track={track}
-            fallbackHref={
-              filterHref
-                ? (value) => filterHref({ field: 'artist', value })
-                : undefined
-            }
-          />
-          <BylineDuration track={track} shown={durationInByline} />
-        </>
+        byline ?? (
+          <>
+            <PositionPrefix position={position} />
+            <TrackArtistLinks
+              track={track}
+              fallbackHref={
+                filterHref
+                  ? (value) => filterHref({ field: 'artist', value })
+                  : undefined
+              }
+            />
+            <BylineDuration track={track} shown={durationInByline} />
+          </>
+        )
       }
       play={play}
       sortedValue={sortedValue}
@@ -197,6 +202,7 @@ export function TrackBrowseRow({
   action,
   rowProps,
   position,
+  byline,
   durationInByline,
   onFilter,
   filterHref,
@@ -215,14 +221,16 @@ export function TrackBrowseRow({
       selected={selected}
       titleActions={titleActions}
       by={
-        <>
-          <PositionPrefix position={position} />
-          <TrackBrowseByline track={track} filterHref={filterHref} />
-          {position !== undefined && track.releaseDate && (
-            <> · {track.releaseDate.slice(0, 4)}</>
-          )}
-          <BylineDuration track={track} shown={durationInByline} />
-        </>
+        byline ?? (
+          <>
+            <PositionPrefix position={position} />
+            <TrackBrowseByline track={track} filterHref={filterHref} />
+            {position !== undefined && track.releaseDate && (
+              <> · {track.releaseDate.slice(0, 4)}</>
+            )}
+            <BylineDuration track={track} shown={durationInByline} />
+          </>
+        )
       }
       play={play}
       tags={

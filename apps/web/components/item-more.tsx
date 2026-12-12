@@ -20,10 +20,10 @@ import {
 /**
  * The playlist a row is listed in. A library playlist's entry can be removed
  * (`onRemove`, which removes it and reports the result); an imported
- * playlist's cannot.
+ * playlist only allows removing an unsent addition.
  */
 export type ItemMorePlaylist =
-  | { kind: 'imported'; id: string }
+  | { kind: 'imported'; id: string; onRemove?: () => void; reason?: string }
   | { kind: 'library'; id: string; onRemove: () => void }
 
 const icon = {
@@ -33,9 +33,21 @@ const icon = {
   open: <Maximize2 className="ds-i" data-size="sm" aria-hidden />,
 }
 
+function removalItems(playlist?: ItemMorePlaylist): DetailMenuItem[] {
+  return playlist?.onRemove
+    ? [
+        {
+          label: 'Remove from this playlist',
+          icon: icon.remove,
+          onSelect: playlist.onRemove,
+        },
+      ]
+    : []
+}
+
 /**
  * An item's More menu: Add to playlist… and Open details; inside a playlist
- * Add to another playlist… and, for a library playlist, Remove from this
+ * Add to another playlist… and, for a removable entry, Remove from this
  * playlist. `open` is the Open details action, or its page when there is no
  * inspector.
  */
@@ -54,15 +66,7 @@ export function itemMoreMenuItems({
       icon: icon.add,
       onSelect: onAdd,
     },
-    ...(playlist?.kind === 'library'
-      ? [
-          {
-            label: 'Remove from this playlist',
-            icon: icon.remove,
-            onSelect: playlist.onRemove,
-          },
-        ]
-      : []),
+    ...removalItems(playlist),
     typeof open === 'string'
       ? { label: 'Open details', icon: icon.open, href: open }
       : { label: 'Open details', icon: icon.open, onSelect: open },
@@ -217,8 +221,16 @@ export function ItemMore({
   return (
     <>
       <RowMoreMenu
-        title={title}
-        items={[...items, ...extraItems]}
+        title={
+          playlist?.kind === 'imported' && playlist.reason
+            ? `${title} · Not sent: ${playlist.reason}`
+            : title
+        }
+        items={[
+          ...items,
+          ...(addition || !target ? removalItems(playlist) : []),
+          ...extraItems,
+        ]}
         place={place}
         expanded={pickerOpen}
         variant={variant}

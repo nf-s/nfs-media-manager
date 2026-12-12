@@ -484,6 +484,66 @@ test('album playlists open grouped library albums and can link back to their ori
   assert.match(tracks, /Opening track/)
 })
 
+test('pending and not-sent entries have one final group each with the reason and sync action in each layout', async () => {
+  const playlist = detail({
+    ...summary,
+    acceptsAdditions: true,
+    sync: {
+      ...summary.sync,
+      job: null,
+      pendingAdditions: 1,
+      duplicatePolicy: 'ask',
+    },
+  })
+  const [first, second] = playlist.items.items
+  if (first?.kind !== 'track' || second?.kind !== 'track')
+    throw new Error('Missing test tracks')
+  playlist.items.items = [
+    first,
+    {
+      ...second,
+      pendingState: 'not-sent',
+      pendingError: 'No longer on Spotify',
+      pendingAdditionId: 'failed-add',
+      canRemoveAddition: true,
+    },
+    {
+      ...first,
+      position: 3,
+      pendingState: 'pending',
+      pendingAdditionId: 'waiting-add',
+      canRemoveAddition: true,
+    },
+  ]
+  playlist.items.pendingCount = 1
+  playlist.items.notSentCount = 1
+  for (const view of ['table', 'grid', 'list']) {
+    const params = detailEntryParams('/playlists', new URLSearchParams(), [
+      { kind: 'playlist', id: playlist.id, view: `view=${view}` },
+    ])
+    const html = drawerOf(await render(params.toString(), playlist))
+    assert.match(html, /Not sent/)
+    assert.match(html, /No longer on Spotify/)
+    assert.match(html, /Pending/)
+    assert.match(html, /5–10 min after the last addition/)
+    assert.match(html, />Sync now</)
+    assert.ok(html.indexOf('Not sent') < html.indexOf('Pending'))
+    assert.match(
+      html,
+      view === 'table' ? /<tr[^>]*data-group/ : /<section[^>]*data-group/,
+    )
+  }
+  const sources = drawerOf(
+    await render('playlist=playlist-1&tab=sync', playlist),
+  )
+  assert.match(
+    sources,
+    /aria-label="Schedule"[\s\S]*aria-label="Duplicates"[\s\S]*Skip duplicates[\s\S]*Add again[\s\S]*value="ask" selected="">Ask each time/,
+  )
+  assert.match(sources, /Pending additions/)
+  assert.match(sources, /Latest sync/)
+})
+
 test('the sync tab shows the schedule, progress and the latest job', async () => {
   const html = drawerOf(await render('playlist=playlist-1&tab=sync'))
   assert.match(html, /aria-selected="true"[^>]*>Sources</)

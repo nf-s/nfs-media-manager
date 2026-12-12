@@ -49,7 +49,6 @@ import {
 import {
   TrackPlaybackSimilarSchema,
   TrackPlaylistAdditionInputSchema,
-  TrackPlaylistAdditionSchema,
   TrackPlaylistAdditionsSchema,
 } from '@repo/schemas/track-playlist-additions'
 import { ServerError } from '@/lib/error'
@@ -108,11 +107,12 @@ import {
   listTrackMatchDiagnosticsFacets,
 } from '@/services/track-match-diagnostics'
 import { getTrackListeningSeries } from '@/services/listening-series'
+import { PendingAdditionResultSchema } from '@repo/schemas/playlist-sync'
+import { listSpotifyTrackPlaylistAdditions } from '@/services/spotify-track-playlist-additions'
 import {
+  addPendingAdditions,
   checkSpotifyTrackPlaylistAddition,
-  listSpotifyTrackPlaylistAdditions,
-  queueSpotifyTrackPlaylistAddition,
-} from '@/services/spotify-track-playlist-additions'
+} from '@/services/spotify-playlist-pending-additions'
 import {
   planSimilarTrackMatch,
   saveSimilarTrackMatch,
@@ -129,7 +129,10 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
 // A query string is flat, so the Similar row the track played from arrives as
 // three fields and is checked as one.
 const TrackPlaylistAdditionCheckQuerySchema =
-  TrackPlaylistAdditionInputSchema.omit({ similar: true }).extend({
+  TrackPlaylistAdditionInputSchema.omit({
+    similar: true,
+    duplicates: true,
+  }).extend({
     similarSource: z.enum(['tidal', 'lastfm']).optional(),
     similarSeedId: z.string().min(1).max(200).optional(),
     similarKey: z.string().min(1).max(1000).optional(),
@@ -772,10 +775,11 @@ app
       },
       responses: {
         200: {
-          description: 'Queue the track addition, or return its active job',
+          description:
+            'Store the track for the next sync, or return the duplicate check',
           content: {
             'application/json': {
-              schema: createResponseSchema(TrackPlaylistAdditionSchema),
+              schema: createResponseSchema(PendingAdditionResultSchema),
             },
           },
         },
@@ -783,20 +787,16 @@ app
         403: jsonErrorResponse('Forbidden'),
         404: jsonErrorResponse('Track or playlist not found'),
         422: validationErrorResponse,
-        429: jsonErrorResponse('Spotify is cooling down or halted'),
       },
     }),
     async (c) => {
-      const user = c.get('user')
-      if (!user)
-        throw new ServerError({ statusCode: 401, message: 'Unauthorized' })
+      const { playlistId, duplicates, ...track } = c.req.valid('json')
       return generateJsonResponse(
         c,
-        await queueSpotifyTrackPlaylistAddition(
-          c.req.valid('param').id,
-          c.req.valid('json'),
-          user.id,
-        ),
+        await addPendingAdditions(requireOwnerUser(c).id, playlistId, {
+          tracks: [{ trackId: c.req.valid('param').id, ...track }],
+          duplicates,
+        }),
         200,
       )
     },

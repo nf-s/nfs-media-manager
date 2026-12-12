@@ -896,6 +896,9 @@ export const PlaylistEntrySchema = z.discriminatedUnion('kind', [
     track: TrackListItemSchema,
     /** Set on an entry added in the app that is not on Spotify yet. */
     pendingState: PlaylistEntryPendingStateSchema.optional(),
+    pendingAdditionId: z.string().optional(),
+    pendingError: z.string().nullable().optional(),
+    canRemoveAddition: z.boolean().optional(),
   }),
   z.object({
     kind: z.literal('album'),
@@ -906,13 +909,21 @@ export const PlaylistEntrySchema = z.discriminatedUnion('kind', [
 ])
 export type PlaylistEntry = z.infer<typeof PlaylistEntrySchema>
 
+/** Counts after filtering, before paging, for the two groups at the end. */
+export const PlaylistEntryPageFields = {
+  pendingCount: z.number().int().nonnegative().optional(),
+  notSentCount: z.number().int().nonnegative().optional(),
+  attemptedNotSent: z.boolean().optional(),
+  /** Highest track count across the filtered entries, before pagination. */
+  maxScrobbles: z.number().int().nonnegative().optional(),
+}
+
 export const PlaylistDetailSchema = PlaylistSummarySchema.extend({
   /** This outside-library playlist opens its ordered public source snapshot. */
   publicSnapshot: z.boolean().optional(),
-  items: PaginatedDataSchema(PlaylistEntrySchema).extend({
-    /** Highest track count across the filtered entries, before pagination. */
-    maxScrobbles: z.number().int().nonnegative().optional(),
-  }),
+  items: PaginatedDataSchema(PlaylistEntrySchema).extend(
+    PlaylistEntryPageFields,
+  ),
 })
 export type PlaylistDetail = z.infer<typeof PlaylistDetailSchema>
 
@@ -950,7 +961,7 @@ export type PlaylistAlbumCheck = z.infer<typeof PlaylistAlbumCheckSchema>
 export const PlaylistAlbumAdditionInputSchema = z
   .object({
     albumId: z.string().min(1).max(200),
-    /** Tracks the stored playlist already holds are skipped unless `again`. */
+    /** Without a choice the playlist’s duplicate setting applies. */
     duplicates: PlaylistDuplicatesSchema.optional(),
   })
   .strict()

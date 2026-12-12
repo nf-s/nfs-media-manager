@@ -44,7 +44,7 @@ export type ResultReport = {
   /** Another way to follow the result, in place of Open playlist. */
   action?: ResultFollow
   /** Reverses the action; the line then reads "Undone: …". */
-  undo?: () => Promise<unknown>
+  undo?: () => Promise<void | string>
 }
 
 type Line = ResultReport & { key: number; undone: boolean }
@@ -181,10 +181,10 @@ export function ResultLineSlot({
       undo={
         undo &&
         (async () => {
-          await undo()
+          const message = await undo()
           update(line.key, {
             undone: true,
-            text: undoneResultText(line.text),
+            text: message ?? undoneResultText(line.text),
           })
         })
       }

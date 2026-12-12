@@ -8,7 +8,8 @@ import {
   browseSelectableRow,
 } from './browse-selection'
 import { rowSelectionWidth } from './merge-bar'
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
+import { Section } from '@repo/ui/components/ds/facts'
 import type { BrowseField, BrowseFilter } from '@repo/schemas/browse'
 import type { EntryGap } from '@repo/schemas/coverage'
 import {
@@ -25,6 +26,7 @@ import { Notice } from '@repo/ui/components/ds/feedback'
 import { EmptyValue, Pill, Pills } from '@repo/ui/components/ds/pill'
 import {
   TableBody,
+  TableGroupActions,
   TableCell,
   TableHead,
   TableHeader,
@@ -76,7 +78,11 @@ import {
   useTableColumns,
   type TableColumn,
 } from './secondary-table'
-import { NestedMediaCards, type NestedMediaWindow } from './nested-media-view'
+import {
+  NestedMediaCards,
+  groupedWindows,
+  type NestedMediaWindow,
+} from './nested-media-view'
 
 export type TrackEntryColumn = PlaylistEntrySort | 'externalId'
 type EntryKind = PlaylistEntry['kind']
@@ -380,6 +386,9 @@ function TrackEntryItem({
       <TrackBrowseCard
         track={track}
         index={index}
+        byline={
+          entry.pendingState === 'not-sent' ? entry.pendingError : undefined
+        }
         compact={compact}
         titleActions={
           <>
@@ -394,6 +403,9 @@ function TrackEntryItem({
       />
     ) : (
       <TrackBrowseRow
+        byline={
+          entry.pendingState === 'not-sent' ? entry.pendingError : undefined
+        }
         track={track}
         maxScrobbles={compactRow ? undefined : maxScrobbles}
         index={index}
@@ -452,6 +464,15 @@ export function TrackEntryCell({
   fallbackArtworkUrl?: string | null
   filtering: TrackBrowseFiltering
 }) {
+  if (entry.kind === 'track' && entry.pendingState === 'not-sent') {
+    if (column.key === 'added') return null
+    if (column.key === 'artists')
+      return (
+        <SecondaryCell text={entry.pendingError ?? undefined}>
+          {entry.pendingError}
+        </SecondaryCell>
+      )
+  }
   switch (column.key) {
     case 'share':
       return entry.kind === 'track' ? (
@@ -580,6 +601,7 @@ function titleSticky(selection: BrowseSelection | undefined) {
 
 export function TrackEntriesTable({
   showPosition = true,
+  resultGroups,
   maxScrobbles,
   playlistId,
   entryPlaylist,
@@ -604,6 +626,12 @@ export function TrackEntriesTable({
   addFilter,
 }: {
   showPosition?: boolean
+  resultGroups?: Array<{
+    start: number
+    label: string
+    note: string
+    action?: ReactNode
+  }>
   maxScrobbles?: number
   playlistId: string
   /** Each entry's playlist in its More menu; the imported playlist by default. */
@@ -665,6 +693,23 @@ export function TrackEntriesTable({
   // The window's geometry reads the same stored density (`useVirtualTable`).
   const [density, setDensity] = useNestedGridDensity('album')
   const colSpan = columns.count + (gaps ? 2 : selection ? 1 : 0)
+  const groups = resultGroups?.map(({ start, label, note, action }) => ({
+    start,
+    heading:
+      view === 'table' ? (
+        <TableRow group>
+          <TableCell colSpan={colSpan}>
+            <TableGroupActions evidence={`${label} · ${note}`}>
+              {action}
+            </TableGroupActions>
+          </TableCell>
+        </TableRow>
+      ) : (
+        <Section group title={label} note={note} aside={action}>
+          {null}
+        </Section>
+      ),
+  }))
   const layout = columns.layout([
     ...(gaps || selection ? [rowSelectionWidth] : []),
     ...visible.map(({ key }) => key),
@@ -720,6 +765,7 @@ export function TrackEntriesTable({
       {error && <Notice tone="danger">{error}</Notice>}
       {view !== 'table' ? (
         <NestedMediaCards
+          groups={groups}
           window={window}
           view={view}
           mediaType="album"
@@ -826,84 +872,96 @@ export function TrackEntriesTable({
                 {!window.total && !pending && !error && (
                   <TableState colSpan={colSpan}>{empty}</TableState>
                 )}
-                <SecondaryVirtualRows
-                  window={window}
-                  colSpan={colSpan}
-                  renderRow={(row, index) =>
-                    row ? (
-                      <EntryRow
-                        key={row.key}
-                        entry={row.entry}
-                        index={index}
-                        selection={selection}
-                        selected={gaps?.selected.has(row.key)}
-                      >
-                        {(selection || gaps) && (
-                          <TableCell sticky={selection ? 0 : undefined}>
-                            {selection && row.entry.kind === 'track' ? (
-                              <BrowseSelectRow
-                                selection={selection}
-                                index={index}
-                                id={row.entry.track.id}
-                                title={row.entry.track.title}
-                              />
-                            ) : (
-                              gaps && (
-                                <input
-                                  type="checkbox"
-                                  className="ds-check"
-                                  aria-label={`Select ${entryTitle(row.entry)}`}
-                                  checked={gaps.selected.has(row.key)}
-                                  onChange={(event) =>
-                                    gaps.onSelect(row, event.target.checked)
-                                  }
-                                />
-                              )
-                            )}
-                          </TableCell>
-                        )}
-                        {visible.map((column) => (
-                          <TableCell
-                            key={column.key}
-                            align={columnAlign(column)}
-                            sticky={
-                              column.key === 'title'
-                                ? titleSticky(selection)
-                                : undefined
-                            }
-                            stickyEdge={column.key === 'title'}
-                            className={
-                              column.key === 'position' ? 'ds-muted' : undefined
-                            }
+                {(groups?.length
+                  ? groupedWindows(window, groups)
+                  : [{ start: 0, heading: null, slice: window }]
+                ).map(({ start, heading, slice }) => (
+                  <Fragment key={start}>
+                    {heading}
+                    <SecondaryVirtualRows
+                      window={slice}
+                      colSpan={colSpan}
+                      renderRow={(row, index) =>
+                        row ? (
+                          <EntryRow
+                            key={row.key}
+                            entry={row.entry}
+                            index={index}
+                            selection={selection}
+                            selected={gaps?.selected.has(row.key)}
                           >
-                            <TrackEntryCell
-                              entryPlaylist={playlistFor(row)}
-                              maxScrobbles={maxScrobbles}
-                              column={column}
-                              entry={row.entry}
-                              groupedAlbums={groupedAlbums}
-                              fallbackArtworkUrl={fallbackArtworkUrl}
-                              source={source ? () => source(row) : undefined}
-                              filtering={filtering}
+                            {(selection || gaps) && (
+                              <TableCell sticky={selection ? 0 : undefined}>
+                                {selection && row.entry.kind === 'track' ? (
+                                  <BrowseSelectRow
+                                    selection={selection}
+                                    index={index}
+                                    id={row.entry.track.id}
+                                    title={row.entry.track.title}
+                                  />
+                                ) : (
+                                  gaps && (
+                                    <input
+                                      type="checkbox"
+                                      className="ds-check"
+                                      aria-label={`Select ${entryTitle(row.entry)}`}
+                                      checked={gaps.selected.has(row.key)}
+                                      onChange={(event) =>
+                                        gaps.onSelect(row, event.target.checked)
+                                      }
+                                    />
+                                  )
+                                )}
+                              </TableCell>
+                            )}
+                            {visible.map((column) => (
+                              <TableCell
+                                key={column.key}
+                                align={columnAlign(column)}
+                                sticky={
+                                  column.key === 'title'
+                                    ? titleSticky(selection)
+                                    : undefined
+                                }
+                                stickyEdge={column.key === 'title'}
+                                className={
+                                  column.key === 'position'
+                                    ? 'ds-muted'
+                                    : undefined
+                                }
+                              >
+                                <TrackEntryCell
+                                  entryPlaylist={playlistFor(row)}
+                                  maxScrobbles={maxScrobbles}
+                                  column={column}
+                                  entry={row.entry}
+                                  groupedAlbums={groupedAlbums}
+                                  fallbackArtworkUrl={fallbackArtworkUrl}
+                                  source={
+                                    source ? () => source(row) : undefined
+                                  }
+                                  filtering={filtering}
+                                />
+                              </TableCell>
+                            ))}
+                            {gaps && (
+                              <TableCell>
+                                <GapPills gaps={row.gaps ?? []} />
+                              </TableCell>
+                            )}
+                          </EntryRow>
+                        ) : (
+                          <tr aria-hidden="true">
+                            <td
+                              colSpan={colSpan}
+                              style={{ height: window.rowHeight, padding: 0 }}
                             />
-                          </TableCell>
-                        ))}
-                        {gaps && (
-                          <TableCell>
-                            <GapPills gaps={row.gaps ?? []} />
-                          </TableCell>
-                        )}
-                      </EntryRow>
-                    ) : (
-                      <tr aria-hidden="true">
-                        <td
-                          colSpan={colSpan}
-                          style={{ height: window.rowHeight, padding: 0 }}
-                        />
-                      </tr>
-                    )
-                  }
-                />
+                          </tr>
+                        )
+                      }
+                    />
+                  </Fragment>
+                ))}
               </TableBody>
             </table>
           </SecondaryTableScroll>

@@ -12,7 +12,6 @@ import type { SpotifyRequest } from '@/lib/spotify-api'
 import { fetchSpotifyListingPage } from '@/plugins/builtin/public-spotify'
 import * as schema from '@/schemas/db'
 import { promoteCatalogMedia } from '@/services/catalog-discoveries'
-import type { TaskJobContext } from '@/services/jobs'
 import {
   latestPublicPlaylistSnapshot,
   publicPlaylistEntries,
@@ -26,10 +25,7 @@ import {
   validateListingProgress,
 } from '@/services/public-spotify-worker'
 import { observeSoundchartsPlaylists } from '@/services/soundcharts-playlists'
-import {
-  prepareSpotifyTrackPlaylistAddition,
-  runSpotifyTrackPlaylistAddition,
-} from '@/services/spotify-track-playlist-additions'
+import { addPendingAdditions } from '@/services/spotify-playlist-pending-additions'
 
 const database = `playlist_load_${randomUUID().replaceAll('-', '')}`
 const connection = {
@@ -199,20 +195,7 @@ async function seedAddition() {
   return id
 }
 
-function taskContext(jobId: string): TaskJobContext {
-  return {
-    jobId,
-    requestedByUserId: ownerId,
-    isActive: async () => true,
-    assertActive: async () => {},
-    log: async () => {},
-    progress: async () => {},
-    activity: async () => {},
-    checkpoint: (write) => fixture.transaction(write),
-  }
-}
-
-it('keeps library admission and direct Spotify append available during a 10,000-entry read', async () => {
+it('keeps library admission and pending Spotify additions available during a 10,000-entry read', async () => {
   const secondRequestStarted = Promise.withResolvers<void>()
   const allowSecondResponse = Promise.withResolvers<void>()
   const requests: {
@@ -256,20 +239,11 @@ it('keeps library admission and direct Spotify append available during a 10,000-
   const firstUnrelated = await seedAddition()
   const lastUnrelated = await seedAddition()
   const jobId = randomUUID()
-  const appendId = randomUUID()
   await fixture.insert(schema.scrapeJob).values([
     {
       id: jobId,
       status: 'running',
       provider,
-      requestedByUserId: ownerId,
-      scope: {},
-      options: {},
-    },
-    {
-      id: appendId,
-      status: 'running',
-      provider: 'spotify',
       requestedByUserId: ownerId,
       scope: {},
       options: {},
@@ -366,35 +340,17 @@ it('keeps library admission and direct Spotify append available during a 10,000-
     if (!entry) throw new Error('The first page is unavailable during loading')
     const { trackId } = z.object({ trackId: z.string() }).parse(entry.details)
     const append = async () => {
-      const options = await prepareSpotifyTrackPlaylistAddition(ownerId, {
-        playlistId: destinationId,
-        playlistEntryKey: entry.key,
-        trackId,
+      const result = await addPendingAdditions(ownerId, destinationId, {
+        tracks: [{ playlistEntryKey: entry.key, trackId }],
       })
-      const result = await runSpotifyTrackPlaylistAddition(
-        taskContext(appendId),
-        options,
-      )
-      if (result.outcome === 'failed') throw result.error
-      expect(result).toMatchObject({
-        outcome: 'complete',
-        options: { added: 1, importJobId: null },
-      })
-      if (!result.persist) throw new Error('Missing Spotify append publication')
-      await fixture.transaction(result.persist)
+      expect(result).toMatchObject({ outcome: 'added', added: 1 })
     }
     const [addition] = await Promise.all([
       promoteCatalogMedia(firstUnrelated, ownerId),
       append(),
     ])
     expect(addition).toEqual({ mediaItemId: firstUnrelated, created: true })
-    expect(requests).toEqual([
-      {
-        method: 'POST',
-        path: `/v1/playlists/${destinationSpotifyId}/items`,
-        body: JSON.stringify({ uris: [`spotify:track:${repeatedSpotifyId}`] }),
-      },
-    ])
+    expect(requests).toEqual([])
     expect(
       await fixture.query.playlistItem.findFirst({
         where: eq(schema.playlistItem.playlistId, destinationId),

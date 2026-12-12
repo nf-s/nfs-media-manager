@@ -646,11 +646,17 @@ const EntryRowsSchema = z.array(
     added_at: z.string().nullable(),
     // Only the stored copy of an imported playlist has additions waiting.
     pending_state: PlaylistEntryPendingStateSchema.nullable().optional(),
+    pending_id: z.string().nullable().optional(),
+    pending_error: z.string().nullable().optional(),
+    can_remove: z.boolean().optional(),
   }),
 )
 const CountRowsSchema = z.array(
   z.object({
     count: z.coerce.number(),
+    pending_count: z.number().int().nonnegative().optional(),
+    not_sent_count: z.number().int().nonnegative().optional(),
+    attempted_not_sent: z.boolean().nullable().optional(),
     max_scrobbles: z.number().int().nonnegative().optional(),
   }),
 )
@@ -792,8 +798,8 @@ function playlistEntriesQuery(
     columns: sql`pi.media_item_id as id, pi.position,
       case when lt.media_item_id is null then 'album' else 'track' end as kind,
       ${isoTimestamp(sql`pi.added_at`)} as added_at,
-      ${publicEntries ? sql`null::text` : sql`pi.pending_state`} as pending_state`,
-    order: sql`${entryOrder}, lt.media_item_id is null, pi.position, pi.media_item_id`,
+      ${publicEntries ? sql`null::text as pending_state` : sql`pi.pending_state, pi.pending_id, pi.pending_error, pi.can_remove`}`,
+    order: sql`${publicEntries ? sql`` : sql`case pi.pending_state when 'pending' then 2 when 'not-sent' then 1 else 0 end,`} ${entryOrder}, lt.media_item_id is null, pi.position, pi.media_item_id`,
   }
 }
 
@@ -912,9 +918,18 @@ export async function readPlaylistDetail(
     query.page === 1 && query.groupBy !== 'album'
       ? sql`, coalesce(max(lt.scrobble_count), 0) as max_scrobbles`
       : sql``
+  const groups =
+    !publicEntries && query.page === 1 && query.groupBy !== 'album'
+      ? sql`, count(*) filter (where pi.pending_state = 'pending')::int as pending_count,
+      count(*) filter (where pi.pending_state = 'not-sent')::int as not_sent_count,
+      bool_or(not pi.can_remove) filter (where pi.pending_state = 'not-sent') as attempted_not_sent`
+      : sql``
   const [count] = CountRowsSchema.parse(
-    (await db.execute(sql`select count(*) as count ${maximum} ${members}`))
-      .rows,
+    (
+      await db.execute(
+        sql`select count(*) as count ${maximum} ${groups} ${members}`,
+      )
+    ).rows,
   )
   const totalCount = count?.count ?? 0
   const entries = EntryRowsSchema.parse(
@@ -943,6 +958,9 @@ export async function readPlaylistDetail(
       size: query.size,
       totalCount,
       maxScrobbles: count?.max_scrobbles,
+      ...(count?.pending_count && { pendingCount: count.pending_count }),
+      ...(count?.not_sent_count && { notSentCount: count.not_sent_count }),
+      ...(count?.attempted_not_sent && { attemptedNotSent: true }),
       pageCount: Math.ceil(totalCount / query.size),
       items: entries.flatMap((row): PlaylistEntry[] => {
         const base = { position: row.position, addedAt: row.added_at }
@@ -957,7 +975,12 @@ export async function readPlaylistDetail(
                 kind: 'track',
                 ...base,
                 track,
-                ...(row.pending_state && { pendingState: row.pending_state }),
+                ...(row.pending_state && {
+                  pendingState: row.pending_state,
+                  pendingAdditionId: row.pending_id ?? undefined,
+                  pendingError: row.pending_error,
+                  canRemoveAddition: row.can_remove,
+                }),
               },
             ]
           : []

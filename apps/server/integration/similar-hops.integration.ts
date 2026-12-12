@@ -87,7 +87,7 @@ vi.mock('@/services/musicbrainz-local/lookup', () => ({
 }))
 
 import { getSimilarHops, refreshSimilarHops } from '@/services/similar-hops'
-import { checkSpotifyTrackPlaylistAddition } from '@/services/spotify-track-playlist-additions'
+import { checkSpotifyTrackPlaylistAddition } from '@/services/spotify-playlist-pending-additions'
 import * as tidalSimilarLookup from '@/services/tidal-similar-lookup'
 
 const userId = 'fixture-owner'

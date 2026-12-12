@@ -1,6 +1,12 @@
 'use client'
 
-import { useEffect, useState, type ReactNode, type UIEvent } from 'react'
+import {
+  Fragment,
+  useEffect,
+  useState,
+  type ReactNode,
+  type UIEvent,
+} from 'react'
 import { Card, CardGrid, CardTitle } from '@repo/ui/components/ds/card'
 import { List, ListRow, RowTitle } from '@repo/ui/components/ds/list-row'
 import { Skeleton, State } from '@repo/ui/components/ds/feedback'
@@ -72,6 +78,39 @@ export type NestedMediaWindow<Item> = {
   onScroll: (event: UIEvent<HTMLDivElement>) => void
 }
 
+export type MediaGroup = { start: number; heading: ReactNode }
+
+/** Split the loaded slots without changing their global selection and playback indices. */
+export function groupedWindows<Item>(
+  window: NestedMediaWindow<Item>,
+  groups: MediaGroup[],
+) {
+  const starts =
+    groups[0]?.start === 0 ? groups : [{ start: 0, heading: null }, ...groups]
+  return starts.map(({ start, heading }, i) => {
+    const end = starts[i + 1]?.start ?? window.total
+    const slots = window.slots.filter(
+      ({ index }) => index >= start && index < end,
+    )
+    const first = slots[0]?.index ?? end
+    const columns = window.columns
+    const offset = first - start
+    const height = Math.ceil((end - start) / columns) * window.rowHeight
+    const padTop = Math.floor(offset / columns) * window.rowHeight
+    const padBottom =
+      height -
+      padTop -
+      Math.ceil(((offset % columns) + slots.length) / columns) *
+        window.rowHeight
+    return {
+      start,
+      heading,
+      offset: offset % columns,
+      slice: { ...window, slots, height, padTop, padBottom },
+    }
+  })
+}
+
 /** The artwork shape and placeholder for an item kind in a nested list. */
 function artworkKind(
   kind: DetailTarget['kind'],
@@ -103,6 +142,7 @@ export function NestedMediaCards<Item>({
   empty,
   busy,
   renderItem,
+  groups,
   browseList = false,
   head,
   className = '',
@@ -114,6 +154,7 @@ export function NestedMediaCards<Item>({
   empty?: ReactNode
   busy?: boolean
   renderItem: (item: Item, index: number) => ReactNode
+  groups?: MediaGroup[]
   /**
    * List rows as Browse draws them: compact on phones and in narrow
    * containers (BROWSE-13), with `head` above them otherwise. Give the
@@ -149,21 +190,64 @@ export function NestedMediaCards<Item>({
         </div>
       </div>
     )
-  const slots = window.slots.map(({ index, item }) =>
-    item == null ? (
-      placeholder(index)
-    ) : (
+  function renderWindow(window: NestedMediaWindow<Item>, offset: number) {
+    const slots = window.slots.map(({ index, item }) =>
+      item == null ? (
+        placeholder(index)
+      ) : (
+        <div
+          key={index}
+          className="browse-nested-item"
+          role="listitem"
+          aria-posinset={index + 1}
+          aria-setsize={window.hasTotal === false ? undefined : window.total}
+        >
+          {renderItem(item, index)}
+        </div>
+      ),
+    )
+    return (
       <div
-        key={index}
-        className="browse-nested-item"
-        role="listitem"
-        aria-posinset={index + 1}
-        aria-setsize={window.hasTotal === false ? undefined : window.total}
+        className="browse-extent"
+        role="list"
+        style={{
+          height: grid
+            ? window.height -
+              window.gap +
+              cardGrid.paddingTop +
+              cardGrid.paddingBottom
+            : window.height,
+        }}
       >
-        {renderItem(item, index)}
+        {grid ? (
+          <CardGrid
+            className="browse-slots"
+            role="presentation"
+            style={{
+              top: window.padTop,
+              gridTemplateColumns: `repeat(${window.columns}, minmax(0, 1fr))`,
+              gridAutoRows: window.rowHeight - window.gap,
+              rowGap: window.gap,
+            }}
+          >
+            {offset > 0 && (
+              <div aria-hidden style={{ gridColumn: `span ${offset}` }} />
+            )}
+            {slots}
+          </CardGrid>
+        ) : (
+          <List
+            className="browse-slots"
+            role="presentation"
+            compact={compact}
+            style={{ top: window.padTop }}
+          >
+            {slots}
+          </List>
+        )}
       </div>
-    ),
-  )
+    )
+  }
   return (
     <div
       ref={window.scroller}
@@ -178,53 +262,25 @@ export function NestedMediaCards<Item>({
       {browseList && !grid && head && !compact && window.height > 0 && (
         <div className="bi-listhead">{head}</div>
       )}
-      {window.height ? (
-        <div
-          className="browse-extent"
-          role="list"
-          style={{
-            height: grid
-              ? window.height -
-                window.gap +
-                cardGrid.paddingTop +
-                cardGrid.paddingBottom
-              : window.height,
-          }}
-        >
-          {grid ? (
-            <CardGrid
-              className="browse-slots"
-              role="presentation"
-              style={{
-                top: window.padTop,
-                gridTemplateColumns: `repeat(${window.columns}, minmax(0, 1fr))`,
-                gridAutoRows: window.rowHeight - window.gap,
-                rowGap: window.gap,
-              }}
-            >
-              {slots}
-            </CardGrid>
+      {window.height
+        ? groups?.length
+          ? groupedWindows(window, groups).map(
+              ({ start, heading, offset, slice }) => (
+                <Fragment key={start}>
+                  {heading}
+                  {renderWindow(slice, offset)}
+                </Fragment>
+              ),
+            )
+          : renderWindow(window, 0)
+        : empty &&
+          (typeof empty === 'string' ? (
+            <State title={empty} size="sm" />
           ) : (
-            <List
-              className="browse-slots"
-              role="presentation"
-              compact={compact}
-              style={{ top: window.padTop }}
-            >
-              {slots}
-            </List>
-          )}
-        </div>
-      ) : (
-        empty &&
-        (typeof empty === 'string' ? (
-          <State title={empty} size="sm" />
-        ) : (
-          <div className="ds-state" data-size="sm" role="status">
-            {empty}
-          </div>
-        ))
-      )}
+            <div className="ds-state" data-size="sm" role="status">
+              {empty}
+            </div>
+          ))}
     </div>
   )
 }

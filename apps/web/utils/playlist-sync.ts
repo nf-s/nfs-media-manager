@@ -1,6 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query'
 import type { JobProgress } from '@repo/schemas/job'
-import { formatCount } from '@repo/ui/lib/format'
+import { formatCount, formatDateTime } from '@repo/ui/lib/format'
 import {
   SpotifyPlaylistImportInputSchema,
   type PlaylistSource,
@@ -75,12 +75,11 @@ export function playlistJobActivityLabel(job: SpotifyPlaylistJob) {
 export function playlistNextSync(
   sync: Pick<PlaylistSync, 'schedule' | 'nextScheduledAt' | 'job'>,
 ) {
-  if (sync.nextScheduledAt)
-    return new Date(sync.nextScheduledAt).toLocaleString()
-  if (sync.schedule === 'off') return 'Schedule off'
+  if (sync.nextScheduledAt) return formatDateTime(sync.nextScheduledAt)
   if (playlistJobActive(sync.job)) return 'Import in progress'
   if (sync.job?.status === 'failed' || sync.job?.status === 'cancelled')
     return 'Paused until a manual sync completes.'
+  if (sync.schedule === 'off') return 'Schedule off'
   return '-'
 }
 

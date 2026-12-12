@@ -14,7 +14,18 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ListMusic } from 'lucide-react'
 import type { BrowseFilter } from '@repo/schemas/browse'
 import { CoverageEntriesSchema } from '@repo/schemas/coverage'
-import { EnrichmentResultSchema } from '@repo/schemas/job'
+import {
+  PendingAdditionUndoSchema,
+  PendingAdditionsSchema,
+  PlaylistDuplicatePolicySchema,
+  type PlaylistDuplicatePolicy,
+} from '@repo/schemas/playlist-sync'
+import { ConfirmAction } from './confirm-action'
+import { dispatchJobCancellation } from '@/utils/job-bulk-actions'
+import {
+  BulkCancelJobsResultSchema,
+  EnrichmentResultSchema,
+} from '@repo/schemas/job'
 import {
   PlaylistDetailSchema,
   PlaylistEntrySortSchema,
@@ -388,6 +399,8 @@ function PlaylistEntries({
   const { apiBaseUrl } = useConfig()
   const detail = useDetailView()
   const { id } = playlist
+  const remove = useRemoveAddition(id)
+  const { queue, batch } = usePlaylistSyncJob(id)
   const view = playlistEntryView(detail.params.get('playlistView'), id)
   const albums = contents === 'albums'
   const groupBy: PlaylistDetailQuery['groupBy'] = albums ? 'album' : undefined
@@ -529,6 +542,62 @@ function PlaylistEntries({
         )
       : []
   const total = entries.total
+  const pending = entries.firstPage?.pendingCount ?? 0
+  const notSent = entries.firstPage?.notSentCount ?? 0
+  const { job } = playlist.sync
+  const active = playlistJobActive(job)
+  const paused = job?.status === 'failed' || job?.status === 'cancelled'
+  const request = playlist.sync.syncable ? playlistSyncRequest(playlist) : null
+  const warning = queue.isError
+    ? errorMessage(queue.error, 'Could not request the sync.')
+    : queue.data?.queued === 0
+      ? queue.data.warnings.join(' ')
+      : null
+  const resultGroups = [
+    ...(notSent
+      ? [
+          {
+            start: total - pending - notSent,
+            label: 'Not sent',
+            note: entries.firstPage?.attemptedNotSent
+              ? `${formatCount(notSent)} · attempted additions cannot be removed`
+              : `${formatCount(notSent)} · open More to remove`,
+          },
+        ]
+      : []),
+    ...(pending
+      ? [
+          {
+            start: total - pending,
+            label: 'Pending',
+            note: `${formatCount(pending)} · ${paused ? 'paused until a manual sync completes' : active ? 'sync in progress' : 'sent with the next sync, 5–10 min after the last addition'}`,
+            action:
+              request &&
+              (active && job ? (
+                <JobStatusIndicator
+                  provider={job.provider}
+                  job={job}
+                  name="Sync playlist"
+                />
+              ) : (
+                <Button
+                  size="xs"
+                  variant={shownView === 'table' ? 'default' : 'link'}
+                  disabled={queue.isPending || batch?.active}
+                  feedback={
+                    queue.isPending
+                      ? { phase: 'pending', label: 'Requesting sync…' }
+                      : undefined
+                  }
+                  onClick={() => queue.mutate(request)}
+                >
+                  Sync now
+                </Button>
+              )),
+          },
+        ]
+      : []),
+  ]
   const albumCount = entries.firstPage?.albumCount
   const matching = q || kinds.length
   const gapProvider = filter?.provider
@@ -609,7 +678,31 @@ function PlaylistEntries({
           </>
         }
       >
+        {warning && <Notice tone="danger">{warning}</Notice>}
+        {remove.isError && (
+          <Notice tone="danger">
+            {errorMessage(remove.error, 'Could not remove the addition.')}
+          </Notice>
+        )}
         <TrackEntriesTable
+          resultGroups={resultGroups}
+          entryPlaylist={({ entry }) => {
+            const additionId =
+              entry.kind === 'track' && entry.canRemoveAddition
+                ? entry.pendingAdditionId
+                : undefined
+            return {
+              kind: 'imported',
+              id,
+              onRemove: additionId
+                ? () => remove.mutate(additionId)
+                : undefined,
+              reason:
+                entry.kind === 'track' && entry.pendingState === 'not-sent'
+                  ? (entry.pendingError ?? undefined)
+                  : undefined,
+            }
+          }}
           showPosition={!publicSource}
           maxScrobbles={entries.firstPage?.maxScrobbles}
           playlistId={id}
@@ -807,6 +900,81 @@ function usePlaylistType(playlist: PlaylistSummary): {
 
 type SyncRequest = NonNullable<ReturnType<typeof playlistSyncRequest>>
 
+function useRemoveAddition(playlistId: string) {
+  const { apiBaseUrl } = useConfig()
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: async (additionId: string) => {
+      const result = await fetchApiData(
+        apiBaseUrl,
+        `/api/v1/playlists/${encodeURIComponent(playlistId)}/pending-additions/${encodeURIComponent(additionId)}`,
+        PendingAdditionUndoSchema,
+        { method: 'DELETE' },
+      )
+      if (result.kept)
+        throw new Error('Sync has already attempted this addition.')
+    },
+    onSettled: () => invalidatePlaylists(client),
+  })
+}
+
+function usePlaylistSyncJob(playlistId: string) {
+  const { apiBaseUrl } = useConfig()
+  const client = useQueryClient()
+  const refresh = () =>
+    Promise.all([
+      client.invalidateQueries({
+        queryKey: ['playlist', playlistId],
+        exact: true,
+      }),
+      client.invalidateQueries({ queryKey: ['playlists'] }),
+      client.invalidateQueries({ queryKey: ['jobs'] }),
+      client.invalidateQueries({ queryKey: ['job-activity'] }),
+    ])
+  const queue = useMutation({
+    mutationFn: ({ path, body }: SyncRequest) =>
+      fetchApiData(apiBaseUrl, path, EnrichmentResultSchema, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    onSettled: refresh,
+  })
+  const batch = useJobBatch(
+    apiBaseUrl,
+    queue.data?.queued ? queue.data.batchId : undefined,
+  )
+
+  const stop = useMutation({
+    mutationFn: async (job: NonNullable<PlaylistSummary['sync']['job']>) => {
+      const result = await dispatchJobCancellation(
+        [{ id: job.jobId, status: job.status }],
+        true,
+        (input) =>
+          fetchApiData(
+            apiBaseUrl,
+            '/api/v1/scrape/jobs/cancel',
+            BulkCancelJobsResultSchema,
+            { method: 'POST', body: JSON.stringify(input) },
+          ),
+        () => {},
+      )
+      const failure = result.results.find(
+        (entry) => entry.status !== 'cancelled',
+      )
+      if (failure)
+        throw new Error(failure.message ?? 'The sync job was not cancelled.')
+    },
+    onSettled: refresh,
+  })
+  return { queue, batch, stop }
+}
+
+const duplicateLabels: Record<PlaylistDuplicatePolicy, string> = {
+  skip: 'Skip duplicates',
+  again: 'Add again',
+  ask: 'Ask each time',
+}
+
 /**
  * Sync in Sources. An imported Spotify playlist or Liked Songs has its
  * schedule and Sync now; a public Spotify playlist has its Source, Refresh
@@ -833,6 +1001,12 @@ function PlaylistSyncPanel({
   const request = playlistSyncRequest(playlist)
   const imported = !isPublic || playlist.source === 'spotify'
   const priorJob = useRef<string | undefined>(undefined)
+  async function updateSummary(summary: PlaylistSummary) {
+    client.setQueryData<PlaylistDetail>(['playlist', playlist.id], (old) =>
+      old ? { ...old, ...summary } : old,
+    )
+    await client.invalidateQueries({ queryKey: ['playlists'] })
+  }
   const schedule = useMutation({
     mutationFn: (value: PlaylistSyncSchedule) =>
       fetchApiData(
@@ -841,35 +1015,36 @@ function PlaylistSyncPanel({
         PlaylistSummarySchema,
         { method: 'PUT', body: JSON.stringify({ schedule: value }) },
       ),
-    onSuccess: async (summary) => {
-      client.setQueryData<PlaylistDetail>(['playlist', playlist.id], (old) =>
-        old ? { ...old, ...summary } : old,
-      )
-      await client.invalidateQueries({ queryKey: ['playlists'] })
-    },
+    onSuccess: updateSummary,
   })
-  const queue = useMutation({
-    mutationFn: ({ path, body }: SyncRequest) =>
-      fetchApiData(apiBaseUrl, path, EnrichmentResultSchema, {
-        method: 'POST',
-        body: JSON.stringify(body),
-      }),
-    onSettled: () => {
-      void Promise.all([
-        client.invalidateQueries({
-          queryKey: ['playlist', playlist.id],
-          exact: true,
-        }),
-        client.invalidateQueries({ queryKey: ['playlists'] }),
-        client.invalidateQueries({ queryKey: ['jobs'] }),
-        client.invalidateQueries({ queryKey: ['job-activity'] }),
-      ])
-    },
+  const { queue, batch, stop } = usePlaylistSyncJob(playlist.id)
+  const duplicates = useMutation({
+    mutationFn: (duplicatePolicy: PlaylistDuplicatePolicy) =>
+      fetchApiData(
+        apiBaseUrl,
+        `/api/v1/playlists/${encodeURIComponent(playlist.id)}/duplicate-policy`,
+        PlaylistSummarySchema,
+        { method: 'PUT', body: JSON.stringify({ duplicatePolicy }) },
+      ),
+    onSuccess: updateSummary,
   })
-  const batch = useJobBatch(
-    apiBaseUrl,
-    queue.data?.queued ? queue.data.batchId : undefined,
-  )
+  const pending = useQuery({
+    queryKey: ['playlist', playlist.id, 'pending-additions'],
+    enabled: sync.syncable && playlist.source === 'spotify',
+    queryFn: ({ signal }) =>
+      fetchApiData(
+        apiBaseUrl,
+        `/api/v1/playlists/${encodeURIComponent(playlist.id)}/pending-additions`,
+        PendingAdditionsSchema,
+        { signal },
+      ),
+    ...detailQuery,
+  })
+  const notSent =
+    pending.data?.additions.filter((row) => row.state === 'not-sent').length ??
+    0
+  const unlisted = pending.data?.additions.filter((row) => !row.trackId) ?? []
+  const remove = useRemoveAddition(playlist.id)
   if (!sync.syncable && !isPublic)
     return (
       <Section title="Sync">
@@ -944,7 +1119,7 @@ function PlaylistSyncPanel({
                 ? (schedule.variables ?? sync.schedule)
                 : sync.schedule
             }
-            disabled={schedule.isPending}
+            disabled={schedule.isPending || duplicates.isPending}
             onChange={(event) => {
               const parsed = PlaylistSyncScheduleSchema.safeParse(
                 event.target.value,
@@ -958,6 +1133,31 @@ function PlaylistSyncPanel({
               </option>
             ))}
           </Select>
+          {playlist.acceptsAdditions && (
+            <Select
+              aria-label="Duplicates"
+              aria-busy={duplicates.isPending || undefined}
+              aria-invalid={duplicates.isError || undefined}
+              disabled={schedule.isPending || duplicates.isPending}
+              value={
+                duplicates.isPending
+                  ? duplicates.variables
+                  : (sync.duplicatePolicy ?? 'skip')
+              }
+              onChange={(event) => {
+                const policy = PlaylistDuplicatePolicySchema.safeParse(
+                  event.target.value,
+                )
+                if (policy.success) duplicates.mutate(policy.data)
+              }}
+            >
+              {PlaylistDuplicatePolicySchema.options.map((policy) => (
+                <option key={policy} value={policy}>
+                  {duplicateLabels[policy]}
+                </option>
+              ))}
+            </Select>
+          )}
           <span className="sr-only" role="status">
             {scheduleFeedback?.label}
           </span>
@@ -1005,18 +1205,38 @@ function PlaylistSyncPanel({
       >
         {syncLabel}
       </Button>
+      {job && active && !isPublic && (
+        <ConfirmAction
+          question="Stop the sync job?"
+          details="Unsent additions stay pending. Tracks already sent stay on Spotify."
+          confirmLabel="Stop"
+          confirmVariant="danger"
+          disabled={stop.isPending}
+          feedback={mutationFeedback(stop, {
+            pending: 'Stopping…',
+            success: 'Sync stopped',
+            error: 'Stop unconfirmed',
+          })}
+          onConfirm={() => stop.mutate(job)}
+        >
+          Stop
+        </ConfirmAction>
+      )}
     </>
   )
   return (
     <Section
       title="Sync"
+      className="dtl-playlist-contents"
       aside={
         // A public source's three controls wrap on a phone like any section's.
         isPublic ? actions : <span className="ds-actions">{actions}</span>
       }
     >
       <p className="ds-help">
-        Sync adds playlist tracks to your library.
+        {playlist.acceptsAdditions
+          ? 'Sync reads the playlist from Spotify, adds its tracks to your library and sends the tracks added here.'
+          : 'Sync adds playlist tracks to your library.'}
         {isPublic &&
           (imported
             ? ' Refresh and Sync now read the playlist through the selected source, which can use its credits.'
@@ -1025,6 +1245,27 @@ function PlaylistSyncPanel({
       {publicSource?.failure}
       {scheduleError && <Notice tone="danger">{scheduleError}</Notice>}
       {queueWarning && <Notice tone="danger">{queueWarning}</Notice>}
+      {duplicates.isError && (
+        <Notice tone="danger">
+          {errorMessage(
+            duplicates.error,
+            'Could not save the duplicate setting.',
+          )}
+        </Notice>
+      )}
+      {stop.isError && (
+        <Notice tone="danger">
+          {errorMessage(stop.error, 'Could not stop the sync.')}
+        </Notice>
+      )}
+      {remove.isError && (
+        <Notice tone="danger">
+          {errorMessage(remove.error, 'Could not remove the addition.')}
+        </Notice>
+      )}
+      {pending.isError && (
+        <Notice tone="danger">Could not load pending additions.</Notice>
+      )}
       <Facts
         items={[
           { label: 'Last checked', value: formatDateTime(sync.lastCheckedAt) },
@@ -1032,6 +1273,19 @@ function PlaylistSyncPanel({
             label: 'Contents stored',
             value: formatDateTime(playlist.importedAt),
           },
+          ...(playlist.acceptsAdditions || sync.pendingAdditions || notSent
+            ? [
+                {
+                  label: 'Pending additions',
+                  value: [
+                    formatCount(sync.pendingAdditions ?? 0),
+                    notSent ? `${formatCount(notSent)} not sent` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · '),
+                },
+              ]
+            : []),
           ...(!active && !isPublic
             ? [
                 {
@@ -1041,7 +1295,7 @@ function PlaylistSyncPanel({
               ]
             : []),
           {
-            label: 'Latest import',
+            label: playlist.acceptsAdditions ? 'Latest sync' : 'Latest import',
             value:
               batch && !receiptJob ? (
                 <JobBatchReceipt batch={batch} name="Import playlist" />
@@ -1058,6 +1312,25 @@ function PlaylistSyncPanel({
             : []),
         ]}
       />
+      {unlisted.map((row) => (
+        <Notice
+          key={row.id}
+          action={
+            row.canRemove && (
+              <Button
+                size="xs"
+                disabled={remove.isPending}
+                onClick={() => remove.mutate(row.id)}
+              >
+                Remove from this playlist
+              </Button>
+            )
+          }
+        >
+          {row.title ?? row.spotifyTrackId ?? row.spotifyAlbumId} ·{' '}
+          {row.state === 'not-sent' ? row.error : 'Pending'}
+        </Notice>
+      ))}
       {job && active && !job.activity && job.progress?.totalPages ? (
         <div aria-label="Import progress">
           <Progress

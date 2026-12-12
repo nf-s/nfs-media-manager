@@ -11,6 +11,9 @@ const mocks = vi.hoisted(() => ({
   schedule: vi.fn(),
   remove: vi.fn(),
   add: vi.fn(),
+  pending: vi.fn(),
+  undo: vi.fn(),
+  cancel: vi.fn(),
   additions: vi.fn(),
 }))
 vi.mock('@/env', () => ({
@@ -29,14 +32,15 @@ vi.mock('@/services/tracks', () => ({
   updatePlaylistSyncSchedule: mocks.schedule,
   removeImportedPlaylist: mocks.remove,
 }))
-vi.mock(
-  import('@/services/spotify-playlist-additions'),
-  async (importOriginal) => ({
-    ...(await importOriginal()),
-    queueSpotifyPlaylistAddition: mocks.add,
-    listSpotifyPlaylistAdditions: mocks.additions,
-  }),
-)
+vi.mock('@/services/spotify-playlist-additions', () => ({
+  listSpotifyPlaylistAdditions: mocks.additions,
+}))
+vi.mock('@/services/spotify-playlist-pending-additions', () => ({
+  addPendingAdditions: mocks.add,
+  listPendingAdditions: mocks.pending,
+  undoPendingAddition: mocks.undo,
+  cancelPendingAddition: mocks.cancel,
+}))
 import { ServerError } from '@/lib/error'
 import playlists from '../playlists'
 
@@ -96,12 +100,38 @@ describe('playlist API', () => {
       ['PUT', '/playlist-1/presentation', { presentation: null }],
       ['PUT', '/playlist-1/sync-schedule', { schedule: 'daily' }],
       ['POST', '/playlist-1/additions', { albumId: 'album-1' }],
+      ['GET', '/playlist-1/pending-additions', undefined],
+      ['DELETE', '/playlist-1/pending-additions/batches/b', undefined],
+      ['DELETE', '/playlist-1/pending-additions/entry', undefined],
       ['DELETE', '/playlist-1', undefined],
     ]
     for (const [method, path, body] of requests)
       expect((await send(method, path, body)).status).toBe(401)
     for (const fn of Object.values(mocks).filter((fn) => fn !== mocks.session))
       expect(fn).not.toHaveBeenCalled()
+  })
+
+  it('lists pending rows, undoes a batch and cancels one addition with origin checks', async () => {
+    const path = '/p/pending-additions'
+    mocks.pending.mockResolvedValue({ additions: [] })
+    expect((await send('GET', path)).status).toBe(200)
+    expect(mocks.pending).toHaveBeenCalledWith('p')
+    for (const [suffix, action] of [
+      ['batches/b', mocks.undo],
+      ['b', mocks.cancel],
+    ] satisfies [string, typeof mocks.undo][]) {
+      const url = `${path}/${suffix}`
+      expect(
+        (await send('DELETE', url, undefined, 'https://example.invalid'))
+          .status,
+      ).toBe(403)
+      expect(action).not.toHaveBeenCalled()
+      action.mockResolvedValue({ removed: 0, kept: 1 })
+      expect(await (await send('DELETE', url)).json()).toMatchObject({
+        data: { removed: 0, kept: 1 },
+      })
+      expect(action).toHaveBeenCalledWith('p', 'b')
+    }
   })
 
   it('shares validated playlist directory filters between independently loaded rows and counts', async () => {
@@ -261,11 +291,15 @@ describe('playlist API', () => {
     expect(mocks.schedule).toHaveBeenCalledWith('p', 'weekly', 'user-1')
 
     const addition = { playlistId: 'p', albumId: 'a', job }
-    mocks.add.mockResolvedValue(addition)
+    const pending = {
+      outcome: 'ask',
+      check: { total: 3, present: 1, sample: [] },
+    }
+    mocks.add.mockResolvedValue(pending)
     const added = await send('POST', '/p/additions', { albumId: 'a' })
     expect(added.status).toBe(200)
-    expect(await added.json()).toMatchObject({ data: addition })
-    expect(mocks.add).toHaveBeenCalledWith('p', { albumId: 'a' }, 'user-1')
+    expect(await added.json()).toMatchObject({ data: pending })
+    expect(mocks.add).toHaveBeenCalledWith('user-1', 'p', { albumId: 'a' })
 
     mocks.additions.mockResolvedValue({ additions: [addition] })
     expect((await send('GET', '/additions?albumId=a')).status).toBe(200)

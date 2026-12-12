@@ -46,6 +46,7 @@ export const PendingAdditionSchema = z.object({
   creator: z.string().nullable(),
   addedAt: z.string().datetime(),
   attemptedAt: z.string().datetime().nullable(),
+  canRemove: z.boolean(),
   sentAt: z.string().datetime().nullable(),
   /** Why the row was skipped or not sent, or the error of a failed attempt. */
   error: z.string().nullable(),
@@ -62,6 +63,7 @@ const ItemIdSchema = z.string().min(1).max(200)
 /** One track to add; `playlistEntryKey` names an entry of a public playlist. */
 export const PendingTrackSchema = TrackPlaylistAdditionInputSchema.omit({
   playlistId: true,
+  duplicates: true,
 }).extend({ trackId: ItemIdSchema })
 export type PendingTrack = z.infer<typeof PendingTrackSchema>
 
@@ -117,6 +119,8 @@ export type PendingAdditionCheck = z.infer<typeof PendingAdditionCheckSchema>
 /** PL-14's result: what was added, left out and added again. */
 export const PendingAdditionAddedSchema = z.object({
   outcome: z.literal('added'),
+  /** One unresolved album, whose tracks will be listed during sync. */
+  unlistedAlbum: z.boolean().optional(),
   /** Rows written: tracks, or one for an album not yet listed. */
   added: z.number().int().nonnegative(),
   /** Held tracks left out with `skip`. */

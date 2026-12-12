@@ -120,7 +120,9 @@ export function storedSpotifyPlaylistEntries(id: string | SQL) {
         and provider = 'spotify' and operation = 'playlist-contents' and details->'complete' = 'true'::jsonb
       order by observed_at desc, id desc limit 1
     ), waiting as not materialized (
-      select pending.playlist_id, pending.media_item_id, pending.sequence, pending.album_position,
+      select pending.id, pending.error,
+        pending.attempted_at is null and pending.attempt_job_id is null as can_remove,
+        pending.playlist_id, pending.media_item_id, pending.sequence, pending.album_position,
         pending.added_at, pending.state, pending.membership_created, pending.spotify_track_id
       from playlist_pending_addition pending
       where pending.playlist_id = ${id} and pending.state in ('pending', 'not-sent')
@@ -146,7 +148,8 @@ export function storedSpotifyPlaylistEntries(id: string | SQL) {
         and o.relationship_role = 'playlist_entry' and o.position is not null
     )
     select stored.playlist_id, stored.media_item_id, stored.position, stored.added_at,
-      null::text as pending_state, coalesce(stored.occurrence_spotify_id, lt.spotify_track_id) as spotify_track_id
+      null::text as pending_state, coalesce(stored.occurrence_spotify_id, lt.spotify_track_id) as spotify_track_id,
+      null::text as pending_id, null::text as pending_error, false as can_remove
     from stored
     left join library_track lt on lt.media_item_id = stored.media_item_id
     union all
@@ -170,7 +173,8 @@ export function storedSpotifyPlaylistEntries(id: string | SQL) {
             and earlier.state in ('pending', 'not-sent') and earlier.media_item_id is not null
             and (earlier.sequence, earlier.album_position) <= (waiting.sequence, waiting.album_position))
       )::int,
-      waiting.added_at, waiting.state, waiting.spotify_track_id
+      waiting.added_at, waiting.state, waiting.spotify_track_id,
+      waiting.id, waiting.error, waiting.can_remove
     from waiting
   `
 }

@@ -341,7 +341,7 @@ test('playlist listings, additions and link updates are titled, retryable task j
     'Update album and listening links · Synthetic mix',
   )
   for (const job of [listing, addition, trackAddition, links]) {
-    assert.equal(canRetryJob(job), true)
+    assert.equal(canRetryJob(job), job === listing || job === links)
     assert.equal(canRetryJob({ ...job, status: 'succeeded' }), false)
     assert.equal(canDismissJob(job), true)
   }

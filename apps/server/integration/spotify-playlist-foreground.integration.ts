@@ -6,7 +6,7 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import pg from 'pg'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import { LIBRARY_JOB_PROVIDER } from '@repo/schemas/job'
-import { TrackPlaylistAdditionSchema } from '@repo/schemas/track-playlist-additions'
+import { PendingAdditionResultSchema } from '@repo/schemas/playlist-sync'
 import {
   SPOTIFY_PLAYLIST_IMPORT_TASK,
   SPOTIFY_PLAYLIST_RECONCILIATION_TASK,
@@ -15,7 +15,7 @@ import { env } from '@/env'
 import { albumNameKey } from '@/lib/album-import-candidates'
 import { spotifyTokenFixture } from '@/plugins/builtin/__tests__/fixtures/spotify'
 import * as schema from '@/schemas/db'
-import { processQueuedJobById } from '@/services/jobs'
+import { createTaskJob, processQueuedJobById } from '@/services/jobs'
 import {
   isLibraryWriteConflict,
   lockLibraryTrackWrites,
@@ -89,6 +89,7 @@ vi.mock('@/services/spotify-oauth', async (importOriginal) => ({
     playlistChanges: true,
   }),
   spotifyPlaylistChangeToken: async () => 'fixture-access-token',
+  spotifyPlaylistToken: async () => 'fixture-access-token',
 }))
 
 let created = false
@@ -435,7 +436,7 @@ function playlistEvidenceCount(jobId: string) {
   )
 }
 
-it('appends a track to a stale Spotify playlist while playback saves and track merges stay available', async () => {
+it('keeps a track local until sync and sends it while playback saves and track merges stay available', async () => {
   const playlistId = 'foreground-append-playlist'
   const spotifyPlaylistId = spotifyId('foregroundappend')
   const playlistPath = `/v1/playlists/${spotifyPlaylistId}`
@@ -450,6 +451,7 @@ it('appends a track to a stale Spotify playlist while playback saves and track m
     source: 'spotify',
     spotifyId: spotifyPlaylistId,
     snapshotId: 'stored-snapshot',
+    spotifyEditable: true,
     importedAt: new Date('2025-01-01T00:00:00Z'),
   })
   await fixture.insert(schema.mediaItem).values([
@@ -493,8 +495,9 @@ it('appends a track to a stale Spotify playlist while playback saves and track m
         return Response.json({
           id: spotifyPlaylistId,
           name: 'Foreground append playlist',
-          snapshot_id: 'newer-snapshot',
-          items: { total: 1 },
+          snapshot_id:
+            requests.length > 1 ? 'appended-snapshot' : 'stored-snapshot',
+          items: { total: requests.length > 1 ? 2 : 1 },
         })
       if (method === 'GET' && url.pathname === `${playlistPath}/items`)
         return Response.json({
@@ -512,10 +515,22 @@ it('appends a track to a stale Spotify playlist while playback saves and track m
       playlistId,
     })
     expect(queued.status).toBe(200)
-    const { job } = TrackPlaylistAdditionSchema.parse(
-      (await queued.json()).data,
-    )
-    adding = runJob(job.jobId, 'spotify')
+    expect(
+      PendingAdditionResultSchema.parse((await queued.json()).data),
+    ).toMatchObject({ outcome: 'added', added: 1 })
+    expect(requests).toEqual([])
+    const job = await createTaskJob(SPOTIFY_PLAYLIST_IMPORT_TASK, ownerId, {
+      taskOptions: {
+        source: 'spotify',
+        spotifyId: spotifyPlaylistId,
+        name: 'Foreground append playlist',
+        snapshotId: null,
+        ownerName: null,
+        description: null,
+        artworkUrl: null,
+      },
+    })
+    adding = runJob(job.id, 'spotify')
     await Promise.race([
       posting.promise,
       adding.then(() => {
@@ -542,23 +557,19 @@ it('appends a track to a stale Spotify playlist while playback saves and track m
     resume.resolve()
     await adding
     expect(requests).toEqual([
+      { method: 'GET', path: playlistPath, body: undefined },
       {
         method: 'POST',
         path: `${playlistPath}/items`,
         body: JSON.stringify({ uris: [`spotify:track:${addedSpotifyId}`] }),
       },
+      { method: 'GET', path: playlistPath, body: undefined },
     ])
     expect(
-      await fixture.query.scrapeJob.findFirst({
-        where: eq(schema.scrapeJob.id, job.jobId),
+      await fixture.query.playlistPendingAddition.findFirst({
+        where: eq(schema.playlistPendingAddition.sentJobId, job.id),
       }),
-    ).toMatchObject({ status: 'succeeded', options: { added: 1 } })
-    expect(
-      await fixture.$count(
-        schema.scrapeJob,
-        sql`${schema.scrapeJob.options}->>'groupKey' = ${playlistGroupKey(spotifyPlaylistId)}`,
-      ),
-    ).toBe(0)
+    ).toMatchObject({ state: 'sent' })
     expect(
       await fixture.query.playlistItem.findMany({
         where: eq(schema.playlistItem.playlistId, playlistId),

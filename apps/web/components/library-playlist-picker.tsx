@@ -42,8 +42,12 @@ import {
   type SpotifyDestination,
   type TrackPlayback,
   useAddToPlaylist,
-  usePlaylistAdditions,
 } from './playlist-addition-controls'
+import { PendingAdditionUndoSchema } from '@repo/schemas/playlist-sync'
+import { formatCount } from '@repo/ui/lib/format'
+import { playlistHref } from '@/utils/playlist-links'
+import { invalidatePlaylists } from '@/utils/playlist-sync'
+import { fetchApiData } from '@/utils/api'
 import { useVirtualTable } from '@/hooks/useVirtualTable'
 import { useRecentPlaylists } from '@/hooks/useRecentPlaylists'
 import {
@@ -217,7 +221,6 @@ export function LibraryPlaylistPicker({
             playlistEntryKey={playlistEntryKey}
             spotifyTrackId={spotifyTrackId}
             similar={similar}
-            stored={Boolean(spotifyItem)}
             spotifyOnly={!itemId && !prepare}
           />
         ) : (
@@ -295,9 +298,7 @@ type PickerContentProps = {
 
 /**
  * The picker for one track or album: library playlists, unless
- * `spotifyOnly`, and the Spotify playlists that accept it. `stored` when
- * `itemId` is a stored item, whose earlier Spotify additions are read; else it
- * is a playlist entry's key.
+ * `spotifyOnly`, and the Spotify playlists that accept it.
  */
 function MusicPickerContent({
   itemId,
@@ -305,7 +306,6 @@ function MusicPickerContent({
   playlistEntryKey,
   spotifyTrackId,
   similar,
-  stored,
   spotifyOnly,
   ...content
 }: PickerContentProps &
@@ -313,23 +313,15 @@ function MusicPickerContent({
     mediaType: 'album' | 'track'
     itemId: string
     playlistEntryKey?: string
-    stored: boolean
     spotifyOnly: boolean
   }) {
   const report = useReportResult()
-  const { additionList } = usePlaylistAdditions(
-    mediaType,
-    itemId,
-    undefined,
-    stored,
-  )
-  const spotify = useAddToPlaylist(
-    mediaType,
-    itemId,
-    additionList,
-    playlistEntryKey,
-    { spotifyTrackId, similar },
-  )
+  const { apiBaseUrl } = useConfig()
+  const client = useQueryClient()
+  const spotify = useAddToPlaylist(mediaType, itemId, playlistEntryKey, {
+    spotifyTrackId,
+    similar,
+  })
   return (
     <PickerContent
       {...content}
@@ -338,10 +330,50 @@ function MusicPickerContent({
         mediaType,
         control: spotify,
         choose: (playlist) =>
-          spotify.destinations?.onChoose(playlist, ({ job }) => {
+          spotify.destinations?.onChoose(playlist, (addition) => {
+            const subject: PlaylistSubject =
+              mediaType === 'album' && !addition.unlistedAlbum
+                ? {
+                    ...content.subject,
+                    library: 'tracks',
+                    title: null,
+                    count: addition.added + addition.skipped,
+                  }
+                : content.subject
+            const text =
+              addition.added === 0
+                ? `${subjectName(subject)} already in “${playlist.name}”. Skipped ${formatCount(addition.skipped)}.`
+                : [
+                    additionResultText(subject, playlist.name, {
+                      ...addition,
+                      repeated: 0,
+                    }),
+                    addition.repeated
+                      ? `Repeated ${formatCount(addition.repeated)}.`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' ')
             report({
-              text: `${subjectName(content.subject)} for “${playlist.name}” on Spotify.`,
-              action: { label: `Add to ${playlist.name}`, job },
+              text,
+              action: {
+                label: 'Open playlist',
+                href: playlistHref(playlist.id),
+              },
+              undo:
+                addition.added === 0
+                  ? undefined
+                  : async () => {
+                      const result = await fetchApiData(
+                        apiBaseUrl,
+                        `/api/v1/playlists/${encodeURIComponent(playlist.id)}/pending-additions/batches/${encodeURIComponent(addition.batchId)}`,
+                        PendingAdditionUndoSchema,
+                        { method: 'DELETE' },
+                      )
+                      await invalidatePlaylists(client)
+                      if (result.kept)
+                        return `Removed ${formatCount(result.removed)}. Sync already processed ${formatCount(result.kept)}.`
+                    },
             })
             content.close()
             content.onAdded?.()

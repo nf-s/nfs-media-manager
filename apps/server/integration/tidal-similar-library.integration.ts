@@ -43,7 +43,7 @@ import { getTidalSimilar } from '@/services/tidal-similar'
 import { addTidalSimilarToLibrary } from '@/services/tidal-similar-library'
 import { getTidalTrackMatch } from '@/services/tidal-track-match'
 import { getTrackDetail, loadTracks } from '@/services/tracks'
-import { checkSpotifyTrackPlaylistAddition } from '@/services/spotify-track-playlist-additions'
+import { checkSpotifyTrackPlaylistAddition } from '@/services/spotify-playlist-pending-additions'
 import { observePlaybackCatalog } from '@/services/playback-catalog'
 import { addCatalogItem } from '@/services/spotify-album-reference'
 import {

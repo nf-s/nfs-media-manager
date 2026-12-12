@@ -34,18 +34,18 @@ The work is built in five stages. Stage 1 is storage and the pending-addition se
 
 ## Adding
 
-- SYNC-21: Adding a track or album to a Spotify playlist from any entry point writes pending additions (SYNC-05), with PL-23's result line, **Open playlist**, **Undo** and **Dismiss**.
-- SYNC-22: The playlist's Duplicates setting decides held tracks when adding; under Ask each time the PL-22 step asks from the stored copy.
+- SYNC-21: Adding a track or album to a Spotify playlist from any entry point writes pending additions (SYNC-05), with PL-23's result line, **Open playlist**, **Undo** for a new batch and **Dismiss**. Undo reports how many additions it could remove when some have already been attempted.
+- SYNC-22: The playlist's Duplicates setting decides held tracks when adding; Skip duplicates is the default. Under Ask each time the PL-22 step asks from the stored copy, including pending additions, before anything is written.
 - SYNC-23: Recent destinations (PL-27) include playlists with pending additions.
 
 ## Playlist detail
 
 - SYNC-24: The Sources tab's Sync section has a **Duplicates** select after **Schedule**: Skip duplicates, Add again, Ask each time. It is shown for playlists that accept additions.
 - SYNC-25: The Sync section has a fact row for pending additions and shows the latest sync with the shared job status indicator.
-- SYNC-26: The entries table shows Pending and Not sent in its status column. A pending row's More menu has **Remove from this playlist**, which cancels the addition (SYNC-08).
-- SYNC-27: How a pending entry is marked in the Grid and List layouts is decided from concept pages before it is built.
+- SYNC-26: In Table, List and Grid, group **Not sent** then **Pending** after the other tracks under every sort and search. Count the matching entries in each group and keep the chosen order within each group. Use a table group row or a Section heading. Show the failure reason with the track and in More. Pending shows when the tracks will be sent and offers **Sync now**.
+- SYNC-27: **Remove from this playlist** in More cancels an unattempted addition (SYNC-08). Entries without a listed recording can be removed from Sources under the same rule. Show sync progress and allow cancellation while queued or running.
 
 ## Retiring addition jobs
 
-- SYNC-28: Once no `spotify-playlist-add-track` or `spotify-playlist-add-album` job is queued or running, those tasks, their runners and their retry reads are removed. Past jobs stay as history.
+- SYNC-28: Once no `spotify-playlist-add-track` or `spotify-playlist-add-album` job is queued or running, retire both runners and their retry reads. Keep past jobs and responses as history. Refuse to replay an interrupted addition.
 - SYNC-29: The playlist and track documentation describes additions as pending additions sent by the sync.

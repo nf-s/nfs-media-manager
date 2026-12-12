@@ -115,7 +115,7 @@ import {
 import { removeSonovaultData } from '@/services/sonovault-track-lookup'
 import { storeSpotifyCodeLookup } from '@/services/spotify-similar-lookup'
 import { listSpotifyTrackSearchStatuses } from '@/services/spotify-track-search'
-import { checkSpotifyTrackPlaylistAddition } from '@/services/spotify-track-playlist-additions'
+import { checkSpotifyTrackPlaylistAddition } from '@/services/spotify-playlist-pending-additions'
 import { observePlaybackCatalog } from '@/services/playback-catalog'
 import {
   addLibraryPlaylistEntries,

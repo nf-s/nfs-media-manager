@@ -100,7 +100,7 @@ function results(busy: (id: string) => boolean = () => false) {
 }
 
 function Notice({ mediaType }: { mediaType: 'album' | 'track' }) {
-  return <>{useAddToPlaylist(mediaType, 'item-1', []).notice}</>
+  return <>{useAddToPlaylist(mediaType, 'item-1').notice}</>
 }
 
 test('the picker lists Spotify playlists that accept additions under their own heading', () => {

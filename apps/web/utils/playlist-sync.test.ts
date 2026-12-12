@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { formatDateTime } from '@repo/ui/lib/format'
 import { PlaylistSummarySchema } from '@repo/schemas/tracks'
 import {
   formatPlaylistDuration,
@@ -84,7 +85,7 @@ test('the next sync is a time or the reason there is none', () => {
   const at = '2026-01-03T04:05:00.000Z'
   assert.equal(
     playlistNextSync({ ...playlist.sync, nextScheduledAt: at }),
-    new Date(at).toLocaleString(),
+    formatDateTime(at),
   )
   assert.equal(
     playlistNextSync({ ...playlist.sync, schedule: 'off' }),

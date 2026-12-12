@@ -794,6 +794,43 @@
         '',
         { label: 'Filter options' },
       )
+      const waitingTracks = D.data.TRACKS.slice(5, 8)
+      const failedTrack = {
+        ...D.data.TRACKS[4],
+        by: 'No longer linked to Spotify',
+      }
+      const waitingNote =
+        '3 · sent with the next sync, 5–10 min after the last addition'
+      const waitingAction = btn('Sync now', { variant: 'link', size: 'xs' })
+      const waitingViews = ['list', 'grid']
+        .map((view) => {
+          const item = view === 'list' ? D.row : D.card
+          return g.spec(
+            section('Not sent', '', {
+              group: true,
+              note: '1 · open More to remove',
+            }) +
+              `<div class="ds-${view}">${item(failedTrack)}</div>` +
+              section('Pending', '', {
+                group: true,
+                note: waitingNote,
+                aside: waitingAction,
+              }) +
+              `<div class="ds-${view}">${waitingTracks.map((track) => item(track)).join('')}</div>`,
+          )
+        })
+        .join('')
+      const playlistSync = section(
+        'Sync',
+        D.facts([
+          ['Pending additions', '3'],
+          ['Next sync', '9 Dec 2026 14:20'],
+          ['Latest sync', D.jobIndicator('done', 'Sync playlist')],
+        ]),
+        {
+          aside: `<span class="ds-actions">${D.select(['Daily', 'Off', 'Every hour', 'Every 3 hours', 'Every 6 hours', 'Weekly'], { label: 'Schedule' })}${D.select(['Skip duplicates', 'Add again', 'Ask each time'], { label: 'Duplicates' })}${btn('Sync now')}</span>`,
+        },
+      )
       const playlistTracks = D.inspector({
         crumbs: ['Playlists', PL[0].title],
         head: playlistHead,
@@ -821,7 +858,23 @@
                   { h: 'Artists', c: (r) => D.link(r.by) },
                   { h: 'Duration', end: true, w: 80, c: (r) => r.duration },
                 ],
-                D.data.TRACKS.slice(0, 8),
+                [
+                  ...D.data.TRACKS.slice(0, 4),
+                  {
+                    _groupHtml: D.groupActions(
+                      '',
+                      'Not sent · 1 · open More to remove',
+                    ),
+                  },
+                  failedTrack,
+                  {
+                    _groupHtml: D.groupActions(
+                      waitingAction,
+                      `Pending · ${waitingNote}`,
+                    ),
+                  },
+                  ...waitingTracks,
+                ],
               )}</div>`,
           ),
           { flush: true, aside: filterOptions },
@@ -1255,8 +1308,11 @@
             body:
               `<p>An artist's Albums and Tracks tabs, a person's Films and a channel's or show's items are the Browse list for that item, with the Browse toolbar and the filter line under it. A playlist's tracks have the same toolbar with the count at its end.</p>` +
               `<div class="g-inspectors">${inspectorFrame(artistAlbums, 640)}${inspectorFrame(artistTracks, 640)}${inspectorFrame(playlistTracks, 640)}${inspectorFrame(libraryPlaylist, 640)}</div>` +
+              waitingViews +
+              g.spec(playlistSync) +
               `<div>${g.label('Playlist · Filter options, open')}${g.spec(`<div style="width:200px">${filterOptionsMenu}</div>`)}</div>` +
               g.rules([
+                '<b>Spotify additions.</b> Under every sort and search, keep Not sent above Pending at the end, each group in the chosen order. Put the reason in place of the artist. Sync now runs the same import as the Sources action. Sources shows Duplicates after Schedule for editable playlists and lets you stop an active sync.',
                 '<b>The same toolbar as Browse:</b> search, sort picker, direction, view switch and the Filters button, in that order. The Filters button is short: the icon and the number of filters that are on.',
                 '<b>The filter line</b> holds the active filters and Clear all, then the count and Show in Albums, Show in Tracks or the like, which opens the same result on the Browse page. The count and the link are on this line, not in the toolbar, and the line is there with no filter on.',
                 '<b>Lists with only a count,</b> such as a playlist’s tracks, keep the count at the end of the toolbar and have no filter line.',

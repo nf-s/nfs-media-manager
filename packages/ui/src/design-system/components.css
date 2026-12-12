@@ -2115,6 +2115,14 @@ a:focus-visible > .ds-logo[data-none] {
 .ds-section[data-flush] {
   border-top: 0;
 }
+.ds-section[data-group] {
+  padding: var(--ds-6) var(--ds-gutter) var(--ds-3);
+  border-top-color: var(--ds-line);
+}
+.ds-section[data-group] + .ds-grid,
+.ds-section[data-group] + .browse-extent > .ds-grid {
+  padding-top: var(--ds-3);
+}
 .ds-section-head {
   display: flex;
   align-items: center;

@@ -58,15 +58,13 @@ vi.mock('@/services/track-tags', () => ({
   removeTrackTag: mocks.removeTag,
   resetTrackTags: mocks.resetTags,
 }))
-vi.mock(
-  import('@/services/spotify-track-playlist-additions'),
-  async (importOriginal) => ({
-    ...(await importOriginal()),
-    queueSpotifyTrackPlaylistAddition: mocks.addTrack,
-    listSpotifyTrackPlaylistAdditions: mocks.additions,
-    checkSpotifyTrackPlaylistAddition: mocks.checkTrack,
-  }),
-)
+vi.mock('@/services/spotify-track-playlist-additions', () => ({
+  listSpotifyTrackPlaylistAdditions: mocks.additions,
+}))
+vi.mock('@/services/spotify-playlist-pending-additions', () => ({
+  addPendingAdditions: mocks.addTrack,
+  checkSpotifyTrackPlaylistAddition: mocks.checkTrack,
+}))
 import { ServerError } from '@/lib/error'
 import tracks from '../tracks'
 
@@ -501,7 +499,7 @@ describe('tracks API', () => {
     expect((await send({ targetId: 'target' })).status).toBe(409)
   })
 
-  it('authorizes and validates track playlist additions before queueing', async () => {
+  it('authorizes and validates track playlist additions before storing', async () => {
     const path = '/source/playlist-additions'
     for (const body of [
       {},
@@ -524,7 +522,7 @@ describe('tracks API', () => {
     expect(mocks.additions).not.toHaveBeenCalled()
   })
 
-  it('returns queued track additions and their stored statuses', async () => {
+  it('applies duplicate choices to pending additions and retains historical statuses', async () => {
     const addition = {
       trackId: 'source',
       resolvedTrackId: 'source',
@@ -537,20 +535,26 @@ describe('tracks API', () => {
         progress: null,
       },
     }
-    mocks.addTrack.mockResolvedValue(addition)
+    const pending = {
+      outcome: 'added',
+      batchId: 'batch',
+      added: 1,
+      skipped: 0,
+      repeated: 1,
+    }
+    mocks.addTrack.mockResolvedValue(pending)
     mocks.additions.mockResolvedValue({ additions: [addition] })
-    const queued = await send(
-      { playlistId: 'p' },
+    const saved = await send(
+      { playlistId: 'p', duplicates: 'again' },
       'http://localhost:3001',
       '/source/playlist-additions',
     )
-    expect(queued.status).toBe(200)
-    expect(await queued.json()).toMatchObject({ data: addition })
-    expect(mocks.addTrack).toHaveBeenCalledExactlyOnceWith(
-      'source',
-      { playlistId: 'p' },
-      'user-1',
-    )
+    expect(saved.status).toBe(200)
+    expect(await saved.json()).toMatchObject({ data: pending })
+    expect(mocks.addTrack).toHaveBeenCalledExactlyOnceWith('user-1', 'p', {
+      tracks: [{ trackId: 'source' }],
+      duplicates: 'again',
+    })
     const listed = await app.request(
       'http://localhost:4001/source/playlist-additions',
     )

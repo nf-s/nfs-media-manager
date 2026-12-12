@@ -10,10 +10,14 @@ import {
   CoverageSchema,
 } from '@repo/schemas/coverage'
 import { ListeningSeriesSchema } from '@repo/schemas/lastfm'
-import { PlaylistDuplicateSettingsSchema } from '@repo/schemas/playlist-sync'
+import {
+  PendingAdditionResultSchema,
+  PendingAdditionsSchema,
+  PendingAdditionUndoSchema,
+  PlaylistDuplicateSettingsSchema,
+} from '@repo/schemas/playlist-sync'
 import {
   PlaylistAlbumAdditionInputSchema,
-  PlaylistAlbumAdditionSchema,
   PlaylistAlbumAdditionsQuerySchema,
   PlaylistAlbumAdditionsSchema,
   PlaylistBrowsePageSchema,
@@ -49,13 +53,16 @@ import {
   removeImportedPlaylist,
   updatePlaylistSyncSchedule,
 } from '@/services/tracks'
-import {
-  checkSpotifyPlaylistAlbum,
-  listSpotifyPlaylistAdditions,
-  queueSpotifyPlaylistAddition,
-} from '@/services/spotify-playlist-additions'
+import { listSpotifyPlaylistAdditions } from '@/services/spotify-playlist-additions'
 import { getPlaylistListeningSeries } from '@/services/listening-series'
-import { updatePlaylistDuplicatePolicy } from '@/services/spotify-playlist-pending-additions'
+import {
+  addPendingAdditions,
+  cancelPendingAddition,
+  checkPendingAddition,
+  listPendingAdditions,
+  undoPendingAddition,
+  updatePlaylistDuplicatePolicy,
+} from '@/services/spotify-playlist-pending-additions'
 import {
   getPlaylistArtistCoverage,
   getPlaylistCoverage,
@@ -512,7 +519,7 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
     async (c) =>
       generateJsonResponse(
         c,
-        await checkSpotifyPlaylistAlbum(
+        await checkPendingAddition(
           c.req.valid('param').id,
           c.req.valid('query'),
         ),
@@ -536,10 +543,10 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
       responses: {
         200: {
           description:
-            'Queue a job adding the album to the Spotify playlist, or return the one queued or running',
+            'Store the album for the next sync, or return the duplicate check',
           content: {
             'application/json': {
-              schema: createResponseSchema(PlaylistAlbumAdditionSchema),
+              schema: createResponseSchema(PendingAdditionResultSchema),
             },
           },
         },
@@ -547,19 +554,116 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
         403: jsonErrorResponse('Request origin is not allowed'),
         404: jsonErrorResponse('Playlist or album not found'),
         422: validationErrorResponse,
-        429: jsonErrorResponse('Spotify is cooling down or halted'),
       },
     }),
     async (c) =>
       generateJsonResponse(
         c,
-        await queueSpotifyPlaylistAddition(
+        await addPendingAdditions(
+          requireOwnerUser(c).id,
           c.req.valid('param').id,
           c.req.valid('json'),
-          userId(c),
         ),
         200,
       ),
+  )
+  .openapi(
+    createRoute({
+      method: 'get',
+      path: '/:id/pending-additions',
+      middleware: [authMiddleware()],
+      request: { params: PlaylistParamsSchema },
+      responses: {
+        200: {
+          description: 'Waiting additions and entries the sync could not send',
+          content: {
+            'application/json': {
+              schema: createResponseSchema(PendingAdditionsSchema),
+            },
+          },
+        },
+        401: jsonErrorResponse('Unauthorized'),
+        422: validationErrorResponse,
+      },
+    }),
+    async (c) => {
+      requireOwnerUser(c)
+      return generateJsonResponse(
+        c,
+        await listPendingAdditions(c.req.valid('param').id),
+        200,
+      )
+    },
+  )
+  .openapi(
+    createRoute({
+      method: 'delete',
+      path: '/:id/pending-additions/batches/:batchId',
+      middleware: [authMiddleware(), sameOrigin],
+      request: {
+        params: PlaylistParamsSchema.extend({
+          batchId: z.string().min(1).max(200),
+        }),
+      },
+      responses: {
+        200: {
+          description: 'Undo a batch of unsent additions',
+          content: {
+            'application/json': {
+              schema: createResponseSchema(PendingAdditionUndoSchema),
+            },
+          },
+        },
+        401: jsonErrorResponse('Unauthorized'),
+        403: jsonErrorResponse('Request origin is not allowed'),
+        404: jsonErrorResponse('Playlist not found'),
+        422: validationErrorResponse,
+      },
+    }),
+    async (c) => {
+      requireOwnerUser(c)
+      const { id, batchId } = c.req.valid('param')
+      return generateJsonResponse(
+        c,
+        await undoPendingAddition(id, batchId),
+        200,
+      )
+    },
+  )
+  .openapi(
+    createRoute({
+      method: 'delete',
+      path: '/:id/pending-additions/:additionId',
+      middleware: [authMiddleware(), sameOrigin],
+      request: {
+        params: PlaylistParamsSchema.extend({
+          additionId: z.string().min(1).max(200),
+        }),
+      },
+      responses: {
+        200: {
+          description: 'Remove one unsent addition',
+          content: {
+            'application/json': {
+              schema: createResponseSchema(PendingAdditionUndoSchema),
+            },
+          },
+        },
+        401: jsonErrorResponse('Unauthorized'),
+        403: jsonErrorResponse('Request origin is not allowed'),
+        404: jsonErrorResponse('Playlist not found'),
+        422: validationErrorResponse,
+      },
+    }),
+    async (c) => {
+      requireOwnerUser(c)
+      const { id, additionId } = c.req.valid('param')
+      return generateJsonResponse(
+        c,
+        await cancelPendingAddition(id, additionId),
+        200,
+      )
+    },
   )
   .openapi(
     createRoute({

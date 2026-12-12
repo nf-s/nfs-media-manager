@@ -678,15 +678,11 @@ test('uses an exact public occurrence while its source loads, and ignores late p
     expect(new URL(request.url()).pathname).toContain(`/${conflict.key}/`)
     additions.push(request.postDataJSON())
     return ok(route, {
-      trackId: conflict.key,
-      resolvedTrackId: null,
-      playlistId: destination.id,
-      job: {
-        jobId: 'fixture-append',
-        status: 'queued',
-        errorMessage: null,
-        finishedAt: null,
-      },
+      outcome: 'added',
+      added: 1,
+      skipped: 0,
+      repeated: 0,
+      batchId: 'fixture-append',
     })
   })
 
@@ -890,7 +886,10 @@ test('uses an exact public occurrence while its source loads, and ignores late p
       spotifyTrackId: spotifyId,
     }
     await expect.poll(() => additions).toEqual([recording])
-    expect(checks).toEqual([recording])
+    expect(checks).toEqual([])
+    await expect(
+      page.getByRole('link', { name: 'Open playlist' }),
+    ).toBeVisible()
 
     await sources.click()
     await select.selectOption('groundsocial')

@@ -292,10 +292,6 @@ import {
   runSpotifyTrackAlbumLookup,
 } from '@/services/spotify-album-reference'
 import {
-  prepareSpotifyPlaylistAddition,
-  runSpotifyPlaylistAddition,
-} from '@/services/spotify-playlist-additions'
-import {
   prepareSpotifyPodcastSyncRun,
   runSpotifyPodcastSyncJob,
 } from '@/services/spotify-podcast-sync'
@@ -308,10 +304,6 @@ import {
   prepareMixMetadataRefresh,
   runMixMetadataRefresh,
 } from '@/services/refresh-mix-metadata'
-import {
-  prepareSpotifyTrackPlaylistAddition,
-  runSpotifyTrackPlaylistAddition,
-} from '@/services/spotify-track-playlist-additions'
 import {
   prepareBrowseSpotifyTrackSearch,
   prepareSpotifyTrackSearch,
@@ -2397,22 +2389,6 @@ const taskJobs = new Map<string, TaskJobDefinition>([
     },
   ],
   [
-    SPOTIFY_PLAYLIST_ADD_TRACK_TASK,
-    {
-      provider: 'spotify',
-      prepare: prepareSpotifyTrackPlaylistAddition,
-      run: runSpotifyTrackPlaylistAddition,
-    },
-  ],
-  [
-    SPOTIFY_PLAYLIST_ADD_ALBUM_TASK,
-    {
-      provider: 'spotify',
-      prepare: prepareSpotifyPlaylistAddition,
-      run: runSpotifyPlaylistAddition,
-    },
-  ],
-  [
     YOUTUBE_SYNC_TASK,
     {
       provider: 'youtube',
@@ -3180,6 +3156,17 @@ async function processTaskJob(
     return saved
   }
 
+  if (
+    task === SPOTIFY_PLAYLIST_ADD_TRACK_TASK ||
+    task === SPOTIFY_PLAYLIST_ADD_ALBUM_TASK
+  ) {
+    await finish(
+      'failed',
+      'error',
+      'This addition job was retired. Sync the playlist to check its contents before adding again.',
+    )
+    return
+  }
   if (
     !definition ||
     !plugin ||
@@ -4767,6 +4754,15 @@ export async function retryJob(
   if (!original)
     throw new ServerError({ statusCode: 404, message: 'Job not found' })
   const task = getJobTask(original.options)
+  if (
+    task === SPOTIFY_PLAYLIST_ADD_TRACK_TASK ||
+    task === SPOTIFY_PLAYLIST_ADD_ALBUM_TASK
+  )
+    throw new ServerError({
+      statusCode: 422,
+      message:
+        'This addition job was retired. Sync the playlist to check its contents before adding again.',
+    })
   if (task === SPOTIFY_SAVED_ALBUM_TASK && original.options.userId !== userId)
     throw new ServerError({ statusCode: 404, message: 'Job not found' })
   if (typeof original.options.retryJobId === 'string') {

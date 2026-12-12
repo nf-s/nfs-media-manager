@@ -921,7 +921,7 @@
 
   /* o.mark is markup before the title, such as a provider mark */
   function section(title, body, o = {}) {
-    return `<section class="ds-section"${attrs({ 'data-flush': o.flush })}>${title ? `<div class="ds-section-head">${o.mark || ''}<h3>${esc(title)}</h3>${o.note ? `<span class="ds-muted">${o.note}</span>` : ''}${o.aside ? `<span class="ds-section-aside">${o.aside}</span>` : ''}</div>` : ''}${body}</section>`
+    return `<section class="ds-section"${attrs({ 'data-flush': o.flush, 'data-group': o.group })}>${title ? `<div class="ds-section-head">${o.mark || ''}<h3>${esc(title)}</h3>${o.note ? `<span class="ds-muted">${o.note}</span>` : ''}${o.aside ? `<span class="ds-section-aside">${o.aside}</span>` : ''}</div>` : ''}${body}</section>`
   }
 
   const meter = (pct, tone, inline = false) => {

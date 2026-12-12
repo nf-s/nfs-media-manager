@@ -38,14 +38,22 @@ export async function listRecentPlaylists(
   if (scope !== 'library' && listsImportedPlaylists(library))
     sources.push(sql`
       select 'spotify' as destination_source, p.id as destination_id,
-        max(j.created_at) as destination_added_at
-      from scrape_job j
-      join playlist p on p.id = j.options->>'playlistId'
-        and p.spotify_id = j.options->>'spotifyPlaylistId'
-      where j.provider = 'spotify' and j.requested_by_user_id = ${userId}
-        and j.options->>'task' in (${SPOTIFY_PLAYLIST_ADD_ALBUM_TASK}, ${SPOTIFY_PLAYLIST_ADD_TRACK_TASK})
-        and j.status in ('queued', 'running', 'succeeded')
-        and ${listedImportedPlaylist} and ${playlistCanAcceptAdditions}
+        max(a.added_at) as destination_added_at
+      from (
+        select playlist_id, added_at
+        from playlist_pending_addition
+        where added_by_user_id = ${userId} and state in ('pending', 'sent')
+        union all
+        select prior.id, j.created_at
+        from scrape_job j
+        join playlist prior on prior.id = j.options->>'playlistId'
+          and prior.spotify_id = j.options->>'spotifyPlaylistId'
+        where j.provider = 'spotify' and j.requested_by_user_id = ${userId}
+          and j.options->>'task' in (${SPOTIFY_PLAYLIST_ADD_ALBUM_TASK}, ${SPOTIFY_PLAYLIST_ADD_TRACK_TASK})
+          and j.status in ('queued', 'running', 'succeeded')
+      ) a
+      join playlist p on p.id = a.playlist_id
+      where ${listedImportedPlaylist} and ${playlistCanAcceptAdditions}
         ${excludedDestination(excludePlaylistId, sql`p.id`)}
       group by p.id`)
   if (!sources.length) return { items: [] }

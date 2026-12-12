@@ -1,16 +1,10 @@
-import { eq, sql, type SQL } from 'drizzle-orm'
+import { sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
-import { getJobProgress } from '@repo/schemas/job'
 import type { LastfmSimilarItem, TidalSimilarItem } from '@repo/schemas/tidal'
-import {
-  PlaylistEntryCheckSchema,
-  type PlaylistEntryCheck,
-} from '@repo/schemas/tracks'
 import {
   SPOTIFY_PLAYLIST_ADD_TRACK_TASK,
   TrackPlaybackSimilarSchema,
   TrackPlaylistAdditionInputSchema,
-  TrackPlaylistAdditionSchema,
   TrackPlaylistAdditionsSchema,
   type TrackPlaybackSimilar,
   type TrackPlaylistAddition,
@@ -20,7 +14,6 @@ import { ServerError } from '@/lib/error'
 import { validIsrcSql } from '@/lib/isrc'
 import { spotifyTrackReferenceTypes } from '@/lib/musicbrainz-reference-identities'
 import { SpotifyIdSchema } from '@/lib/spotify-api'
-import { playlist } from '@/schemas/db'
 import { findStoredLastfmSuggestion } from './lastfm-similar'
 import { getSimilarHops } from './similar-hops'
 import { activeSimilarMatchDecision } from './similar-match-decisions'
@@ -31,15 +24,7 @@ import {
 } from './similar-playback-match'
 import { findStoredTidalSuggestion } from './tidal-similar'
 import { soundchartsPlaylistTrackId } from './soundcharts-playlist-track-identity'
-import { createTaskJob, type TaskJobContext, type TaskJobResult } from './jobs'
 import { latestSpotifyJobs, refused } from './spotify-playlist-state'
-import {
-  appendSpotifyPlaylistTracks,
-  appendStoredPlaylistTracks,
-  storedSpotifyOccurrences,
-  prepareSpotifyPlaylistWrite,
-} from './spotify-playlist-additions'
-
 // `spotifyTrackId` in the options is the recording the job adds, so the
 // recording the player sent travels as `playingSpotifyTrackId`.
 const RequestSchema = z.object({
@@ -300,172 +285,6 @@ export async function trackSpotifyReference(
   throw refused(
     'The recording playing is not linked to this track. Open the track again before adding it.',
   )
-}
-
-export async function prepareSpotifyTrackPlaylistAddition(
-  userId: string | null,
-  input: Record<string, unknown>,
-) {
-  const {
-    trackId,
-    playlistId,
-    playlistEntryKey,
-    playingSpotifyTrackId,
-    similar,
-  } = RequestSchema.parse(input)
-  const target = await prepareSpotifyPlaylistWrite(userId, playlistId, 'track')
-  const track = await trackSpotifyReference(trackId, {
-    playlistEntryKey,
-    playingSpotifyTrackId,
-    similar,
-  })
-  return {
-    ...target,
-    trackId,
-    ...(playlistEntryKey && { playlistEntryKey }),
-    ...(playingSpotifyTrackId && { playingSpotifyTrackId }),
-    ...(similar && { similar }),
-    groupKey:
-      `spotify-add-track:${playlistId}:${trackId}` +
-      (track.own ? '' : ':' + track.spotifyId),
-    spotifyTrackId: track.spotifyId,
-    trackTitle: track.title,
-  }
-}
-
-/**
- * Whether the stored copy of a Spotify playlist already holds the track, with
- * the track as evidence. Reads only the library; nothing from Spotify.
- */
-export async function checkSpotifyTrackPlaylistAddition(
-  trackId: string,
-  input: Record<string, unknown>,
-): Promise<PlaylistEntryCheck> {
-  const { playlistId, playlistEntryKey, spotifyTrackId, similar } =
-    TrackPlaylistAdditionInputSchema.parse(input)
-  const [target] = await db
-    .select({ source: playlist.source })
-    .from(playlist)
-    .where(eq(playlist.id, playlistId))
-  if (!target)
-    throw new ServerError({ statusCode: 404, message: 'Playlist not found' })
-  if (target.source !== 'spotify')
-    throw refused('Only imported Spotify playlists accept tracks.')
-  const track = await trackSpotifyReference(trackId, {
-    playlistEntryKey,
-    playingSpotifyTrackId: spotifyTrackId,
-    similar,
-  })
-  const held = await storedSpotifyOccurrences(
-    playlistId,
-    [track.spotifyId],
-    new Map([[trackId, track.spotifyId]]),
-  )
-  const present = (held.get(track.spotifyId) ?? 0) > 0
-  return PlaylistEntryCheckSchema.parse({
-    total: 1,
-    present: present ? 1 : 0,
-    sample: present ? [{ id: trackId, title: track.title, creator: null }] : [],
-  })
-}
-
-export async function runSpotifyTrackPlaylistAddition(
-  context: TaskJobContext,
-  input: Record<string, unknown>,
-): Promise<TaskJobResult> {
-  try {
-    const options = OptionsSchema.parse(input)
-    await context.assertActive()
-    const target = await prepareSpotifyPlaylistWrite(
-      options.userId,
-      options.playlistId,
-      'track',
-    )
-    const track = await trackSpotifyReference(options.trackId, options)
-    if (
-      target.spotifyPlaylistId !== options.spotifyPlaylistId ||
-      track.spotifyId !== options.spotifyTrackId
-    )
-      throw refused(
-        'The track or playlist identity changed. Queue the addition again.',
-      )
-    const result = await appendSpotifyPlaylistTracks(context, options, {
-      ids: async () => [options.spotifyTrackId],
-      // A track is always appended again; the duplicates step asked first.
-      held: (ids) =>
-        storedSpotifyOccurrences(
-          options.playlistId,
-          ids,
-          new Map([[options.trackId, options.spotifyTrackId]]),
-        ),
-      skipHeld: false,
-      storedTotal: 0,
-      retryOf: options.retryOf,
-      unconfirmedRefusal:
-        'The previous attempt got no answer from Spotify, so the track may have been added. Check the playlist before adding it again.',
-    })
-    if (!result || !(await context.isActive())) return { outcome: 'stopped' }
-    return {
-      outcome: 'complete',
-      message: `Added ${options.trackTitle} to ${options.playlistName}.`,
-      options: {
-        added: result.addedIds.length,
-        alreadyPresent: result.alreadyPresent,
-        importJobId: null,
-      },
-      persist: (tx) =>
-        appendStoredPlaylistTracks(
-          tx,
-          { ...options, jobId: context.jobId },
-          result.storeIds.length
-            ? [
-                {
-                  mediaItemId: options.trackId,
-                  spotifyTrackId: options.spotifyTrackId,
-                  occurrenceKey: context.jobId,
-                },
-              ]
-            : [],
-        ),
-    }
-  } catch (error) {
-    if (!(await context.isActive())) return { outcome: 'stopped' }
-    return { outcome: 'failed', error }
-  }
-}
-
-export async function queueSpotifyTrackPlaylistAddition(
-  trackId: string,
-  input: z.infer<typeof TrackPlaylistAdditionInputSchema>,
-  userId: string,
-): Promise<TrackPlaylistAddition> {
-  const { playlistId, playlistEntryKey, spotifyTrackId, similar } =
-    TrackPlaylistAdditionInputSchema.parse(input)
-  const job = await createTaskJob(SPOTIFY_PLAYLIST_ADD_TRACK_TASK, userId, {
-    taskOptions: {
-      trackId,
-      playlistId,
-      ...(playlistEntryKey && { playlistEntryKey }),
-      ...(spotifyTrackId && { playingSpotifyTrackId: spotifyTrackId }),
-      ...(similar && { similar }),
-    },
-  })
-  const options = OptionsSchema.parse(job.options)
-  const resolved = await resolvedAdditionTrackIds(trackId, [
-    options.spotifyTrackId,
-  ])
-  return TrackPlaylistAdditionSchema.parse({
-    trackId,
-    resolvedTrackId: resolved.get(options.spotifyTrackId) ?? null,
-    playlistId,
-    job: {
-      jobId: job.id,
-      status: job.status,
-      errorMessage: job.errorMessage,
-      finishedAt: job.finishedAt,
-      progress: getJobProgress(job.options),
-    },
-  })
 }
 
 /** Latest track-addition jobs by playlist; reading them makes no provider requests. */

@@ -208,17 +208,21 @@ test('duplicates: some present offers Skip duplicates; all present and one item 
 })
 
 test('an album for a Spotify playlist names its tracks in the duplicates step', () => {
-  const render = (check: {
-    total: number | null
-    present: number
-    sample: typeof sample
-  }) =>
+  const render = (
+    check: {
+      total: number | null
+      present: number
+      sample: typeof sample
+    },
+    heldAlbum = false,
+  ) =>
     renderToStaticMarkup(
       <SpotifyDuplicatesStep
         headingId="h"
         review={{
           playlist: { id: 'p', name: 'Late shift' },
           check,
+          heldAlbum,
           busy: false,
           feedback: () => undefined,
           onAdd: unexpected,
@@ -242,6 +246,13 @@ test('an album for a Spotify playlist names its tracks in the duplicates step', 
   const single = render({ total: 1, present: 1, sample: sample.slice(0, 1) })
   assert.match(single, /<b>“Harbour Lights” is already in this playlist.<\/b>/)
   assert.deepEqual(buttons(single), ['Cancel', 'Add again'])
+
+  const waiting = render(
+    { total: null, present: 1, sample: sample.slice(0, 1) },
+    true,
+  )
+  assert.match(waiting, /<b>“Harbour Lights” is already in this playlist.<\/b>/)
+  assert.deepEqual(buttons(waiting), ['Cancel', 'Add again'])
 
   // Without a stored track list the album's length is unknown, so only the
   // tracks found are counted and Skip duplicates stays.

@@ -1,17 +1,11 @@
-import { routeQueuedJob } from './fixtures/jobs'
 import { expect, test, type Page } from '@playwright/test'
 import {
   LibraryPlaylistEntryAdditionSchema,
   RecentPlaylistsSchema,
 } from '@repo/schemas/library-playlists'
 import { SpotifyAccountStatusSchema } from '@repo/schemas/spotify'
-import { TrackPlaylistAdditionSchema } from '@repo/schemas/track-playlist-additions'
-import {
-  PlaylistAlbumAdditionSchema,
-  PlaylistAlbumCheckSchema,
-  PlaylistBrowsePageSchema,
-  PlaylistEntryCheckSchema,
-} from '@repo/schemas/tracks'
+import { PendingAdditionResultSchema } from '@repo/schemas/playlist-sync'
+import { PlaylistBrowsePageSchema } from '@repo/schemas/tracks'
 import { webOrigin } from './preview'
 
 const albumId = 'pv-album-01'
@@ -31,58 +25,25 @@ async function openAlbumPlaylistPicker(page: Page) {
   return picker
 }
 
-/** Answers the album's duplicate check with synthetic counts. */
-async function routeAlbumCheck(
-  page: Page,
-  counts: { total: number | null; present: number },
-) {
-  const paths: string[] = []
-  await page.route('**/api/v1/playlists/*/additions/check?*', (route) => {
-    const url = new URL(route.request().url())
-    paths.push(`${url.pathname}${url.search}`)
-    return route.fulfill({
-      json: {
-        statusCode: 200,
-        message: 'OK',
-        data: PlaylistAlbumCheckSchema.parse({
-          ...counts,
-          sample: [
-            { id: 'held-1', title: 'First Held', creator: 'Preview Artist' },
-            { id: 'held-2', title: 'Second Held', creator: 'Preview Artist' },
-          ].slice(0, counts.present),
-        }),
-      },
-    })
-  })
-  return paths
+const stored = {
+  outcome: 'added',
+  added: 1,
+  skipped: 0,
+  repeated: 0,
+  batchId: 'fixture-batch',
 }
 
-/** Answers a track's duplicate check: whether the stored copy holds it. */
-async function routeTrackCheck(page: Page, present: boolean) {
-  const queries: Record<string, string>[] = []
-  await page.route('**/api/v1/tracks/*/playlist-additions/check?*', (route) => {
-    const url = new URL(route.request().url())
-    queries.push(Object.fromEntries(url.searchParams))
-    return route.fulfill({
-      json: {
-        statusCode: 200,
-        message: 'OK',
-        data: PlaylistEntryCheckSchema.parse({
-          total: 1,
-          present: present ? 1 : 0,
-          sample: present
-            ? [{ id: 'held-track', title: 'Held Track', creator: null }]
-            : [],
-        }),
-      },
-    })
-  })
-  return queries
+function reply(value: unknown) {
+  return {
+    json: {
+      statusCode: 200,
+      message: 'OK',
+      data: PendingAdditionResultSchema.parse(value),
+    },
+  }
 }
 
 async function prepareSpotifyPlaylist(page: Page) {
-  await routeQueuedJob(page, 'preview-track-playlist-addition')
-  await routeQueuedJob(page, 'preview-album-playlist-addition')
   const playlists = await page.request.get(
     `${webOrigin}/api/v1/playlists/browse-page`,
     { params: { name: spotifyPlaylist } },
@@ -116,13 +77,12 @@ async function prepareSpotifyPlaylist(page: Page) {
   return playlist
 }
 
-test('the track header searches imported playlists and queues only that track', async ({
+test('the track header searches imported playlists and stores only that track with Undo', async ({
   page,
 }) => {
   const playlist = await prepareSpotifyPlaylist(page)
   const trackId = 'track_3c533604ddc8e1666b42'
   const requests: unknown[] = []
-  const checks = await routeTrackCheck(page, false)
   await page.route('**/api/v1/library-playlists/recent?*', async (route) => {
     const url = new URL(route.request().url())
     if (url.searchParams.get('scope') !== 'both') return route.continue()
@@ -151,25 +111,10 @@ test('the track header searches imported playlists and queues only that track', 
     async (route) => {
       const request = route.request()
       if (request.method() !== 'POST') return route.continue()
-      requests.push(request.postDataJSON())
-      await route.fulfill({
-        status: 202,
-        json: {
-          statusCode: 202,
-          message: 'Accepted',
-          data: TrackPlaylistAdditionSchema.parse({
-            trackId,
-            resolvedTrackId: null,
-            playlistId: playlist.id,
-            job: {
-              jobId: 'preview-track-playlist-addition',
-              status: 'queued',
-              errorMessage: null,
-              finishedAt: null,
-            },
-          }),
-        },
-      })
+      const input = request.postDataJSON()
+
+      requests.push(input)
+      await route.fulfill(reply({ ...stored, repeated: 0 }))
     },
   )
   await page.goto(`/tracks/${trackId}`)
@@ -194,13 +139,18 @@ test('the track header searches imported playlists and queues only that track', 
   await expect(destination).toHaveCount(1)
   await page.unroute('**/api/v1/library-playlists/recent?*')
   await recent.getByRole('button', { name: /Morning Commute/ }).click()
-  await expect(
-    page.getByRole('link', {
-      name: 'Queued. Open job: Add to Morning Commute',
-    }),
-  ).toBeVisible()
-  // The stored copy was checked first; it does not hold the track.
-  expect(checks).toEqual([{ playlistId: playlist.id }])
+  await expect(page.getByRole('link', { name: 'Open playlist' })).toBeVisible()
+  await page.route(
+    `**/api/v1/playlists/${playlist.id}/pending-additions/batches/fixture-batch`,
+    async (route) => {
+      expect(route.request().method()).toBe('DELETE')
+      await route.fulfill({
+        json: { statusCode: 200, message: 'OK', data: { removed: 1, kept: 0 } },
+      })
+    },
+  )
+  await page.getByRole('button', { name: 'Undo', exact: true }).click()
+  await expect(page.getByText(/^Undone:/)).toBeVisible()
   expect(requests).toEqual([{ playlistId: playlist.id }])
 })
 
@@ -210,31 +160,30 @@ test('the track header asks before adding a track a Spotify playlist already hol
   const playlist = await prepareSpotifyPlaylist(page)
   const trackId = 'track_3c533604ddc8e1666b42'
   const requests: unknown[] = []
-  const checks = await routeTrackCheck(page, true)
+  const checks: unknown[] = []
   await page.route(
     `**/api/v1/tracks/${trackId}/playlist-additions`,
     async (route) => {
       const request = route.request()
       if (request.method() !== 'POST') return route.continue()
-      requests.push(request.postDataJSON())
-      await route.fulfill({
-        status: 202,
-        json: {
-          statusCode: 202,
-          message: 'Accepted',
-          data: TrackPlaylistAdditionSchema.parse({
-            trackId,
-            resolvedTrackId: null,
-            playlistId: playlist.id,
-            job: {
-              jobId: 'preview-track-playlist-addition',
-              status: 'queued',
-              errorMessage: null,
-              finishedAt: null,
+      const input = request.postDataJSON()
+      if (!input.duplicates) {
+        checks.push(input)
+        return route.fulfill(
+          reply({
+            outcome: 'ask',
+            check: {
+              total: 1,
+              present: 1,
+              sample: [
+                { id: 'held-track', title: 'Held Track', creator: null },
+              ],
             },
           }),
-        },
-      })
+        )
+      }
+      requests.push(input)
+      await route.fulfill(reply({ ...stored, repeated: 1 }))
     },
   )
   await page.goto(`/tracks/${trackId}`)
@@ -270,12 +219,10 @@ test('the track header asks before adding a track a Spotify playlist already hol
     .fill('morning comm')
   await picker.getByRole('button', { name: /Morning Commute/ }).click()
   await duplicates.getByRole('button', { name: 'Add again' }).click()
-  await expect.poll(() => requests).toEqual([{ playlistId: playlist.id }])
-  await expect(
-    page.getByRole('link', {
-      name: 'Queued. Open job: Add to Morning Commute',
-    }),
-  ).toBeVisible()
+  await expect
+    .poll(() => requests)
+    .toEqual([{ playlistId: playlist.id, duplicates: 'again' }])
+  await expect(page.getByRole('link', { name: 'Open playlist' })).toBeVisible()
 })
 
 test('Add to another playlist excludes the imported playlist being viewed', async ({
@@ -304,35 +251,41 @@ test('Add to another playlist excludes the imported playlist being viewed', asyn
   ).toHaveCount(0)
 })
 
-test('the album header finds editable Spotify playlists and queues the selected addition', async ({
+test('Skip duplicates reports a held album without offering Undo', async ({
+  page,
+}) => {
+  await prepareSpotifyPlaylist(page)
+  await page.route('**/api/v1/playlists/*/additions', async (route) => {
+    expect(route.request().method()).toBe('POST')
+    expect(route.request().postDataJSON()).toEqual({ albumId })
+    await route.fulfill(reply({ ...stored, added: 0, skipped: 3 }))
+  })
+  await page.goto(albumPath)
+  const picker = await openAlbumPlaylistPicker(page)
+  await picker
+    .getByRole('searchbox', { name: 'Find a playlist' })
+    .fill('morning comm')
+  await picker.getByRole('button', { name: /Morning Commute/ }).click()
+  await expect(
+    page.getByText('3 tracks already in “Morning Commute”. Skipped 3.'),
+  ).toBeVisible()
+  await expect(
+    page.getByRole('button', { name: 'Undo', exact: true }),
+  ).toHaveCount(0)
+})
+
+test('the album header finds editable Spotify playlists and stores the selected addition', async ({
   page,
 }) => {
   const playlist = await prepareSpotifyPlaylist(page)
   const requests: Array<{ path: string; body: unknown }> = []
   const queuePath = `/api/v1/playlists/${playlist.id}/additions`
-  const checks = await routeAlbumCheck(page, { total: 3, present: 0 })
   await page.route('**/api/v1/playlists/*/additions', async (route) => {
     const request = route.request()
     const path = new URL(request.url()).pathname
     expect(request.method()).toBe('POST')
     requests.push({ path, body: request.postDataJSON() })
-    await route.fulfill({
-      status: 202,
-      json: {
-        statusCode: 202,
-        message: 'Accepted',
-        data: PlaylistAlbumAdditionSchema.parse({
-          playlistId: playlist.id,
-          albumId,
-          job: {
-            jobId: 'preview-album-playlist-addition',
-            status: 'queued',
-            errorMessage: null,
-            finishedAt: null,
-          },
-        }),
-      },
-    })
+    await route.fulfill(reply({ ...stored, added: 3 }))
   })
 
   await page.goto(albumPath)
@@ -365,44 +318,51 @@ test('the album header finds editable Spotify playlists and queues the selected 
   await search.fill('morning comm')
   expect(requests).toEqual([])
   await destination.click()
-  // The album page can already list a seeded addition to this playlist, so
-  // wait for the request and the result line rather than any "queued" text.
   await expect
     .poll(() => requests)
-    .toEqual([{ path: queuePath, body: { albumId, duplicates: 'skip' } }])
+    .toEqual([{ path: queuePath, body: { albumId } }])
+  await expect(page.getByRole('link', { name: 'Open playlist' })).toBeVisible()
   await expect(
-    page.getByRole('link', {
-      name: 'Queued. Open job: Add to Morning Commute',
-    }),
+    page.getByText('Added 3 tracks to “Morning Commute”.'),
   ).toBeVisible()
-  expect(checks).toEqual([`${queuePath}/check?albumId=${albumId}`])
+  await page.route(
+    `**/api/v1/playlists/${playlist.id}/pending-additions/batches/fixture-batch`,
+    (route) =>
+      route.fulfill({
+        json: { statusCode: 200, message: 'OK', data: { removed: 1, kept: 2 } },
+      }),
+  )
+  await page.getByRole('button', { name: 'Undo', exact: true }).click()
+  await expect(
+    page.getByText('Removed 1. Sync already processed 2.'),
+  ).toBeVisible()
 })
 
 test('the album header warns about tracks a Spotify playlist already holds', async ({
   page,
 }) => {
-  const playlist = await prepareSpotifyPlaylist(page)
+  await prepareSpotifyPlaylist(page)
   const requests: unknown[] = []
-  await routeAlbumCheck(page, { total: 3, present: 2 })
   await page.route('**/api/v1/playlists/*/additions', async (route) => {
-    requests.push(route.request().postDataJSON())
-    await route.fulfill({
-      status: 202,
-      json: {
-        statusCode: 202,
-        message: 'Accepted',
-        data: PlaylistAlbumAdditionSchema.parse({
-          playlistId: playlist.id,
-          albumId,
-          job: {
-            jobId: 'preview-album-playlist-addition',
-            status: 'queued',
-            errorMessage: null,
-            finishedAt: null,
+    const input = route.request().postDataJSON()
+    if (!input.duplicates) {
+      expect(input).toEqual({ albumId })
+      return route.fulfill(
+        reply({
+          outcome: 'ask',
+          check: {
+            total: 3,
+            present: 2,
+            sample: [
+              { id: 'held-1', title: 'First Held', creator: 'Preview Artist' },
+              { id: 'held-2', title: 'Second Held', creator: 'Preview Artist' },
+            ],
           },
         }),
-      },
-    })
+      )
+    }
+    requests.push(input)
+    await route.fulfill(reply({ ...stored, added: 3, repeated: 2 }))
   })
 
   await page.goto(albumPath)
@@ -424,38 +384,34 @@ test('the album header warns about tracks a Spotify playlist already holds', asy
   expect(requests).toEqual([])
   await duplicates.getByRole('button', { name: 'Add again' }).click()
   await expect.poll(() => requests).toEqual([{ albumId, duplicates: 'again' }])
-  await expect(
-    page.getByRole('link', {
-      name: 'Queued. Open job: Add to Morning Commute',
-    }),
-  ).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Open playlist' })).toBeVisible()
 })
 
 test('an album without a stored track list counts the tracks found and offers Skip duplicates', async ({
   page,
 }) => {
-  const playlist = await prepareSpotifyPlaylist(page)
+  await prepareSpotifyPlaylist(page)
   const requests: unknown[] = []
-  await routeAlbumCheck(page, { total: null, present: 2 })
   await page.route('**/api/v1/playlists/*/additions', async (route) => {
-    requests.push(route.request().postDataJSON())
-    await route.fulfill({
-      status: 202,
-      json: {
-        statusCode: 202,
-        message: 'Accepted',
-        data: PlaylistAlbumAdditionSchema.parse({
-          playlistId: playlist.id,
-          albumId,
-          job: {
-            jobId: 'preview-album-playlist-addition',
-            status: 'queued',
-            errorMessage: null,
-            finishedAt: null,
+    const input = route.request().postDataJSON()
+    if (!input.duplicates) {
+      expect(input).toEqual({ albumId })
+      return route.fulfill(
+        reply({
+          outcome: 'ask',
+          check: {
+            total: null,
+            present: 2,
+            sample: [
+              { id: 'held-1', title: 'First Held', creator: 'Preview Artist' },
+              { id: 'held-2', title: 'Second Held', creator: 'Preview Artist' },
+            ],
           },
         }),
-      },
-    })
+      )
+    }
+    requests.push(input)
+    await route.fulfill(reply({ ...stored, unlistedAlbum: true }))
   })
 
   await page.goto(albumPath)
@@ -473,11 +429,7 @@ test('an album without a stored track list counts the tracks found and offers Sk
   ).toBeVisible()
   await duplicates.getByRole('button', { name: 'Skip duplicates' }).click()
   await expect.poll(() => requests).toEqual([{ albumId, duplicates: 'skip' }])
-  await expect(
-    page.getByRole('link', {
-      name: 'Queued. Open job: Add to Morning Commute',
-    }),
-  ).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Open playlist' })).toBeVisible()
 })
 
 test('the album header can still add to a library playlist and show duplicate choices', async ({

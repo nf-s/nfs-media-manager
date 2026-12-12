@@ -400,6 +400,7 @@ export function unfinishedJobItems(job: Job): number {
 export function canRetryJob(job: Job): boolean {
   return (
     isRetryableJobStatus(job.status) &&
+    !isPlaylistAdditionJob(job) &&
     typeof job.options.retryJobId !== 'string' &&
     (unfinishedJobItems(job) > 0 ||
       isScrobbleSyncJob(job) ||
@@ -413,8 +414,7 @@ export function canRetryJob(job: Job): boolean {
       isPlaylistReconciliationJob(job) ||
       isPlaylistListingJob(job) ||
       isSavedAlbumListingJob(job) ||
-      isAlbumCollectionScanJob(job) ||
-      isPlaylistAdditionJob(job))
+      isAlbumCollectionScanJob(job))
   )
 }
 

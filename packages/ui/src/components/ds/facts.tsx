@@ -199,6 +199,7 @@ export function Section({
   note,
   aside,
   flush = false,
+  group = false,
   busy = false,
   className,
   children,
@@ -209,6 +210,8 @@ export function Section({
   note?: ReactNode
   aside?: ReactNode
   flush?: boolean
+  /** Split a Browse list or grid before a new group of results. */
+  group?: boolean
   /** Its contents are loading. */
   busy?: boolean
   className?: string
@@ -217,6 +220,7 @@ export function Section({
   return (
     <section
       className={cn('ds-section', className)}
+      data-group={group ? '' : undefined}
       data-flush={flush ? '' : undefined}
       aria-busy={busy || undefined}
     >

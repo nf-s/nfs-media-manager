@@ -113,6 +113,11 @@ beforeAll(async () => {
       ('spotify-cancelled', 'Cancelled', 'playlist', 'spotify', 'cancelled', true),
       ('spotify-failed', 'Failed', 'playlist', 'spotify', 'failed', true),
       ('spotify-other-user', 'Other user', 'playlist', 'spotify', 'other-user', true);
+    insert into playlist_pending_addition (id, playlist_id, spotify_track_id, batch_id, duplicates, state, added_by_user_id, added_at)
+    values ('waiting', 'spotify-running', 'track', 'one', 'skip', 'pending', 'primary', '2026-01-20'),
+           ('sent', 'spotify-repeat', 'track', 'two', 'again', 'sent', 'primary', '2026-01-19'),
+           ('skipped', 'spotify-older', 'track', 'three', 'skip', 'skipped', 'primary', '2026-01-28'),
+           ('failed', 'spotify-older', 'track', 'four', 'skip', 'not-sent', 'primary', '2026-01-29');
   `)
   await pool.query(
     `
@@ -121,8 +126,6 @@ beforeAll(async () => {
       v.playlist_id, 'spotifyPlaylistId', v.spotify_id, 'playlistName', 'Old name'), v.owner,
       v.status::job_status, v.created_at::timestamp
     from (values
-      ('running', $1, 'spotify-running', 'running', 'primary', 'running', '2026-01-20'),
-      ('repeat-album', $2, 'spotify-repeat', 'repeat', 'primary', 'queued', '2026-01-19'),
       ('repeat-track', $1, 'spotify-repeat', 'repeat', 'primary', 'succeeded', '2026-01-11'),
       ('repeat-failed', $1, 'spotify-repeat', 'repeat', 'primary', 'failed', '2026-01-28'),
       ('saved', $1, 'spotify-saved', 'saved', 'primary', 'succeeded', '2026-01-10'),

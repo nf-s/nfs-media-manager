@@ -4,8 +4,6 @@ import { z } from 'zod'
 import { ALBUM_COLLECTION_SCAN_TASK } from '@repo/schemas/album-collections'
 import { getJobTask } from '@repo/schemas/job'
 import type { ProviderResponseCapture } from '@repo/schemas/provider-response'
-import { SPOTIFY_PLAYLIST_ADD_TRACK_TASK } from '@repo/schemas/track-playlist-additions'
-import { SPOTIFY_PLAYLIST_ADD_ALBUM_TASK } from '@repo/schemas/tracks'
 import { db } from '@/lib/db'
 import { providerResponse, scrapeJob } from '@/schemas/db'
 
@@ -31,12 +29,7 @@ type Retry = {
 const current = new AsyncLocalStorage<Retry | undefined>()
 
 export function withJobRetryResponses<T>(job: Job, run: () => T): T {
-  const task = getJobTask(job.options)
-  // These writes resume from the earlier attempt's own record instead.
-  const retrying =
-    typeof job.options.retryOf === 'string' &&
-    task !== SPOTIFY_PLAYLIST_ADD_ALBUM_TASK &&
-    task !== SPOTIFY_PLAYLIST_ADD_TRACK_TASK
+  const retrying = typeof job.options.retryOf === 'string'
   // A batch slot also counts as saved evidence for provider health. Only
   // explicit retries may look back through the retry chain.
   const retry =

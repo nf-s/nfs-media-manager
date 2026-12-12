@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { spotifyIdPattern } from './playback'
 import { LastfmSuggestionPathSchema } from './tidal'
-import { SpotifyPlaylistJobSchema } from './tracks'
+import { PlaylistDuplicatesSchema, SpotifyPlaylistJobSchema } from './tracks'
 
 export const SPOTIFY_PLAYLIST_ADD_TRACK_TASK = 'spotify-playlist-add-track'
 
@@ -27,6 +27,7 @@ export type TrackPlaybackSimilar = z.infer<typeof TrackPlaybackSimilarSchema>
 export const TrackPlaylistAdditionInputSchema = z
   .object({
     playlistId: z.string().min(1).max(200),
+    duplicates: PlaylistDuplicatesSchema.optional(),
     playlistEntryKey: z.string().min(1).max(200).optional(),
     /**
      * The Spotify recording the player plays for this track. The server adds

@@ -11,14 +11,15 @@ import {
   useQueryClient,
 } from '@tanstack/react-query'
 import { BrowseCountSchema } from '@repo/schemas/browse'
+import {
+  PendingAdditionResultSchema,
+  type PendingAdditionResult,
+} from '@repo/schemas/playlist-sync'
 import { SpotifyAccountStatusSchema } from '@repo/schemas/spotify'
 import {
   PlaylistAlbumAdditionInputSchema,
-  PlaylistAlbumAdditionSchema,
   PlaylistAlbumAdditionsSchema,
   PlaylistBrowsePageSchema,
-  PlaylistAlbumCheckSchema,
-  PlaylistEntryCheckSchema,
   type PlaylistDuplicates,
   type PlaylistAlbumCheck,
   type PlaylistSummary,
@@ -41,12 +42,10 @@ import type { PlaylistSubject } from '@/utils/library-playlists'
 import { PickerDuplicatesStep } from './playlist-duplicates-step'
 import {
   invalidatePlaylists,
-  playlistJobActive,
   playlistJobActivityLabel,
 } from '@/utils/playlist-sync'
 import {
   TrackPlaylistAdditionInputSchema,
-  TrackPlaylistAdditionSchema,
   TrackPlaylistAdditionsSchema,
   type TrackPlaybackSimilar,
 } from '@repo/schemas/track-playlist-additions'
@@ -55,11 +54,12 @@ type Addition = { playlistId: string; job: SpotifyPlaylistJob }
 type PlaylistMediaType = 'album' | 'track'
 export type SpotifyDestination = Pick<PlaylistSummary, 'id' | 'name'>
 
+type Added = Extract<PendingAdditionResult, { outcome: 'added' }>
 type SpotifyPlaylistActions = {
   busy: (playlistId: string) => boolean
   onChoose: (
     playlist: SpotifyDestination,
-    onQueued?: (addition: Addition) => void,
+    onAdded: (addition: Added) => void,
   ) => void
 }
 
@@ -67,6 +67,7 @@ type SpotifyPlaylistActions = {
 type DuplicatesReview = {
   playlist: SpotifyDestination
   check: PlaylistAlbumCheck
+  heldAlbum?: boolean
   busy: boolean
   feedback: (duplicates: PlaylistDuplicates) => ButtonFeedback | undefined
   onAdd: (duplicates: PlaylistDuplicates) => void
@@ -84,22 +85,6 @@ type SpotifyPlaylistControl = {
 
 const PICKER_PAGE_SIZE = 25
 const RELATED_PLAYLIST_BATCH_SIZE = 100
-
-/** Playlists re-imported after an item was added to them, while that import runs. */
-function followOnImports(
-  additions: Addition[],
-  playlists: PlaylistSummary[] | undefined,
-) {
-  const added = new Set(
-    additions
-      .filter((addition) => addition.job.status === 'succeeded')
-      .map((addition) => addition.playlistId),
-  )
-  return (playlists ?? []).some(
-    (playlist) =>
-      added.has(playlist.id) && playlistJobActive(playlist.sync.job),
-  )
-}
 
 function relatedPlaylistIds(additions: Addition[]) {
   return [...new Set(additions.map((addition) => addition.playlistId))].sort()
@@ -158,13 +143,6 @@ export function usePlaylistAdditions(
 ) {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
-  const mounted = useRef(false)
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-    }
-  }, [])
   const resolvedCallback = useRef(onTrackResolved)
   resolvedCallback.current = onTrackResolved
   const additions = useQuery({
@@ -188,44 +166,14 @@ export function usePlaylistAdditions(
         { signal },
       )
     },
-    refetchInterval: (query) =>
-      query.state.data?.additions.some((addition) =>
-        playlistJobActive(addition.job),
-      ) ||
-      followOnImports(
-        query.state.data?.additions ?? [],
-        client.getQueryData<PlaylistSummary[]>(
-          relatedPlaylistsKey(
-            relatedPlaylistIds(query.state.data?.additions ?? []),
-          ),
-        ),
-      )
-        ? 2000
-        : false,
   })
   const additionList = enabled ? (additions.data?.additions ?? []) : []
-  const adding = additionList.some((addition) =>
-    playlistJobActive(addition.job),
-  )
   const ids = relatedPlaylistIds(additionList)
   const playlists = useQuery<PlaylistSummary[]>({
     queryKey: relatedPlaylistsKey(ids),
     enabled: ids.length > 0,
-    refetchInterval: (query) =>
-      adding || followOnImports(additionList, query.state.data) ? 2000 : false,
     queryFn: ({ signal }) => loadRelatedPlaylists(apiBaseUrl, ids, signal),
   })
-  const importing = followOnImports(additionList, playlists.data)
-  // The playlist import can replace an album-derived Last.fm identity.
-  // Resolve that identity before refreshing an open detail request.
-  const following = adding || importing
-  const wasFollowing = useRef(following)
-  const completed = additionList
-    .filter((addition) => addition.job.status === 'succeeded')
-    .map((addition) => addition.job.jobId)
-    .sort()
-    .join(',')
-  const observedCompleted = useRef('')
   const resolvedOnce = useRef<string | null>(null)
   const replacement = resolvedTrackReplacement(id, additionList)
   useEffect(() => {
@@ -234,38 +182,7 @@ export function usePlaylistAdditions(
     resolvedCallback.current?.(replacement)
     void invalidateScrobbleLinks(client, id)
   }, [replacement, id, client])
-  const refetchAdditions = additions.refetch
-  const refetchPlaylists = playlists.refetch
-  useEffect(() => {
-    if (
-      (wasFollowing.current && !following) ||
-      (completed && completed !== observedCompleted.current)
-    ) {
-      void (async () => {
-        const latestPlaylists = await refetchPlaylists()
-        const latest = await refetchAdditions()
-        if (latestPlaylists.isError || latest.isError) return
-        if (followOnImports(latest.data?.additions ?? [], latestPlaylists.data))
-          return
-        const next = resolvedTrackReplacement(id, latest.data?.additions ?? [])
-        if (next && mounted.current && resolvedOnce.current !== next) {
-          resolvedOnce.current = next
-          resolvedCallback.current?.(next)
-        }
-        await Promise.all([
-          next
-            ? invalidateScrobbleLinks(client, id)
-            : invalidatePlaylists(client),
-          client.invalidateQueries({ queryKey: ['jobs'] }),
-          client.invalidateQueries({ queryKey: ['job-activity'] }),
-        ])
-      })()
-    }
-    wasFollowing.current = following
-    observedCompleted.current = completed
-  }, [following, completed, client, id, refetchAdditions, refetchPlaylists])
-
-  return { additions, additionList, playlists, following }
+  return { additions, additionList, playlists }
 }
 
 export function AdditionState({
@@ -310,12 +227,6 @@ export function AdditionList({ children }: { children: ReactNode }) {
 }
 
 /**
- * Adding an album or track to a Spotify playlist from the Add to playlist
- * picker: the destinations, present when the Spotify connection allows the
- * change, and the notice for the picker when it does not or when an addition
- * fails.
- */
-/**
  * The Spotify recording the player plays for a track, and the Similar row it
  * played from, sent with its Spotify playlist addition. The server adds the
  * recording only when stored evidence links it to the track.
@@ -327,50 +238,24 @@ export type TrackPlayback = {
 
 type TrackAdditionOptions = TrackPlayback & { playlistEntryKey?: string }
 
-/**
- * Whether the stored copy of a Spotify playlist holds the track already. A
- * query string is flat, so the Similar row goes as three fields.
- */
-export function checkTrackPlaylistAddition(
-  apiBaseUrl: string,
-  id: string,
-  playlistId: string,
-  { playlistEntryKey, spotifyTrackId, similar }: TrackAdditionOptions,
-) {
-  return fetchApiData(
-    apiBaseUrl,
-    `/api/v1/tracks/${encodeURIComponent(id)}/playlist-additions/check?${new URLSearchParams(
-      {
-        playlistId,
-        ...(playlistEntryKey && { playlistEntryKey }),
-        ...(spotifyTrackId && { spotifyTrackId }),
-        ...(similar && {
-          similarSource: similar.source,
-          similarSeedId: similar.seedId,
-          similarKey: similar.key,
-        }),
-      },
-    )}`,
-    PlaylistEntryCheckSchema,
-  )
-}
-
-/** Queues the job adding one track to a Spotify playlist. */
+/** Store the requested recording for the playlist's next sync. */
 export function requestTrackPlaylistAddition(
   apiBaseUrl: string,
   id: string,
   playlistId: string,
   { playlistEntryKey, spotifyTrackId, similar }: TrackAdditionOptions,
+  duplicates?: PlaylistDuplicates,
 ) {
   return fetchApiData(
     apiBaseUrl,
     `/api/v1/tracks/${encodeURIComponent(id)}/playlist-additions`,
-    TrackPlaylistAdditionSchema,
+    PendingAdditionResultSchema,
     {
       method: 'POST',
       body: JSON.stringify(
         TrackPlaylistAdditionInputSchema.parse({
           playlistId,
+          duplicates,
           playlistEntryKey,
           spotifyTrackId,
           similar,
@@ -383,7 +268,6 @@ export function requestTrackPlaylistAddition(
 export function useAddToPlaylist(
   mediaType: PlaylistMediaType,
   id: string,
-  additions: Addition[],
   playlistEntryKey?: string,
   { spotifyTrackId, similar }: TrackPlayback = {},
 ): SpotifyPlaylistControl {
@@ -422,23 +306,9 @@ export function useAddToPlaylist(
   const [review, setReview] = useState<{
     playlist: SpotifyDestination
     check: PlaylistAlbumCheck
-    onQueued?: (addition: Addition) => void
+    heldAlbum: boolean
+    onAdded: (addition: Added) => void
   } | null>(null)
-  // The stored copy says what is there already; Spotify is not asked.
-  const check = useMutation({
-    mutationFn: ({ id: playlistId }: SpotifyDestination) =>
-      mediaType === 'track'
-        ? checkTrackPlaylistAddition(apiBaseUrl, id, playlistId, {
-            playlistEntryKey,
-            spotifyTrackId,
-            similar,
-          })
-        : fetchApiData(
-            apiBaseUrl,
-            `/api/v1/playlists/${encodeURIComponent(playlistId)}/additions/check?${new URLSearchParams({ albumId: id })}`,
-            PlaylistAlbumCheckSchema,
-          ),
-  })
   const add = useMutation({
     mutationKey,
     mutationFn: async ({
@@ -446,15 +316,21 @@ export function useAddToPlaylist(
       duplicates,
     }: SpotifyDestination & { duplicates?: PlaylistDuplicates }) => {
       if (mediaType === 'track')
-        return requestTrackPlaylistAddition(apiBaseUrl, id, playlistId, {
-          playlistEntryKey,
-          spotifyTrackId,
-          similar,
-        })
+        return requestTrackPlaylistAddition(
+          apiBaseUrl,
+          id,
+          playlistId,
+          {
+            playlistEntryKey,
+            spotifyTrackId,
+            similar,
+          },
+          duplicates,
+        )
       return fetchApiData(
         apiBaseUrl,
         `/api/v1/playlists/${encodeURIComponent(playlistId)}/additions`,
-        PlaylistAlbumAdditionSchema,
+        PendingAdditionResultSchema,
         {
           method: 'POST',
           body: JSON.stringify(
@@ -463,19 +339,9 @@ export function useAddToPlaylist(
         },
       )
     },
-    onSettled: () => {
-      void Promise.all([
-        client.invalidateQueries({
-          queryKey: [
-            mediaType === 'album'
-              ? 'playlist-additions'
-              : 'track-playlist-additions',
-            id,
-          ],
-        }),
-        client.invalidateQueries({ queryKey: ['jobs'] }),
-        client.invalidateQueries({ queryKey: ['job-activity'] }),
-      ])
+    onSuccess: (result) => {
+      if (result.outcome === 'added' && result.added)
+        void invalidatePlaylists(client)
     },
   })
   const importHref = scopedHref('/imports/spotify-playlists', mediaType)
@@ -518,25 +384,22 @@ export function useAddToPlaylist(
         </Notice>
       ),
     }
-  const active = new Set([
-    ...pendingDestinations,
-    ...(check.isPending ? [check.variables.id] : []),
-    ...additions
-      .filter((addition) => playlistJobActive(addition.job))
-      .map((addition) => addition.playlistId),
-  ])
   const destinations: SpotifyPlaylistActions = {
-    busy: (playlistId) => active.has(playlistId),
-    onChoose: (playlist, onQueued) => {
-      if (active.has(playlist.id)) return
-      check.mutate(playlist, {
+    busy: (playlistId) => pendingDestinations.includes(playlistId),
+    onChoose: (playlist, onAdded) => {
+      if (pendingDestinations.includes(playlist.id)) return
+      add.mutate(playlist, {
         onSuccess: (result) => {
-          if (result.present === 0)
-            add.mutate(
-              { ...playlist, duplicates: 'skip' },
-              { onSuccess: onQueued },
-            )
-          else setReview({ playlist, check: result, onQueued })
+          if (result.outcome === 'ask')
+            setReview({
+              playlist,
+              check: result.check,
+              // A whole album waiting to be listed is itself the matching item.
+              heldAlbum:
+                mediaType === 'album' && result.check.sample[0]?.id === id,
+              onAdded,
+            })
+          else onAdded(result)
         },
       })
     },
@@ -544,13 +407,14 @@ export function useAddToPlaylist(
   const reviewing = review && {
     playlist: review.playlist,
     check: review.check,
+    heldAlbum: review.heldAlbum,
     busy: add.isPending,
     feedback: (duplicates: PlaylistDuplicates) =>
       add.variables?.id === review.playlist.id &&
       add.variables.duplicates === duplicates
         ? mutationFeedback(add, {
             pending: 'Requesting addition…',
-            success: 'Queued',
+            success: 'Added',
             error: 'Could not add · retry',
           })
         : undefined,
@@ -558,9 +422,10 @@ export function useAddToPlaylist(
       add.mutate(
         { ...review.playlist, duplicates },
         {
-          onSuccess: (queued) => {
+          onSuccess: (result) => {
+            if (result.outcome === 'ask') return
             setReview(null)
-            review.onQueued?.(queued)
+            review.onAdded(result)
           },
         },
       ),
@@ -568,12 +433,8 @@ export function useAddToPlaylist(
   }
   return {
     destinations,
-    pendingDestination: add.isPending
-      ? add.variables.id
-      : check.isPending
-        ? check.variables.id
-        : undefined,
-    pendingLabel: check.isPending ? 'Checking…' : 'Requesting addition…',
+    pendingDestination: add.isPending ? add.variables.id : undefined,
+    pendingLabel: 'Adding…',
     review: reviewing ?? undefined,
     notice: add.isError ? (
       <Notice tone="danger">
@@ -582,21 +443,21 @@ export function useAddToPlaylist(
           `Could not add the ${mediaType} to the playlist.`,
         )}
       </Notice>
-    ) : check.isError ? (
-      <Notice tone="danger">
-        {errorMessage(check.error, 'Could not check the playlist.')}
-      </Notice>
     ) : null,
   }
 }
 
 /** The track, or the album's tracks, as the duplicates step names them. */
-export function albumTracksSubject(check: PlaylistAlbumCheck): PlaylistSubject {
+export function albumTracksSubject(
+  check: PlaylistAlbumCheck,
+  heldAlbum = false,
+): PlaylistSubject {
   return {
-    library: 'tracks',
+    library: heldAlbum ? 'albums' : 'tracks',
     selection: { ids: check.sample.map((item) => item.id) },
-    count: check.total ?? check.present,
-    title: check.total === 1 ? (check.sample[0]?.title ?? null) : null,
+    count: heldAlbum ? 1 : (check.total ?? check.present),
+    title:
+      heldAlbum || check.total === 1 ? (check.sample[0]?.title ?? null) : null,
   }
 }
 
@@ -613,7 +474,7 @@ export function SpotifyDuplicatesStep({
   return (
     <PickerDuplicatesStep
       headingId={headingId}
-      subject={albumTracksSubject(review.check)}
+      subject={albumTracksSubject(review.check, review.heldAlbum)}
       playlistName={review.playlist.name}
       check={review.check}
       feedback={review.feedback}
@@ -714,7 +575,8 @@ export function ImportedPlaylistResults({
   pendingLabel = 'Requesting addition…',
   busy,
   onChoose,
-}: SpotifyPlaylistActions & {
+}: Pick<SpotifyPlaylistActions, 'busy'> & {
+  onChoose: (playlist: SpotifyDestination) => void
   mediaType: PlaylistMediaType
   excludePlaylistId?: string
   recentIds: string[]

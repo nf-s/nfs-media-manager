@@ -107,7 +107,6 @@ import { listPlaylistBrowsePage } from '@/services/playlist-directory'
 import { getPlaylistDetail, getTrackDetail } from '@/services/tracks'
 import { observePlaybackCatalog } from '@/services/playback-catalog'
 import { recordTrackIsrcs } from '@/services/track-isrcs'
-import { queueSpotifyPlaylistAddition } from '@/services/spotify-playlist-additions'
 import { addPendingAdditions } from '@/services/spotify-playlist-pending-additions'
 import { backfillMusicCatalog } from '@/services/music-catalog-backfill'
 import { promoteCatalogMedia } from '@/services/catalog-discoveries'
@@ -573,7 +572,7 @@ it('reads back both headers and the accepted POST from the same sync job', async
   }
 })
 
-it('retries an album addition without reading the playlist and saves the retryâ€™s request', async () => {
+it('retries a failed album export during sync and saves the retryâ€™s request', async () => {
   const albumId = 'fixture-addition-album'
   const spotifyAlbumId = 'additionalbum'.padEnd(22, '0')
   const playlistId = 'different-fixture-playlist'
@@ -585,6 +584,14 @@ it('retries an album addition without reading the playlist and saves the retryâ€
   let posts = 0
   request.mockImplementation(async (input, init) => {
     const { pathname } = new URL(String(input))
+    if (pathname === `/v1/playlists/${spotifyPlaylistId}`)
+      return Response.json({
+        ...playlist,
+        id: spotifyPlaylistId,
+        snapshot_id:
+          posts === 2 ? 'version-after-addition' : 'previous-version',
+        items: { total: posts === 2 ? 1 : 0 },
+      })
     // Spotify refuses the first addition with a 4xx answer, without applying it.
     if (pathname === items && init?.method === 'POST')
       return ++posts === 1
@@ -621,6 +628,7 @@ it('retries an album addition without reading the playlist and saves the retryâ€
       source: 'spotify',
       spotifyId: spotifyPlaylistId,
       snapshotId: 'previous-version',
+      spotifyEditable: true,
     })
     await databaseClient.insert(schema.mediaItem).values({
       id: mediaItemId,
@@ -641,24 +649,28 @@ it('retries an album addition without reading the playlist and saves the retryâ€
       mediaItemId: albumId,
       spotifyUrl: `https://open.spotify.com/album/${spotifyAlbumId}`,
     })
-    const first = await queueSpotifyPlaylistAddition(
-      playlistId,
-      { albumId },
-      USER_ID,
-    )
+    await addPendingAdditions(USER_ID, playlistId, { albumId })
+    const first = await createTaskJob(SPOTIFY_PLAYLIST_IMPORT_TASK, USER_ID, {
+      taskOptions: {
+        source: 'spotify',
+        spotifyId: spotifyPlaylistId,
+        name: 'Fixture Stale Playlist',
+        snapshotId: null,
+        ownerName: null,
+        description: null,
+        artworkUrl: null,
+      },
+    })
     await processQueuedJobs()
-    expect(await getJob(first.job.jobId)).toMatchObject({ status: 'failed' })
+    expect(await getJob(first.id)).toMatchObject({ status: 'failed' })
     // The failed request halts Spotify; resume it before retrying.
     await databaseClient.delete(schema.providerRequestState)
     request.mockClear()
-    const retry = await retryJob(first.job.jobId, USER_ID, false)
+    const retry = await retryJob(first.id, USER_ID, false)
     await processQueuedJobs()
     expect(await getJob(retry.id)).toMatchObject({
       status: 'succeeded',
-      options: { added: 1, alreadyPresent: 0 },
     })
-    // The retry sends the refused request again and reads nothing from the
-    // playlist.
     expect(
       request.mock.calls
         .map(
@@ -666,7 +678,11 @@ it('retries an album addition without reading the playlist and saves the retryâ€
             `${init?.method ?? 'GET'} ${new URL(String(input)).pathname}`,
         )
         .filter((call) => call.includes('/v1/playlists/')),
-    ).toEqual([`POST ${items}`])
+    ).toEqual([
+      `GET /v1/playlists/${spotifyPlaylistId}`,
+      `POST ${items}`,
+      `GET /v1/playlists/${spotifyPlaylistId}`,
+    ])
     const response = await databaseClient.query.providerResponse.findFirst({
       where: and(
         eq(schema.providerResponse.jobId, retry.id),

@@ -18,9 +18,15 @@ import {
   type PlaylistDuplicatePolicy,
 } from '@repo/schemas/playlist-sync'
 import {
+  PlaylistEntryCheckSchema,
+  SPOTIFY_PLAYLIST_ADD_ALBUM_TASK,
   SPOTIFY_PLAYLIST_ITEM_LIMIT,
   type PlaylistDuplicates,
 } from '@repo/schemas/tracks'
+import {
+  SPOTIFY_PLAYLIST_ADD_TRACK_TASK,
+  TrackPlaylistAdditionInputSchema,
+} from '@repo/schemas/track-playlist-additions'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { playlist } from '@/schemas/db'
@@ -235,7 +241,7 @@ async function planAlbum(playlistId: string, albumId: string): Promise<Plan> {
     return { rows, total: rows.length, held: rows.filter((row) => row.held) }
   }
   // Without the list, the recordings linked to the album stand for it in
-  // the check, as `checkSpotifyPlaylistAlbum` does.
+  // the check until the sync can list it.
   const albumRow = {
     ...album,
     mediaItemId: null,
@@ -302,12 +308,26 @@ export async function checkPendingAddition(
   return checkOf(await planSelection(playlistId, parsed))
 }
 
+export async function checkSpotifyTrackPlaylistAddition(
+  trackId: string,
+  input: Record<string, unknown>,
+) {
+  const { playlistId, playlistEntryKey, spotifyTrackId, similar } =
+    TrackPlaylistAdditionInputSchema.parse(input)
+  return PlaylistEntryCheckSchema.parse(
+    await checkPendingAddition(playlistId, {
+      tracks: [{ trackId, playlistEntryKey, spotifyTrackId, similar }],
+    }),
+  )
+}
+
 const LockRowsSchema = z.array(
   z.object({
     source: z.string().nullable(),
     spotify_id: z.string().nullable(),
     spotify_editable: z.boolean(),
     duplicate_policy: z.string(),
+    legacy_write: z.boolean(),
   }),
 )
 
@@ -321,7 +341,13 @@ async function lockTarget(tx: Transaction, playlistId: string) {
   const [row] = LockRowsSchema.parse(
     (
       await tx.execute(sql`
-        select source, spotify_id, spotify_editable, duplicate_policy
+        select source, spotify_id, spotify_editable, duplicate_policy,
+          exists (
+            select 1 from scrape_job j
+            where j.provider = 'spotify' and j.status in ('queued', 'running')
+              and j.options->>'task' in (${SPOTIFY_PLAYLIST_ADD_TRACK_TASK}, ${SPOTIFY_PLAYLIST_ADD_ALBUM_TASK})
+              and j.options->>'playlistId' = ${playlistId}
+          ) as legacy_write
         from playlist where id = ${playlistId} for update`)
     ).rows,
   )
@@ -476,6 +502,10 @@ export async function addPendingAdditions(
       !locked.spotify_editable
     )
       throw refused('The playlist no longer accepts additions.')
+    if (locked.legacy_write)
+      throw refused(
+        'An earlier addition job is still active. Check the playlist after it finishes.',
+      )
     const plan = await heldSince(tx, playlistId, planned, since)
     const policy = PlaylistDuplicatePolicySchema.catch('skip').parse(
       locked.duplicate_policy,
@@ -517,6 +547,7 @@ export async function addPendingAdditions(
     return PendingAdditionResultSchema.parse({
       outcome: 'added',
       added: adding.length,
+      ...(plan.rows[0]?.spotifyTrackId === null && { unlistedAlbum: true }),
       skipped: choice === 'skip' ? heldCount : 0,
       repeated: choice === 'again' ? heldCount : 0,
       batchId,
@@ -633,6 +664,7 @@ const PendingRowsSchema = z.array(
     creator: z.string().nullable(),
     added_at: z.string(),
     attempted_at: z.string().nullable(),
+    can_remove: z.boolean(),
     sent_at: z.string().nullable(),
     error: z.string().nullable(),
   }),
@@ -660,6 +692,8 @@ export async function listPendingAdditions(
           ${isoTimestamp(sql`pending.added_at`)} as added_at,
           ${isoTimestamp(sql`pending.attempted_at`)} as attempted_at,
           ${isoTimestamp(sql`pending.sent_at`)} as sent_at,
+          pending.state in ('pending','not-sent') and pending.attempted_at is null
+            and pending.attempt_job_id is null as can_remove,
           pending.error
         from playlist_pending_addition pending
         left join media_item track on track.id = pending.media_item_id
@@ -684,6 +718,7 @@ export async function listPendingAdditions(
       creator: row.creator,
       addedAt: row.added_at,
       attemptedAt: row.attempted_at,
+      canRemove: row.can_remove,
       sentAt: row.sent_at,
       error: row.error,
     })),

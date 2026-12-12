@@ -1,6 +1,10 @@
 import { z } from 'zod'
 import { PaginatedDataSchema } from './common'
-import { PlaylistDetailQuerySchema, PlaylistEntrySchema } from './tracks'
+import {
+  PlaylistDetailQuerySchema,
+  PlaylistEntrySchema,
+  PlaylistEntryPageFields,
+} from './tracks'
 
 /** IDs returned per list; the album and artist queues accept at most 100 per request. */
 export const COVERAGE_ITEM_ID_LIMIT = 100
@@ -86,7 +90,7 @@ export const CoverageEntrySchema = z.object({
 export const CoverageEntriesSchema = PaginatedDataSchema(
   CoverageEntrySchema,
 ).extend({
-  maxScrobbles: z.number().int().nonnegative().optional(),
+  ...PlaylistEntryPageFields,
   name: z.string(),
   gap: CoverageGapSchema,
   provider: z.string().nullable(),
