@@ -11,6 +11,10 @@ import {
   LASTFM_SPOTIFY_SEARCH_TASK,
 } from '@repo/schemas/lastfm'
 import {
+  LASTFM_PLAYLIST_EXPLORE_TASK,
+  TIDAL_PLAYLIST_EXPLORE_TASK,
+} from '@repo/schemas/playlist-explore'
+import {
   SPOTIFY_PLAYLIST_ADD_ALBUM_TASK,
   SPOTIFY_PLAYLIST_IMPORT_TASK,
   SPOTIFY_PLAYLIST_LISTING_TASK,
@@ -267,6 +271,16 @@ export function jobTaskTitle(
     return named('TIDAL two hops', subjectName(job, job.options.itemTitle))
   if (task === LASTFM_SIMILAR_HOPS_TASK)
     return named('Last.fm two hops', subjectName(job, job.options.itemTitle))
+  if (task === TIDAL_PLAYLIST_EXPLORE_TASK)
+    return named(
+      'Read TIDAL lists',
+      subjectName(job, job.options.playlistTitle),
+    )
+  if (task === LASTFM_PLAYLIST_EXPLORE_TASK)
+    return named(
+      'Read Last.fm lists',
+      subjectName(job, job.options.playlistTitle),
+    )
   if (task === SOUNDCHARTS_PLACEMENTS_TASK) {
     const platform = SoundchartsPlatformSchema.safeParse(job.options.platform)
     const label = platform.success

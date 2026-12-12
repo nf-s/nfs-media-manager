@@ -8,6 +8,10 @@ import {
   LASTFM_SPOTIFY_SEARCH_TASK,
 } from '@repo/schemas/lastfm'
 import {
+  LASTFM_PLAYLIST_EXPLORE_TASK,
+  TIDAL_PLAYLIST_EXPLORE_TASK,
+} from '@repo/schemas/playlist-explore'
+import {
   SPOTIFY_PLAYLIST_ADD_ALBUM_TASK,
   SPOTIFY_PLAYLIST_LISTING_TASK,
   SPOTIFY_PLAYLIST_RECONCILIATION_TASK,
@@ -608,6 +612,20 @@ test('Sonovault and TIDAL task jobs name their action and subject', () => {
       subject,
     }),
     'Last.fm similar tracks · Fixture Song — Fixture Band',
+  )
+  assert.equal(
+    jobTaskTitle({
+      options: { task: TIDAL_PLAYLIST_EXPLORE_TASK, playlistTitle: 'Saved' },
+      subject: { title: 'Current mix', artists: null },
+    }),
+    'Read TIDAL lists · Current mix',
+  )
+  assert.equal(
+    jobTaskTitle({
+      options: { task: LASTFM_PLAYLIST_EXPLORE_TASK, playlistTitle: 'Saved' },
+      subject: null,
+    }),
+    'Read Last.fm lists · Saved',
   )
   assert.equal(
     jobTaskTitle({
