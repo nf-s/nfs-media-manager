@@ -491,6 +491,30 @@ describe('tag counts of the results shown (TAGP-10 to TAGP-12)', () => {
     })
     // Outside: Harbour Bass, Microhouse and Static Drift.
     expect(result.outside).toEqual({ count: 9, track: 2, album: 6, artist: 2 })
+
+    const rows: TagCountRow[] = ['with', 'outside']
+    for (const tagLevels of [
+      undefined,
+      'track',
+      'album',
+      'artist',
+      'track,album',
+      'track,artist',
+      'album,artist',
+      'track,album,artist',
+    ]) {
+      const input = { tagLevels }
+      const coverage = await counts('track', input)
+      const columns: TagCountColumn[] = ['count', ...coverage.locations]
+      for (const row of rows)
+        for (const column of columns) {
+          const cell = { row, column }
+          expect(
+            (await itemIds('track', input, cell)).total,
+            `${tagLevels ?? 'Auto'} ${row} ${column}`,
+          ).toBe(cellCount(coverage, cell))
+        }
+    }
   })
 
   it('lists a filter tag that matches nothing with the tags above it', async () => {
@@ -1256,4 +1280,53 @@ describe('the Has tags fields (TAGP-16)', () => {
       await rebuildTagAncestors(fixture, 'album')
     }
   })
+})
+
+it('refreshes Tracks tag counts after edits and a merge', async () => {
+  const { addTrackTag, removeTrackTag } = await import('@/services/track-tags')
+  const { mergeTags } = await import('@/services/tags')
+  const input = { q: 'Kilo fixture', tagLevels: 'track,album,artist' }
+  const read = () => counts('track', input)
+
+  const initial = await read()
+  expect(initial.total).toBe(1)
+  expect(initial.tags).toEqual([])
+  expect(await read()).toEqual(initial)
+
+  await addTrackTag('t11', 'tag-silent-wave')
+  const placed = await read()
+  expect(placed.withTags).toEqual({ count: 1, track: 1, album: 0, artist: 0 })
+  expect(placed.outside).toEqual({ count: 0, track: 0, album: 0, artist: 0 })
+  expect(byKey(placed).get('wave')).toMatchObject({ count: 1, track: 1 })
+  expect(byKey(placed).get('silent wave')?.parents).toEqual(['wave'])
+
+  await removeTrackTag('t11', 'tag-silent-wave')
+  expect(await read()).toEqual(initial)
+
+  await addTrackTag('t11', 'tag-quiet')
+  await addTrackTag('t11', 'tag-harbour-bass')
+  expect((await read()).tags.map(({ key }) => key)).toEqual([
+    'harbour bass',
+    'quiet tide',
+  ])
+  await mergeTags(
+    {
+      mediaType: 'album',
+      sourceIds: ['tag-quiet'],
+      targetId: 'tag-harbour-bass',
+    },
+    null,
+  )
+  const merged = await read()
+  expect(merged.tags).toEqual([
+    expect.objectContaining({ key: 'harbour bass', count: 1, track: 1 }),
+  ])
+  expect(merged.outside).toEqual({ count: 1, track: 1, album: 0, artist: 0 })
+  expect(
+    await itemIds('track', input, {
+      row: 'tag',
+      column: 'count',
+      tag: 'Harbour Bass',
+    }),
+  ).toEqual({ ids: ['t11'], total: 1 })
 })

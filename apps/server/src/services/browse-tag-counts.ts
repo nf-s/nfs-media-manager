@@ -328,17 +328,17 @@ function trackCountCtes(levels: TagLevels | undefined) {
     ${listSetCtes(sql`select c.id, l.list_id from track_credits c join artist_list l using (artist_id)`)},
     ${artistItemCtes()},
     tracks as materialized (
-      select keyed.*, dense_rank() over (order by keyed.album_key, keyed.own, keyed.set_id) as g
+      select keyed.*, dense_rank() over (order by keyed.album_id, keyed.own, keyed.set_id) as g
       from (
-        select lt.media_item_id as id, coalesce(lt.album_media_item_id, '') as album_key,
+        select lt.media_item_id as id, lt.album_media_item_id as album_id,
           lt.has_own_tags as own, coalesce(i.set_id, 0) as set_id
         from library_track lt left join item_set i on i.id = lt.media_item_id
         where lt.media_item_id in (select id from pool)
       ) keyed
     ),
     groups as materialized (
-      select g, nullif(album_key, '') as album_id, set_id, own, count(*) as size
-      from tracks group by g, album_key, set_id, own
+      select g, album_id, set_id, own, count(*) as size
+      from tracks group by g, album_id, set_id, own
     ),
     ${flags},
     album_tags as materialized (
@@ -348,7 +348,7 @@ function trackCountCtes(levels: TagLevels | undefined) {
     own_tags as materialized (
       select tt.media_item_id as id, tt.tag_id from track_tag tt
       where tt.in_browse
-        and coalesce(tt.media_item_id in (select id from tracks where own), false)
+        and coalesce(tt.media_item_id in (select id from tracks), false)
     ),
     tag_keys as materialized (${tagKeys('album', sql`select tag_id from album_tags union select tag_id from own_tags`)}),
     album_keys as materialized (
@@ -356,6 +356,7 @@ function trackCountCtes(levels: TagLevels | undefined) {
     ),
     own_keys as materialized (
       select distinct o.id, k.key from own_tags o join tag_keys k using (tag_id)
+      where o.id in (select id from tracks where own)
     ),
     group_album_keys as materialized (
       select g.g, k.key from groups g join album_keys k using (album_id)
@@ -388,6 +389,77 @@ function trackCountCtes(levels: TagLevels | undefined) {
       join groups g using (g) group by k.key
     ),
     artist_counts as (select key, n::int as n from set_key_counts)`
+}
+
+/** Summarize coverage from the same track, album and artist memberships as the tag counts. */
+function trackCoverageSummary(levels: TagLevels | undefined) {
+  const explicitCoverage = (suffix: 'visible' | 'outside') =>
+    sql.join(
+      (levels ?? []).map((level) => sql.identifier(`${level}_${suffix}`)),
+      sql` or `,
+    )
+  const visible = levels
+    ? explicitCoverage('visible')
+    : sql`track_visible or album_visible or (sparse and artist_visible)`
+  const outside = levels
+    ? explicitCoverage('outside')
+    : sql`track_outside or case when track_visible
+        then album_outside_unspoken or (sparse and artist_outside_unspoken)
+        else album_outside or (sparse and artist_outside) end`
+  const coverage = (suffix: 'visible' | 'outside', selected: SQL) =>
+    sql`jsonb_build_object('count', count(*) filter (where ${selected})::int,
+      ${sql.join(
+        libraryLocations.track.map(
+          (level) => sql`${level}::text, count(*) filter (
+            where ${sql.identifier(`${level}_${suffix}`)})::int`,
+        ),
+        sql`, `,
+      )})`
+  const artist = (selection: TagSelection, unspoken = false) =>
+    inTagSet(
+      sql`p.id`,
+      sql`select id from ${sql.identifier(heldArtistItems(selection, unspoken))}`,
+    )
+  const name = norm(sql`t.name`)
+  const sparse = levels
+    ? sql`false`
+    : sql`t.id is not null and not ${inTagSet(
+        sql`t.album_id`,
+        sql`select media_item_id from dense_albums`,
+      )}`
+  return sql`with coverage_tags as materialized (
+      select t.id as tag_id,
+        ${unplacedTagKey('album', name)} as outside,
+        ${levels ? sql`false` : selectedArtistLabel(name, 'unplaced', true)} as outside_unspoken
+      from tag t
+      where t.media_type = 'album' and not t.hidden and ${name} <> ''
+        and ${name} not in (select key from hidden_keys)
+        and t.id in (select tag_id from album_tags union select tag_id from own_tags)
+    ),
+    album_coverage as (
+      select a.album_id, bool_or(t.outside) as outside,
+        bool_or(t.outside_unspoken) as outside_unspoken
+      from album_tags a join coverage_tags t using (tag_id) group by a.album_id
+    ),
+    covered as materialized (
+      select t.own is true as track_visible,
+        ${inTagSet(
+          sql`p.id`,
+          sql`select o.id from own_tags o
+          join coverage_tags k using (tag_id) where k.outside`,
+        )} as track_outside,
+        a.album_id is not null as album_visible,
+        a.outside as album_outside, a.outside_unspoken as album_outside_unspoken,
+        ${artist('visible')} as artist_visible,
+        ${artist('unplaced')} as artist_outside,
+        ${levels ? sql`false` : artist('unplaced', true)} as artist_outside_unspoken,
+        ${sparse} as sparse
+      from pool p left join tracks t using (id)
+      left join album_coverage a on a.album_id = t.album_id
+    )
+    select jsonb_build_object('total', count(*)::int,
+      'with', ${coverage('visible', visible)}, 'outside', ${coverage('outside', outside)})
+    from covered`
 }
 
 /**
@@ -602,16 +674,13 @@ function tagCountsStatement(
   // The counts already hold each item's artist tag lists and the albums with
   // enough release tags; With tags and Outside read them.
   const held: HeldTagSets | undefined =
-    library === 'film'
-      ? undefined
-      : {
-          denseAlbums:
-            library === 'album' || !levels
-              ? sql`select media_item_id from dense_albums`
-              : undefined,
+    library === 'album'
+      ? {
+          denseAlbums: sql`select media_item_id from dense_albums`,
           artistItems: (selection, unspoken) =>
             sql`select id from ${sql.identifier(heldArtistItems(selection, unspoken))}`,
         }
+      : undefined
   const coverage = (selection: TagSelection) =>
     sql`jsonb_build_object(${sql.join(
       columns.map(
@@ -663,6 +732,12 @@ function tagCountsStatement(
     locations.includes(location)
       ? sql`coalesce((select c.n from ${sql.identifier(`${location}_counts`)} c where c.key = l.key), 0)`
       : sql`0`
+  const summary =
+    library === 'track'
+      ? trackCoverageSummary(levels)
+      : sql`select jsonb_build_object('total', count(*)::int,
+          'with', ${coverage('visible')}, 'outside', ${coverage('unplaced')})
+        from pool p`
   return sql`with pool as materialized (${pool}),
     hidden_keys as materialized (
       select distinct ${norm(sql`t.name`)} as key from tag t
@@ -696,11 +771,7 @@ function tagCountsStatement(
         and ${norm(sql`t.name`)} in (select key from listed)
       group by 1
     )
-    select (
-      select jsonb_build_object('total', count(*)::int,
-        'with', ${coverage('visible')}, 'outside', ${coverage('unplaced')})
-      from pool p
-    ) as summary,
+    select (${summary}) as summary,
     coalesce((
       select jsonb_agg(jsonb_build_object(
         'key', l.key,

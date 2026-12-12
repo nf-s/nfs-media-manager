@@ -112,12 +112,13 @@ async function seedTagFixture() {
     await pool.query(`vacuum analyze ${table}`)
 }
 
-// Shared blocks first measured on the fixture, plus half: 84,239, 36,248,
-// 74,435 and 3,532 on PostgreSQL 17 in 2026-12.
+// Track coverage reuses the tag memberships already read for the counts.
+// Shared blocks fell from 78,348 to 64,725 for Auto, 30,285 to 16,542 for the
+// Tags filter, and 73,046 to 62,485 for Track and Album levels.
 const budgets: Record<string, number> = {
-  'track tag counts, no filters': 126_400,
-  'track tag counts, Tags filter': 54_400,
-  'track tag counts, track and album': 111_700,
+  'track tag counts, no filters': 76_000,
+  'track tag counts, Tags filter': 24_000,
+  'track tag counts, track and album': 72_000,
   'album tag counts, no filters': 5_300,
 }
 const budget = (label: string) => budgets[label] ?? 0
@@ -140,6 +141,7 @@ it('bounds the tag counts of the results shown (TAGP-20)', async () => {
       label: 'track tag counts, Tags filter',
       read: () =>
         queryTrackTagCounts(TrackTagCountsQuerySchema.parse({ filters: tide })),
+      total: 8_832,
     },
     {
       label: 'track tag counts, track and album',
