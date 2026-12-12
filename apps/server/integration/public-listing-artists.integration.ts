@@ -1608,8 +1608,22 @@ it('passes the answer from the listing job into the page it stages', async () =>
       },
       responseId,
       answered([[listed, [credited('Staged Name', [spotifyArtist])]]]),
+      {
+        outcomes: new Map([[listed.spotifyId ?? '', 'paired']]),
+        unavailable: null,
+      },
     ),
   )
+  const [occurrence] = await fixture
+    .select({ details: schema.catalogObservation.details })
+    .from(schema.catalogObservation)
+    .where(
+      and(
+        eq(schema.catalogObservation.jobId, jobId),
+        eq(schema.catalogObservation.targetKind, 'playlist-entry'),
+      ),
+    )
+  expect(occurrence?.details?.['creditOutcome']).toBe('paired')
   const [track] = await fixture
     .select({ id: schema.libraryTrack.mediaItemId })
     .from(schema.libraryTrack)

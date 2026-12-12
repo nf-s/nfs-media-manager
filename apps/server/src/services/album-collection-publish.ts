@@ -1387,12 +1387,14 @@ export async function publishAlbumCollectionScan(
     return counts
   }
   const planned = await planAlbums(tx, input, first.referenceType, releases)
+  // Manual membership does not confer the scan’s provider identifiers on an album.
+  const automatic = planned.filter(({ group }) => !manual.has(group.externalId))
   const existing = await readExistingAlbums(
     tx,
-    planned.map(({ id }) => id),
+    automatic.map(({ id }) => id),
   )
   const known = new Map(existing.map((row) => [row.id, row]))
-  const separate = planned.filter(
+  const separate = automatic.filter(
     (row) =>
       !row.decision.candidate &&
       (known.get(row.id)?.inLibrary || known.get(row.id)?.aliasId),
@@ -1421,7 +1423,7 @@ export async function publishAlbumCollectionScan(
         )
       known.set(row.id, row)
     }
-  const newShadows = planned.filter(({ id }) => !known.has(id))
+  const newShadows = automatic.filter(({ id }) => !known.has(id))
   for (let start = 0; start < newShadows.length; start += batchSize)
     await writeOutsideCatalogMedia(
       tx,
@@ -1429,7 +1431,7 @@ export async function publishAlbumCollectionScan(
         .slice(start, start + batchSize)
         .map(({ id, media }) => ({ id, media })),
     )
-  for (const row of planned)
+  for (const row of automatic)
     if (row.decision.useReference)
       await recordDiscoveryCoreMatch(tx, row.representation, row.id, jobId)
   await writeArtistCredits(
@@ -1444,7 +1446,7 @@ export async function publishAlbumCollectionScan(
     ),
   )
   await writeScanTags(tx, provider, newShadows)
-  const references = planned.flatMap(
+  const references = automatic.flatMap(
     ({ id, media }) => catalogReferenceValues(id, media) ?? [],
   )
   for (let start = 0; start < references.length; start += batchSize)
@@ -1493,7 +1495,7 @@ export async function publishAlbumCollectionScan(
           ...origin,
           details: {
             decision: outcome,
-            ...(basis && { musicbrainzCore: basis }),
+            ...(!chosen && basis && { musicbrainzCore: basis }),
             reason: chosen ? 'Chosen manually.' : decision.reason,
             needsReview: !chosen && decision.review,
             spotifyAlbumId: chosen

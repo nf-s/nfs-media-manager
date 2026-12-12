@@ -426,6 +426,32 @@ describe('publish album collection scan', () => {
           details: { sourceItem: 'release:7654321' },
         },
       ])
+      const { chooseReviewTarget } =
+        await import('@/services/match-review-choices')
+      const [pending] = await databaseClient
+        .select()
+        .from(schema.matchReviewItem)
+        .where(eq(schema.matchReviewItem.sourceId, id))
+      if (!pending) throw new Error('Missing unresolved list member')
+      await databaseClient
+        .insert(schema.user)
+        .values({
+          id: 'reviewer',
+          email: 'reviewer@example.test',
+          name: 'Fixture',
+        })
+      await chooseReviewTarget(
+        { id: pending.id, revision: pending.revision, targetId: titleOnly },
+        'reviewer',
+      )
+      expect(await publish()).toMatchObject({
+        matchedLibrary: 2,
+        needsReview: 0,
+      })
+      expect(await members(id)).toMatchObject([
+        { mediaItemId: titleOnly, position: 1, admitsToLibrary: false },
+        { mediaItemId: matched, position: 2, admitsToLibrary: false },
+      ])
       expect(await databaseClient.$count(schema.mediaItem)).toBe(originalMedia)
       expect(core).not.toHaveBeenCalled()
     } finally {

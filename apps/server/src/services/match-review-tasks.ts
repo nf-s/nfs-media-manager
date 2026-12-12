@@ -8,14 +8,14 @@ export function previousScanReviews() {
   return sql`with members as (
    select o.id key,p.id source_id,p.name,p.catalog_provider provider,o.job_id,o.observed_at,
      o.details#>>'{source,groupId}' source_key,o.details payload,o.position,o.media_item_id previous_id
-   from playlist p join playlist_item i on i.playlist_id=p.id and not i.admits_to_library
-   join lateral (
-     select o.* from catalog_observation o where o.subject_kind='collection' and o.subject_id=p.id
-       and o.operation='album-collection-scan' and o.media_item_id=i.media_item_id and o.relationship_role='collection-member'
-     order by o.observed_at desc,o.id limit 1
-   ) o on true
+   from catalog_observation o join playlist p on p.id=o.subject_id
+   join playlist_item i on i.playlist_id=p.id and not i.admits_to_library and i.media_item_id=o.media_item_id
    where p.kind='collection' and p.catalog_provider is not null and p.catalog_provider<>'discogs'
+     and o.subject_kind='collection' and o.operation='album-collection-scan' and o.relationship_role='collection-member'
      and o.details->>'needsReview'='true' and o.position=i.position
+     and not exists(select from catalog_observation newer where newer.subject_kind='collection'
+       and newer.subject_id=p.id and newer.operation='album-collection-scan' and newer.media_item_id=o.media_item_id
+       and newer.relationship_role='collection-member' and (newer.observed_at,newer.id)>(o.observed_at,o.id))
    union all
    select page.response_id||':'||item.ordinality,p.id,p.name,p.catalog_provider,page.scan_id,p.checked_at,
      item.value->>'externalId',item.value,coalesce((item.value->>'position')::int,item.ordinality::int),null

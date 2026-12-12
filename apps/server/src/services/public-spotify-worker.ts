@@ -139,7 +139,7 @@ export async function stageSpotifyListingPage(
   state: State,
   responseId: string,
   albumCredits: ListingAlbumCredits = new Map(),
-  answers?: ListingAlbumAnswers,
+  answers?: Pick<ListingAlbumAnswers, 'outcomes' | 'unavailable'>,
 ) {
   const { playlistId, provider } = options
   const observedAt = new Date()
