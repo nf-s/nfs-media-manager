@@ -80,11 +80,19 @@ export function List({
 export function RowValue({
   kind,
   children,
+  meter,
 }: {
   kind: 'rating' | 'num' | 'date' | 'spark'
   children?: ReactNode
+  /** A meter below the value occupying the same column. */
+  meter?: ReactNode
 }) {
-  return <span className={`ds-w-${kind}`}>{children}</span>
+  return (
+    <span className={`ds-w-${kind}`} data-meter={meter ? '' : undefined}>
+      {children}
+      {meter}
+    </span>
+  )
 }
 
 /** Column labels above a list, on the same tracks as the rows. */

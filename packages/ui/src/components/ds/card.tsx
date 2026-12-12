@@ -12,6 +12,7 @@ export function Card({
   title,
   by,
   meta,
+  meter,
   tags,
   selected = false,
   playing = false,
@@ -22,6 +23,8 @@ export function Card({
   title: ReactNode
   by?: ReactNode
   meta?: ReactNode
+  /** A full-width meter below the visible metadata, within the usual card height. */
+  meter?: ReactNode
   tags?: ReactNode
   selected?: boolean
   playing?: boolean
@@ -31,6 +34,7 @@ export function Card({
       className={cn('ds-card', className)}
       aria-selected={selected ? true : undefined}
       data-state={playing ? 'playing' : undefined}
+      data-meter={meter ? '' : undefined}
       {...props}
     >
       {art}
@@ -39,6 +43,7 @@ export function Card({
       {meta != null && meta !== false && (
         <span className="ds-card-meta">{meta}</span>
       )}
+      {meter}
       {tags}
     </article>
   )

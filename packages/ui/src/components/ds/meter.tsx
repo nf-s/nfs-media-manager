@@ -9,11 +9,21 @@ function percent(done: number, total: number) {
     : 0
 }
 
-export function Meter({ value, tone }: { value: number; tone?: Tone }) {
+export function Meter({
+  value,
+  tone,
+  inline = false,
+}: {
+  value: number
+  tone?: Tone
+  /** Use phrasing content inside a list value. */
+  inline?: boolean
+}) {
+  const Tag = inline ? 'span' : 'div'
   return (
-    <div className="ds-meter" data-tone={tone}>
+    <Tag className="ds-meter" data-tone={tone}>
       <i style={{ width: `${Math.max(0, Math.min(100, value))}%` }} />
-    </div>
+    </Tag>
   )
 }
 

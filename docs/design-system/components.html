@@ -46,6 +46,17 @@
       } = D
       const A = D.data.ALBUMS
       const F = D.data.FILMS
+      const listeningTracks = D.data.TRACKS.slice(0, 4).map((track, index) => ({
+        ...track,
+        plays: [120, 60, 18, 0][index],
+      }))
+      const mostPlayed = Math.max(
+        ...listeningTracks.map((track) => track.plays),
+      )
+      function listeningMeter(track) {
+        const description = `${track.plays} scrobbles, most played track ${mostPlayed}`
+        return `<span role="meter" aria-label="Scrobbles relative to the most played track" aria-valuemin="0" aria-valuemax="${mostPlayed}" aria-valuenow="${track.plays}" aria-valuetext="${description}" title="${description}">${D.meter((track.plays / mostPlayed) * 100, undefined, true)}</span>`
+      }
       const albumMeta = (a) => [`<span>${a.year}</span>`, rating('RYM', a.rym)]
       const rowMeta = (a) => [
         `<span class="ds-w-rating">${rating('RYM', a.rym)}</span>`,
@@ -1697,6 +1708,42 @@
                 'Replaces',
                 'three-line album rows with a ragged rating line, 68px artist rows that hold one name, and track rows with the play icons at the far right.',
               ),
+          },
+          {
+            id: 'listening-meter',
+            title: 'Scrobble meters in lists and cards',
+            body:
+              g.spec(
+                `<div class="ds-list">${D.listHead(['Track', 'Tags', '<span class="ds-w-num">Scrobbles</span>'])}${listeningTracks
+                  .map((track) =>
+                    row(track, {
+                      meta: [
+                        `<span class="ds-w-num" data-meter>${track.plays}${listeningMeter(track)}</span>`,
+                      ],
+                    }),
+                  )
+                  .join('')}</div>`,
+                { flush: true },
+              ) +
+              g.spec(
+                `<div class="ds-grid">${listeningTracks
+                  .map((track) =>
+                    card(track, {
+                      meta: [
+                        `<span>${A[track.seed].year}</span>`,
+                        `<span>Scrobbles ${track.plays}</span>`,
+                      ],
+                      meter: listeningMeter(track),
+                    }),
+                  )
+                  .join('')}</div>`,
+                { flush: true },
+              ) +
+              g.rules([
+                'Pass the meter to <code>RowValue</code> below the count or to <code>Card</code> below its metadata. Keep the same item dimensions, labels, controls and tags.',
+                'Scale to the highest count for the same filters and period across all matching pages. Give the count and maximum in the accessible measurement and tooltip.',
+                'Keep the count alone while the maximum is unknown. Show an empty bar if no item has plays. Omit the meter when the count is hidden.',
+              ]),
           },
           {
             id: 'similar',

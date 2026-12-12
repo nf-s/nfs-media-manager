@@ -773,7 +773,7 @@
       open: o.open,
       playing: o.state === 'playing',
     })
-    return `<article class="ds-card"${attrs({ 'data-state': o.state, 'aria-selected': o.selected ? 'true' : undefined })}>${artBox(item, { controls, badge: o.badge })}<a class="ds-card-title" href="#">${esc(item.title)}</a>${item.by ? `<span class="ds-card-by">${esc(item.by)}</span>` : ''}<span class="ds-card-meta">${(o.meta || []).join('')}</span>${o.tags !== false && item.tags && item.tags.length ? pills(item.tags, { max: 2 }) : ''}</article>`
+    return `<article class="ds-card"${attrs({ 'data-state': o.state, 'data-meter': Boolean(o.meter), 'aria-selected': o.selected ? 'true' : undefined })}>${artBox(item, { controls, badge: o.badge })}<a class="ds-card-title" href="#">${esc(item.title)}</a>${item.by ? `<span class="ds-card-by">${esc(item.by)}</span>` : ''}<span class="ds-card-meta">${(o.meta || []).join('')}</span>${o.meter || ''}${o.tags !== false && item.tags && item.tags.length ? pills(item.tags, { max: 2 }) : ''}</article>`
   }
 
   /* Cards whose artwork carries a badge, at rest and on hover, as gallery
@@ -924,8 +924,10 @@
     return `<section class="ds-section"${attrs({ 'data-flush': o.flush })}>${title ? `<div class="ds-section-head">${o.mark || ''}<h3>${esc(title)}</h3>${o.note ? `<span class="ds-muted">${o.note}</span>` : ''}${o.aside ? `<span class="ds-section-aside">${o.aside}</span>` : ''}</div>` : ''}${body}</section>`
   }
 
-  const meter = (pct, tone) =>
-    `<div class="ds-meter"${attrs({ 'data-tone': tone })}><i style="width:${pct}%"></i></div>`
+  const meter = (pct, tone, inline = false) => {
+    const tag = inline ? 'span' : 'div'
+    return `<${tag} class="ds-meter"${attrs({ 'data-tone': tone })}><i style="width:${pct}%"></i></${tag}>`
+  }
   const progress = (done, total, o = {}) => {
     const pct = Math.round((done / total) * 100)
     const full = `${done.toLocaleString('en')} of ${total.toLocaleString('en')}`

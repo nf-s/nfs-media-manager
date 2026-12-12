@@ -1606,6 +1606,12 @@ a:focus-visible > .ds-logo[data-none] {
 .ds-card-meta > :last-child:not(:first-child) {
   margin-left: auto;
 }
+/* The artwork and metadata margins pay for the meter and one grid gap.
+   Keep the artwork, labels and tags at their original sizes. */
+.ds-card[data-meter] > .ds-art,
+.ds-card[data-meter] > .ds-card-meta {
+  margin-block: 0;
+}
 
 /* 11 List row -------------------------------------------------------------- */
 
@@ -1703,6 +1709,10 @@ a:focus-visible > .ds-logo[data-none] {
   color: var(--ds-ink-3);
   font-size: var(--ds-text-sm);
   font-variant-numeric: tabular-nums;
+}
+.ds-row-meta > [data-meter] {
+  display: grid;
+  gap: var(--ds-2);
 }
 .ds-w-tags {
   width: 220px;
@@ -2266,6 +2276,7 @@ a:focus-visible > .ds-logo[data-none] {
   }
 }
 .ds-meter {
+  display: block;
   height: 6px;
   border-radius: 3px;
   overflow: hidden;
