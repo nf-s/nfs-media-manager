@@ -47,7 +47,6 @@ import {
   artist,
   catalogObservation,
   film,
-  libraryTrack,
   mediaCredit,
   mediaItem,
 } from '@/schemas/db'
@@ -59,7 +58,10 @@ import {
 import { queryBrowseIds } from './browse'
 import { catalogScopeCondition } from './catalog-scope'
 import { artistPlaylistMembership, artistArtwork } from './artist-library'
-import { artistAppearancePlaylistCount } from './item-appearance-memberships'
+import {
+  artistAppearancePlaylistCount,
+  artistCreditItems,
+} from './item-appearance-memberships'
 import { listArtistBrowsePage, countArtistBrowse } from './artist-browse'
 import { listAlbums, listFilms } from './media'
 import { loadTracks } from './tracks'
@@ -85,14 +87,6 @@ const identityColumns = {
 }
 
 const visible = sql`${mediaItem.metadata}->>'legacyHidden' is distinct from 'true'`
-const isAlbum = and(
-  eq(mediaItem.mediaType, 'album'),
-  eq(album.mediaItemId, mediaItem.id),
-)
-const isTrack = and(
-  eq(mediaItem.mediaType, 'track'),
-  eq(libraryTrack.mediaItemId, mediaItem.id),
-)
 const personRoles: PersonRole[] = ['director', 'actor']
 
 function namePattern(value: string) {
@@ -130,50 +124,6 @@ function queryPage({ page, size }: { page: number; size: number }) {
 
 function order(column: SQL, direction: 'asc' | 'desc') {
   return direction === 'asc' ? sql`${column} asc` : sql`${column} desc`
-}
-
-function artistDirectory(id?: string) {
-  return db
-    .select({
-      ...identityColumns,
-      inLibrary:
-        sql<boolean>`(${artistFamilyAdded(sql`${artist.id}`)} or coalesce(bool_or(${mediaItem.inLibrary} and (${isAlbum} or ${isTrack}) and ${visible}),false))`.as(
-          'in_library',
-        ),
-      albumCount:
-        sql<number>`count(*) filter (where ${isAlbum} and ${mediaItem.inLibrary})::int`.as(
-          'album_count',
-        ),
-      trackCount:
-        sql<number>`count(*) filter (where ${isTrack} and ${mediaItem.inLibrary})::int`.as(
-          'track_count',
-        ),
-      outsideTrackCount:
-        sql<number>`count(*) filter (where ${isTrack} and not ${mediaItem.inLibrary})::int`.as(
-          'outside_track_count',
-        ),
-    })
-    .from(artist)
-    .leftJoin(
-      mediaCredit,
-      and(eq(mediaCredit.artistId, artist.id), eq(mediaCredit.role, 'artist')),
-    )
-    .leftJoin(
-      mediaItem,
-      and(eq(mediaItem.id, mediaCredit.mediaItemId), visible),
-    )
-    .leftJoin(album, eq(album.mediaItemId, mediaItem.id))
-    .leftJoin(libraryTrack, eq(libraryTrack.mediaItemId, mediaItem.id))
-    .where(
-      and(
-        creatorFilter(undefined, id),
-        sql`((${isAlbum} or ${isTrack}) or ${artistFamilyObserved(sql`${artist.id}`)})`,
-        id === undefined
-          ? sql`(${artistFamilyAdded(sql`${artist.id}`)} or ${mediaItem.inLibrary})`
-          : undefined,
-      ),
-    )
-    .groupBy(artist.id)
 }
 
 export async function listArtists(query: ArtistQuery | ArtistMetadataQuery) {
@@ -217,22 +167,33 @@ export async function getArtist(
   query: ArtistDetailQuery = {},
 ) {
   const id = await currentArtistId(db, requestedId)
-  const directory = artistDirectory(id).as('directory')
   const artistId = sql`${id}`
+  const credits = db.$with('artist_detail_credits').as(artistCreditItems(id))
+  const creditType = sql`artist_detail_credits.media_type`
+  const creditInLibrary = sql`artist_detail_credits.in_library`
   const [summary] = await db
+    .with(credits)
     .select({
-      id: directory.id,
-      name: directory.name,
-      sortName: directory.sortName,
-      createdAt: directory.createdAt,
-      inLibrary: directory.inLibrary,
-      albumCount: directory.albumCount,
-      trackCount: directory.trackCount,
-      outsideTrackCount: directory.outsideTrackCount,
-      playlistCount: artistAppearancePlaylistCount(id),
+      ...identityColumns,
+      inLibrary: sql<boolean>`(${artistFamilyAdded(artistId)} or coalesce(bool_or(${creditInLibrary}), false))`,
+      albumCount: sql<number>`count(*) filter (where ${creditType} = 'album' and ${creditInLibrary})::int`,
+      trackCount: sql<number>`count(*) filter (where ${creditType} = 'track' and ${creditInLibrary})::int`,
+      outsideTrackCount: sql<number>`count(*) filter (where ${creditType} = 'track' and not ${creditInLibrary})::int`,
+      playlistCount: artistAppearancePlaylistCount(
+        id,
+        sql`select id, media_type from ${credits}`,
+      ),
       artworkUrl: artistArtwork(artistId),
     })
-    .from(directory)
+    .from(artist)
+    .leftJoin(credits, sql`true`)
+    .where(
+      and(
+        creatorFilter(undefined, id),
+        sql`(artist_detail_credits.id is not null or ${artistFamilyObserved(artistId)})`,
+      ),
+    )
+    .groupBy(artist.id)
   if (!summary)
     throw new ServerError({ statusCode: 404, message: 'Artist not found' })
   const kept = listKeptArtistNames(db, id)

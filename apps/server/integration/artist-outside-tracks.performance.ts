@@ -1,4 +1,5 @@
 import { beforeAll, expect, it, vi } from 'vitest'
+import { ItemAppearanceQuerySchema } from '@repo/schemas/appearances'
 import { createTrackPerformanceFixture } from './fixtures/track-performance'
 
 const { pool, database, checkBudget } = createTrackPerformanceFixture()
@@ -39,7 +40,29 @@ beforeAll(async () => {
     insert into media_credit (media_item_id, artist_id, role)
     select 'outside-' || n, 'artist-' || ((n - 1) % 1000 + 1), 'artist'
     from generate_series(1, 20000) n;
-    create temporary table public_entries as
+  `)
+  for (const table of [
+    'artist',
+    'playlist',
+    'media_item',
+    'library_track',
+    'media_credit',
+  ])
+    await pool.query(`vacuum analyze ${table}`)
+})
+
+/** Rebuild just the observation data in the disposable fixture for each case. */
+async function setPlaylistEvidence(history: boolean, current: boolean) {
+  const historicalRows = `
+    insert into catalog_observation (id, media_item_id, target_kind, target_id,
+      provider, operation, subject_kind, subject_id, relationship_role, position)
+    select 'entry-' || item.id || '-' || copy, item.id, 'track', item.id,
+      'social-fetch', 'playlist-contents', 'playlist',
+      'playlist-' || (1 + (abs(hashtext(item.id)) + copy) % 40), 'playlist_entry', copy
+    from media_item item cross join generate_series(1, 2) copy
+    where item.id like 'populous-outside-%' or item.id like 'outside-%';`
+  const currentRows = `
+    create temporary table public_entries on commit drop as
     select track_id, playlist_id,
       row_number() over (partition by playlist_id order by track_id)::int as position
     from (
@@ -62,31 +85,68 @@ beforeAll(async () => {
       jsonb_build_object('version', 'current')
     from public_entries
     union all
-    select 'entry-' || playlist_id || '-' || position, null, 'playlist-entry',
+    select 'position-' || playlist_id || '-' || position, null, 'playlist-entry',
       'key-' || playlist_id || '-' || position, 'social-fetch', 'playlist-contents',
       'playlist', playlist_id, 'playlist_entry', position,
       jsonb_build_object('version', 'current', 'trackId', track_id)
     from public_entries;
+  `
+  await pool.query(`
+    begin;
+    truncate catalog_observation;
+    ${history ? historicalRows : ''}
+    ${current ? currentRows : ''}
+    commit;
   `)
-  for (const table of [
-    'artist',
-    'playlist',
-    'media_item',
-    'library_track',
-    'media_credit',
-    'catalog_observation',
-  ])
-    await pool.query(`vacuum analyze ${table}`)
-})
+  await pool.query('vacuum analyze catalog_observation')
+}
 
-it('counts outside-library tracks and their public playlists in a populous artist header', async () => {
+it.each([
+  {
+    label: 'populous artist detail',
+    history: true,
+    current: false,
+    budget: 4_000,
+    playlistCount: 0,
+  },
+  {
+    label: 'populous artist with current public playlists',
+    history: false,
+    current: true,
+    budget: 100_000,
+    playlistCount: 40,
+  },
+  {
+    label: 'populous artist with historical and current public playlists',
+    history: true,
+    current: true,
+    budget: 100_000,
+    playlistCount: 40,
+  },
+])('$label', async ({ label, history, current, budget, playlistCount }) => {
   const { getArtist } = await import('@/services/creators')
-  const artist = await checkBudget('populous artist detail', 100_000, 10, () =>
+  await setPlaylistEvidence(history, current)
+  const artist = await checkBudget(label, budget, 10, () =>
     getArtist('artist-populous', { includeHistory: 'false' }),
   )
   expect(artist).toMatchObject({
     trackCount: 3000,
     outsideTrackCount: 2000,
-    playlistCount: 40,
+    playlistCount,
   })
+  if (history && current) {
+    const { listItemAppearances } = await import('@/services/item-appearances')
+    const narrow = await checkBudget(
+      'narrow track public appearances',
+      60_000,
+      3,
+      () =>
+        listItemAppearances(
+          'track',
+          'populous-outside-1',
+          ItemAppearanceQuerySchema.parse({ libraryScope: 'all' }),
+        ),
+    )
+    expect(narrow.totalCount).toBe(2)
+  }
 })

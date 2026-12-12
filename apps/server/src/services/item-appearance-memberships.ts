@@ -15,6 +15,22 @@ import { importedPlaylistsOfTracks } from './track-appearances'
 const legacyVisible = (item: SQL) =>
   sql`${item}.metadata->>'legacyHidden' is distinct from 'true'`
 
+/** The artist's visible credits on albums and recordings with detail pages. */
+export function artistCreditItems(id: string) {
+  return sql`
+    select item.id, item.media_type, item.in_library
+    from media_credit credit
+    join media_item item on item.id = credit.media_item_id
+    left join library_track recording on recording.media_item_id = item.id
+      and item.media_type = 'track'
+    left join album release on release.media_item_id = item.id
+      and item.media_type = 'album'
+    where credit.role = 'artist' and credit.artist_id = ${id}
+      and ${legacyVisible(sql`item`)}
+      and (recording.media_item_id is not null or release.media_item_id is not null)
+  `
+}
+
 /**
  * The item as two relations every membership is read from:
  * `item_tracks (address, track_id, album_id, counted)` holds each address a
@@ -23,7 +39,11 @@ const legacyVisible = (item: SQL) =>
  * to and whether it is one of the item's own tracks; `item_direct (address,
  * album_id)` holds the item's albums, or the film, held directly.
  */
-function subjectRelations(kind: AppearanceSubject, id: string) {
+function subjectRelations(
+  kind: AppearanceSubject,
+  id: string,
+  artistCredits?: SQL,
+) {
   const withAliases = (tracks: string) => sql`
     item_tracks as materialized (
       select media_item_id as address, track_id, album_id, counted from ${sql.raw(tracks)}
@@ -63,23 +83,12 @@ function subjectRelations(kind: AppearanceSubject, id: string) {
         ), ${withAliases('own_tracks')},
         item_direct as materialized (select ${id}::text as address, ${id}::text as album_id)`
     case 'artist':
-      // The credits `artistPlaylistCredits` reads: tracks credited to the
-      // artist, and albums credited to it with their tracks.
       return sql`
+        credited_items as materialized (${artistCredits ?? artistCreditItems(id)}),
         credited_tracks as materialized (
-          select recording.media_item_id
-          from media_credit credit
-          join library_track recording on recording.media_item_id = credit.media_item_id
-          join media_item item on item.id = recording.media_item_id
-          where credit.role = 'artist' and credit.artist_id = ${id}
-            and item.media_type = 'track' and ${legacyVisible(sql`item`)}
+          select id as media_item_id from credited_items where media_type = 'track'
         ), credited_albums as materialized (
-          select release.media_item_id as album_id
-          from media_credit credit
-          join album release on release.media_item_id = credit.media_item_id
-          join media_item item on item.id = release.media_item_id
-          where credit.role = 'artist' and credit.artist_id = ${id}
-            and item.media_type = 'album' and ${legacyVisible(sql`item`)}
+          select id as album_id from credited_items where media_type = 'album'
         ), album_tracks as materialized (
           select related.media_item_id, related.album_id
           from (
@@ -113,10 +122,14 @@ function subjectRelations(kind: AppearanceSubject, id: string) {
 const trackOf = sql`case when t.counted then t.track_id end`
 
 /** Library rows and their item counts. `p` is a playlist or collection. */
-function libraryMemberships(kind: AppearanceSubject) {
+function libraryMemberships(kind: AppearanceSubject, playlistsOnly: boolean) {
   const directLibrary = kind === 'film' ? 'films' : 'albums'
-  const playlistOrCollection = sql`(p.kind = 'collection' or ${visiblePlaylists})`
-  const entity = sql`case when p.kind = 'collection' then 'collection' else 'playlist' end`
+  const playlistOrCollection = playlistsOnly
+    ? visiblePlaylists
+    : sql`(p.kind = 'collection' or ${visiblePlaylists})`
+  const entity = playlistsOnly
+    ? sql`'playlist'`
+    : sql`case when p.kind = 'collection' then 'collection' else 'playlist' end`
   return sql`
     -- Imported playlists and collections holding one of the item's tracks.
     select ${entity} as entity, p.id, ${trackOf} as track_id, t.album_id
@@ -152,7 +165,7 @@ function libraryMemberships(kind: AppearanceSubject) {
     join library_playlist lp on ${listedEntry(sql`lp.id`)} and lp.library = ${directLibrary}
       and lp.type = 'playlist' and lp.deleted_at is null
     ${
-      kind === 'film'
+      kind === 'film' || playlistsOnly
         ? sql``
         : sql`union all
     -- MusicBrainz series of the item's albums and recordings: their collection, or the series.
@@ -181,7 +194,17 @@ const publicProviders = sql`('soundcharts', 'social-fetch', 'groundsocial')`
  * but from the item's tracks, and the stored Soundcharts placements of the
  * item's tracks. Nothing here asks a provider.
  */
-const outsideRelations = sql`
+function outsideRelations(kind: AppearanceSubject) {
+  // A track observation needs a retained playlist occurrence to prove membership.
+  const retainedEntries =
+    kind === 'artist'
+      ? sql`and exists (
+        select 1 from catalog_observation entry where entry.target_kind = 'playlist-entry'
+          and entry.operation = 'playlist-contents' and entry.provider in ${publicProviders}
+          and entry.relationship_role = 'playlist_entry'
+      )`
+      : sql``
+  return sql`
   matched_sources as materialized (
     -- Soundcharts recordings an owner matched to a library track by Spotify ID.
     select source.id, source.metadata->'soundchartsSpotifyMatch'->>'targetId' as target_id
@@ -199,34 +222,51 @@ const outsideRelations = sql`
     union
     select m.id from matched_sources m join item_tracks t on t.address = m.target_id
   ), entry_candidates as materialized (
-    select o.subject_id as playlist_id, o.details->>'version' as version, o.position
-    from public_addresses a
-    join catalog_observation o on o.media_item_id = a.address and o.operation = 'playlist-contents'
-    where o.provider in ${publicProviders} and o.target_kind = 'track'
-      and o.subject_kind = 'playlist' and o.relationship_role = 'playlist_entry'
-      and o.position is not null
-    union
-    select accepted.seed_track_id, entry.details->>'version', entry.position
-    from accepted
-    join item_tracks t on t.address = accepted.target_id
-    join catalog_observation entry on entry.target_kind = 'playlist-entry'
-      and entry.target_id = accepted.suggestion_key and entry.operation = 'playlist-contents'
-    where entry.provider in ${publicProviders} and entry.subject_id = accepted.seed_track_id
-  ), public_entries as materialized (
-    -- Resolve each entry once, then join the item's tracks by hash.
-    select candidate.playlist_id,
-      ${soundchartsPlaylistTrackId(sql`coalesce(accepted.target_id, entry.details->>'trackId')`)} as track_address
-    from entry_candidates candidate
+    select candidate.* from (
+      select o.subject_id as playlist_id, o.details->>'version' as version, o.position
+      from public_addresses a
+      join catalog_observation o on o.media_item_id = a.address and o.operation = 'playlist-contents'
+      where o.provider in ${publicProviders} and o.target_kind = 'track'
+        and o.subject_kind = 'playlist' and o.relationship_role = 'playlist_entry'
+        and o.position is not null
+      union
+      select accepted.seed_track_id, entry.details->>'version', entry.position
+      from accepted
+      join item_tracks t on t.address = accepted.target_id
+      join catalog_observation entry on entry.target_kind = 'playlist-entry'
+        and entry.target_id = accepted.suggestion_key and entry.operation = 'playlist-contents'
+      where entry.provider in ${publicProviders} and entry.subject_id = accepted.seed_track_id
+    ) candidate
+    where candidate.version is not null ${retainedEntries}
+  ), public_snapshots as materialized (
+    select p.id as playlist_id, snapshot.version
+    from (select distinct playlist_id from entry_candidates) candidate
     join playlist p on p.id = candidate.playlist_id
     cross join lateral (${latestPublicPlaylistSnapshot(sql`p.id`, publicPlaylistOnly)}) snapshot
-    join catalog_observation entry on entry.subject_kind = 'playlist'
-      and entry.subject_id = candidate.playlist_id and entry.operation = 'playlist-contents'
-      and entry.target_kind = 'playlist-entry' and entry.relationship_role = 'playlist_entry'
-      and entry.position = candidate.position and entry.details->>'version' = candidate.version
-    left join accepted on accepted.seed_track_id = candidate.playlist_id
+  ), matched_entries as materialized (
+    -- Restrict the occurrence read to the candidate playlists and check their exact positions as a set.
+    select distinct entry.subject_id as playlist_id,
+      coalesce(accepted.target_id, entry.details->>'trackId') as address
+    from catalog_observation entry
+    left join accepted on accepted.seed_track_id = entry.subject_id
       and accepted.suggestion_key = entry.target_id
-    where candidate.version = snapshot.version and entry.provider in ${publicProviders}
+    where entry.subject_kind = 'playlist'
+      and entry.subject_id = any(array(select playlist_id from public_snapshots))
+      and entry.operation = 'playlist-contents'
+      and entry.target_kind = 'playlist-entry' and entry.relationship_role = 'playlist_entry'
+      and entry.provider in ${publicProviders}
+      and coalesce((entry.subject_id, entry.details->>'version', entry.position) in (
+        select candidate.playlist_id, candidate.version, candidate.position
+        from entry_candidates candidate join public_snapshots using (playlist_id, version)
+      ), false)
+  ), resolved_public_tracks as materialized (
+    select track.address, ${soundchartsPlaylistTrackId(sql`track.address`)} as track_address
+    from (select distinct address from matched_entries where address is not null) track
+  ), public_entries as (
+    select e.playlist_id, t.track_address from matched_entries e
+    join resolved_public_tracks t using (address)
   )`
+}
 
 const outsideMemberships = sql`
   select 'playlist', e.playlist_id, ${trackOf}, t.album_id
@@ -241,13 +281,20 @@ const outsideMemberships = sql`
     and o.target_kind = 'playlist' and ${publicPlaylistOnly}`
 
 /** The distinct item relationships read by both the list and headline count. */
-export function appearanceMemberships(kind: AppearanceSubject, id: string) {
+export function appearanceMemberships(
+  kind: AppearanceSubject,
+  id: string,
+  {
+    playlistsOnly = false,
+    artistCredits,
+  }: { playlistsOnly?: boolean; artistCredits?: SQL } = {},
+) {
   const outside = kind !== 'film'
   return sql`
-    ${subjectRelations(kind, id)},
-    ${outside ? sql`${outsideRelations},` : sql``}
+    ${subjectRelations(kind, id, artistCredits)},
+    ${outside ? sql`${outsideRelations(kind)},` : sql``}
     memberships (entity, id, track_id, album_id) as (
-      ${libraryMemberships(kind)}
+      ${libraryMemberships(kind, playlistsOnly)}
       ${outside ? sql`union all ${outsideMemberships}` : sql``}
     )`
 }
@@ -256,9 +303,9 @@ export function appearanceMemberships(kind: AppearanceSubject, id: string) {
 export const visibleAppearance = sql`(g.entity <> 'playlist' or ${visiblePlaylists})`
 
 /** Count each playlist in the artist's Appears in once, across both scopes. */
-export function artistAppearancePlaylistCount(id: string) {
+export function artistAppearancePlaylistCount(id: string, artistCredits: SQL) {
   return sql<number>`(
-    with ${appearanceMemberships('artist', id)},
+    with ${appearanceMemberships('artist', id, { playlistsOnly: true, artistCredits })},
     playlist_memberships as (
       select distinct entity, id from memberships
       where entity in ('playlist', 'library-playlist')
