@@ -217,9 +217,12 @@ test('a workspace switch can restore its own page and closing it forgets both li
 })
 
 /** The other page's results, in its own order and with its own cut. */
-const ratingsPage = {
+const ratingsPage: {
+  request: Pick<BrowseSelectionMatchRequest, 'table' | 'query'>
+  total: number
+} = {
   request: {
-    table: 'albums' as const,
+    table: 'albums',
     query: { q: 'x', sortBy: 'score', ratings: '{"scoredOnly":true}' },
   },
   total: 3,

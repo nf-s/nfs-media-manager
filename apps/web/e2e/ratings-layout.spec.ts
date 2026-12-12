@@ -2,7 +2,11 @@ import { expect, test, type Locator } from '@playwright/test'
 import { BrowseFieldSchema } from '@repo/schemas/browse'
 import { RatingsSourcesPageSchema } from '@repo/schemas/ratings-explorer'
 import { z } from 'zod'
-import { chooseRatingsView, openScoring } from './browse-pages'
+import {
+  chooseRatingsView,
+  openScoring,
+  type RatingsView,
+} from './browse-pages'
 
 const fieldsResponse = z.object({ data: z.array(BrowseFieldSchema) }).loose()
 const sourcesResponse = z.object({ data: RatingsSourcesPageSchema }).loose()
@@ -169,7 +173,8 @@ for (const library of ['films', 'albums']) {
         .getByRole('button', { name: 'Close calculation' })
         .click()
 
-      for (const mode of ['Sources', 'Agreement', 'Compare'] as const) {
+      const chartViews: RatingsView[] = ['Sources', 'Agreement', 'Compare']
+      for (const mode of chartViews) {
         await chooseRatingsView(page, mode)
         const report = page.getByRole('region', {
           name: library + ' ' + mode.toLowerCase(),

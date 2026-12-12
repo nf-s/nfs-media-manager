@@ -11,6 +11,7 @@ import {
   pageSelect,
   phoneLayout,
   watchFailures,
+  type LibraryPage,
 } from './browse-pages'
 
 // Ratings under Browse: navigation, one query shared by Browse and Ratings,
@@ -24,14 +25,14 @@ const libraries = {
   albums: {
     title: 'Albums',
     filters: ['Rock', 'Pop'],
-    range: { field: 'Tracks', pill: 'Tracks: 1 to *' },
+    range: { field: 'Tracks', key: 'trackCount', pill: 'Tracks: 1 to *' },
     column: 'Scrobbles',
     rating: { column: 'RYM', sortBy: 'ratingRymValue' },
   },
   films: {
     title: 'Films',
     filters: ['Thriller', 'Drama'],
-    range: { field: 'Runtime', pill: 'Runtime: 1 to *' },
+    range: { field: 'Runtime', key: 'runtimeMinutes', pill: 'Runtime: 1 to *' },
     column: 'Watched',
     rating: { column: 'IMDb', sortBy: 'ratingImdbValue' },
   },
@@ -347,12 +348,32 @@ for (const library of ['albums', 'films'] satisfies Library[]) {
       .poll(async () => (await rowTicks(page)).length)
       .toBeGreaterThan(0)
     expect((await rowTicks(page)).filter(({ checked }) => checked)).toEqual([])
+    expect(failures).toEqual([])
+  })
 
-    // A reload keeps the URL and the screen of each page.
-    for (const destination of ['Browse', 'Ratings'] as const) {
+  test(`${title} Browse and Ratings restore the query, panel and columns after reload`, async ({
+    page,
+  }) => {
+    test.setTimeout(120_000)
+    const failures = watchFailures(page)
+    const { filters, range } = libraries[library]
+    const params = new URLSearchParams({
+      q: 'a',
+      view: 'table',
+      columns: 'title,releaseDate,genre',
+      filters: JSON.stringify([{ field: 'genre', value: filters[0] }]),
+      ranges: JSON.stringify([
+        { field: range.key, min: 1, includeMissing: false },
+      ]),
+      ...(phoneLayout(page) ? {} : { tagPanel: 'true', tagPanelWide: 'true' }),
+    })
+    await page.goto(`/${library}?${params}`)
+    const shared = sharedQuery(page)
+    const reloadPages: LibraryPage[] = ['Browse', 'Ratings']
+    for (const destination of reloadPages) {
       if (destination === 'Ratings') await goToLibraryPage(page, 'Ratings')
       await expect(page.locator('table tbody tr').first()).toBeVisible()
-      await expect.poll(() => sharedQuery(page)).toEqual(changed)
+      await expect.poll(() => sharedQuery(page)).toEqual(shared)
       const url = page.url()
       const shownHeaders = await headers(page, library)
       const shownCount = await countText(page, library).textContent()
@@ -363,8 +384,15 @@ for (const library of ['albums', 'films'] satisfies Library[]) {
       await expect(countText(page, library)).toHaveText(shownCount ?? '')
       for (const pill of pills(page, library).filter((_, index) => index !== 2))
         await expect(pill).toBeVisible()
-      if (!phoneLayout(page))
+      if (!phoneLayout(page)) {
         await expect(tagsButton(page)).toHaveAttribute('aria-pressed', 'true')
+        await expect(
+          dockedPanel(page).getByRole('columnheader', {
+            name: 'Library',
+            exact: true,
+          }),
+        ).toBeVisible()
+      }
     }
     expect(failures).toEqual([])
   })
@@ -619,6 +647,7 @@ test('Tracks offers Browse alone in the phone Page select', async ({
 })
 
 test('the results start right under the header', async ({ page }, info) => {
+  test.setTimeout(120_000)
   const failures = watchFailures(page)
   const phone = phoneLayout(page)
   const limits: Record<string, number | undefined> = phone
@@ -637,21 +666,55 @@ test('the results start right under the header', async ({ page }, info) => {
         '/films/ratings': 132,
       }
   const measured: string[] = []
-  for (const [path, limit] of Object.entries(limits)) {
-    await page.goto(path)
-    const selector = path === '/tracks' ? '.browse-scroll' : '.browse-scroller'
-    const results = page.locator(selector).first()
-    await expect(results).toBeVisible()
-    await expect(page.locator('.ds-toolbar-count').first()).toBeVisible()
-    await page.evaluate(() => document.fonts.ready.then(() => undefined))
-    const { top, withinWorkspace } = await results.evaluate((element) => {
-      const top = element.getBoundingClientRect().top
-      const panel = element.closest('.workspace-panel')
-      if (!panel) throw new Error('Workspace panel missing')
-      return { top, withinWorkspace: top - panel.getBoundingClientRect().top }
-    })
-    measured.push(`${path}: ${top} viewport, ${withinWorkspace} workspace`)
-    if (limit !== undefined) expect.soft(top, path).toBeLessThanOrEqual(limit)
+  for (const width of phone ? [375, 320] : [1280]) {
+    if (width === 320) await page.setViewportSize({ width, height: 812 })
+    for (const [path, limit] of Object.entries(limits)) {
+      await page.goto(path)
+      const selector =
+        path === '/tracks' ? '.browse-scroll' : '.browse-scroller'
+      const results = page.locator(selector).first()
+      await expect(results).toBeVisible()
+      await expect(page.locator('.ds-toolbar-count').first()).toBeVisible()
+      await page.evaluate(() => document.fonts.ready.then(() => undefined))
+      const { top, withinWorkspace } = await results.evaluate((element) => {
+        const top = element.getBoundingClientRect().top
+        const panel = element.closest('.workspace-panel')
+        if (!panel) throw new Error('Workspace panel missing')
+        return { top, withinWorkspace: top - panel.getBoundingClientRect().top }
+      })
+      measured.push(
+        `${width} ${path}: ${top} viewport, ${withinWorkspace} workspace`,
+      )
+      if (width !== 320 && limit !== undefined)
+        expect.soft(top, path).toBeLessThanOrEqual(limit)
+      if (width !== 320) continue
+      const label = await page
+        .getByRole('combobox', { name: 'Library', exact: true })
+        .evaluate((element) => {
+          if (!(element instanceof HTMLSelectElement))
+            throw new Error('Library select missing')
+          const context = document.createElement('canvas').getContext('2d')
+          if (!context) throw new Error('Canvas unavailable')
+          const style = getComputedStyle(element)
+          context.font = style.font
+          const available =
+            element.clientWidth -
+            parseFloat(style.paddingLeft) -
+            parseFloat(style.paddingRight)
+          const needed = context.measureText(
+            element.selectedOptions[0]?.text ?? '',
+          ).width
+          return {
+            available,
+            needed,
+            overflow: document.documentElement.scrollWidth - window.innerWidth,
+          }
+        })
+      expect.soft(label.overflow, path).toBeLessThanOrEqual(0)
+      measured.push(
+        `${width} ${path} library label: ${label.available}px available, ${label.needed}px needed`,
+      )
+    }
   }
   info.annotations.push({
     type: 'Results top',
@@ -745,7 +808,8 @@ test('an open smart playlist follows the shared Browse query', async ({
   const params = new URL(page.url()).searchParams
   const smartId = params.get('smartPlaylist')
   const filters = params.get('filters')
-  for (const destination of ['Ratings', 'Browse'] as const) {
+  const destinations: LibraryPage[] = ['Ratings', 'Browse']
+  for (const destination of destinations) {
     await goToLibraryPage(page, destination)
     await expect(page).toHaveURL(
       (url) =>
