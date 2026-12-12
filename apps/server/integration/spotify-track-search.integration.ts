@@ -726,8 +726,11 @@ it('links an exact catalog result at completion and keeps the saved results', as
   expect(JSON.stringify(captures)).not.toContain(
     spotifyTokenFixture.access_token,
   )
+  // Source comparisons depend on library evidence, not the provider response.
+  expect(stored.candidates[0]?.declineReasons).toEqual([])
   const providerCandidates = stored.candidates.map(
-    ({ catalogMediaItemId, inLibrary, ...candidate }) => candidate,
+    ({ catalogMediaItemId, inLibrary, declineReasons, ...candidate }) =>
+      candidate,
   )
   expect(
     await replayProviderTask(
@@ -1690,8 +1693,13 @@ it('confirms a manual alias with another stored alias, release variant and round
       chosenIdentity: { title, credits: [artistName] },
       jobId: savedJobId,
       classification: null,
-      reasonCode: null,
-      candidates: [listedCandidate(1)],
+      reasonCode: 'source-title',
+      candidates: [
+        {
+          ...listedCandidate(1),
+          reason: expect.stringContaining('source-title'),
+        },
+      ],
       details: { libraryChangeId: await latestChangeId(), targetId },
       decidedByUserId: userId,
     },

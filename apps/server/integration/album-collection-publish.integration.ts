@@ -386,26 +386,28 @@ describe('publish album collection scan', () => {
     try {
       const originalMedia = await databaseClient.$count(schema.mediaItem)
       const jobId = 'scan-core-discogs'
-      const publish = await scan(
-        jobId,
-        [
+      const scanList = (runId: string) =>
+        scan(
+          runId,
           [
-            group('release:7654322', 'Synthetic Discogs Title Only', {
-              torrents: [],
-            }),
-            group('release:7654321', 'Synthetic Saved Discogs Release', {
-              torrents: [],
-            }),
+            [
+              group('release:7654322', 'Synthetic Discogs Title Only', {
+                torrents: [],
+              }),
+              group('release:7654321', 'Synthetic Saved Discogs Release', {
+                torrents: [],
+              }),
+            ],
           ],
-        ],
-        id,
-        id,
-        [],
-        {
-          referenceType: 'discogs-list-item',
-          plugin: { manifest: { ...plugin.manifest, id: 'discogs' } },
-        },
-      )
+          id,
+          id,
+          [],
+          {
+            referenceType: 'discogs-list-item',
+            plugin: { manifest: { ...plugin.manifest, id: 'discogs' } },
+          },
+        )
+      const publish = await scanList(jobId)
       const expected = {
         groups: 2,
         torrents: 0,
@@ -433,18 +435,19 @@ describe('publish album collection scan', () => {
         .from(schema.matchReviewItem)
         .where(eq(schema.matchReviewItem.sourceId, id))
       if (!pending) throw new Error('Missing unresolved list member')
-      await databaseClient
-        .insert(schema.user)
-        .values({
-          id: 'reviewer',
-          email: 'reviewer@example.test',
-          name: 'Fixture',
-        })
+      await databaseClient.insert(schema.user).values({
+        id: 'reviewer',
+        email: 'reviewer@example.test',
+        name: 'Fixture',
+      })
       await chooseReviewTarget(
         { id: pending.id, revision: pending.revision, targetId: titleOnly },
         'reviewer',
       )
-      expect(await publish()).toMatchObject({
+      // Replaying the first receipt returns its original counts. Only a fresh scan re-evaluates memberships.
+      expect(await publish()).toEqual(expected)
+      const refresh = await scanList('scan-core-discogs-refresh')
+      expect(await refresh()).toMatchObject({
         matchedLibrary: 2,
         needsReview: 0,
       })
