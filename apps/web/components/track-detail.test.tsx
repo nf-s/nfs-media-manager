@@ -615,9 +615,11 @@ test('an alternate Spotify version leaves the saved candidates read-only', () =>
   assert.match(html, /Open version/)
   assert.match(html, /Saved Spotify matches/)
   assert.match(html, /Catalog album/)
+  assert.match(html, /aria-label="Done\. Open job: Search Spotify tracks"/)
+  assert.match(html, /href="\/jobs\/fixture-search"/)
   assert.doesNotMatch(
     html,
-    /Search Spotify|Review Synthetic track from Catalog album/,
+    />Search Spotify<\/button>|Review Synthetic track from Catalog album/,
   )
 })
 

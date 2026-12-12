@@ -359,7 +359,7 @@ test('scrobble links show reason totals and link library albums', () => {
   assert.match(html, /aria-label="Select Artist fixture — Shared title"\/>/)
   assert.match(
     html,
-    /href="\/jobs\/search-fixture"><span class="ds-status" data-status="done">2 matches/,
+    /aria-label="2 matches\. Open job: Search Spotify albums"[^>]*href="\/jobs\/search-fixture"><span[^>]*data-status="done"[^>]*>2 matches</,
   )
   assert.doesNotMatch(html, /0 selected/)
 })

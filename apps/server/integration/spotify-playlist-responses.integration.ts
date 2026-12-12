@@ -526,14 +526,12 @@ it('reads back both headers and the accepted POST from the same sync job', async
       snapshotId: 'before',
       spotifyEditable: true,
     })
-    await databaseClient
-      .insert(schema.mediaItem)
-      .values({
-        id: trackId,
-        slug: trackId,
-        title: 'Pending',
-        mediaType: 'track',
-      })
+    await databaseClient.insert(schema.mediaItem).values({
+      id: trackId,
+      slug: trackId,
+      title: 'Pending',
+      mediaType: 'track',
+    })
     await databaseClient
       .insert(schema.libraryTrack)
       .values({ mediaItemId: trackId, spotifyTrackId })

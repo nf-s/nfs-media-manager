@@ -295,7 +295,8 @@ test('a track with a running Spotify search cannot be selected again', () => {
     html,
     /aria-label="Select Stored recording for Spotify search" disabled=""/,
   )
-  assert.match(html, /data-status="running">Running/)
+  assert.match(html, /aria-label="Running\. Open job: Search Spotify tracks"/)
+  assert.match(html, /data-status="running"[^>]*>Running</)
   assert.match(html, /href="\/jobs\/example-search"/)
 })
 
