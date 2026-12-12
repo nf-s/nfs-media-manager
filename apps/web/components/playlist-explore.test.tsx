@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { before, test } from 'node:test'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { PlaylistExploreSchema } from '@repo/schemas/playlist-explore'
 import {
   playlistExplorePage,
@@ -118,6 +119,85 @@ test('Playlist Explore shows cost and skips before Read lists, and respects budg
   assert.match(running, /disabled="".*Read lists/)
   assert.match(running, /Running, 1 of 2. Open job/)
   assert.match(running, /href="[^"]*read-id/)
+})
+
+test('queued Explore reads and matches share provider holds and cooldowns', () => {
+  const client = new QueryClient()
+  const job = {
+    status: 'queued',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    finishedAt: null,
+    errorMessage: null,
+  }
+  try {
+    client.setQueryData(['providers', 'overview', 'all'], {
+      providers: [
+        {
+          id: 'lastfm',
+          queue: { reason: 'paused', detail: 'Reading paused', until: null },
+        },
+        {
+          id: 'spotify',
+          queue: { reason: 'paused', detail: 'Matching paused', until: null },
+        },
+        {
+          id: 'tidal',
+          queue: { reason: 'concurrency', detail: 'Worker busy', until: null },
+        },
+        {
+          id: 'sonovault',
+          queue: {
+            reason: 'cooldown',
+            detail: 'Source on cooldown',
+            until: '2099-01-02T14:20:00.000Z',
+          },
+        },
+      ],
+    })
+    client.setQueryData(
+      ['playlist', data.playlistId, 'explore', data.kind, 1],
+      {
+        ...data,
+        rows: [],
+        tidal: { ...data.tidal, job: { ...job, jobId: 'read-tidal' } },
+        lastfm: { ...data.lastfm, job: { ...job, jobId: 'read-lastfm' } },
+        matchJobs: [
+          {
+            ...job,
+            jobId: 'match-spotify',
+            provider: 'spotify',
+            progress: null,
+          },
+          {
+            ...job,
+            jobId: 'match-sonovault',
+            provider: 'sonovault',
+            progress: { done: 0, total: 20 },
+          },
+        ],
+      },
+    )
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <DetailInspectorProvider>
+          <explore.default
+            target={{ kind: 'playlist', id: data.playlistId }}
+            name="Synthetic playlist"
+          />
+        </DetailInspectorProvider>
+      </QueryClientProvider>,
+    )
+    assert.match(html, /Waiting\. Open job: Read Last\.fm lists/)
+    assert.match(html, /Queued\. Open job: Read TIDAL lists/)
+    assert.match(html, /Waiting\. Open job: Spotify playlist match/)
+    assert.match(
+      html,
+      /Until [^"]+, 0 of 20\. Open job: Sonovault playlist match/,
+    )
+    assert.equal(client.getQueryCache().getAll().length, 2)
+  } finally {
+    client.clear()
+  }
 })
 
 test('Evidence counts distinct playlist tracks and lists both provider positions, without a false track seed', () => {

@@ -67,18 +67,20 @@ function matching(data: PlaylistExplore | undefined) {
 }
 
 function ReadStatus({
-  name,
+  provider,
   source,
 }: {
-  name: string
+  provider: 'tidal' | 'lastfm'
   source: PlaylistExploreSource
 }) {
   const { job, progress } = source
   if (!job) return null
+  const name = provider === 'tidal' ? 'TIDAL' : 'Last.fm'
   return (
     <span className="ds-actions">
       {name}
       <JobStatusIndicator
+        provider={provider}
         name={`Read ${name} lists`}
         job={job}
         count={
@@ -114,8 +116,8 @@ export function PlaylistExploreControls({
         >
           Read lists
         </Button>
-        <ReadStatus name="TIDAL" source={tidal} />
-        <ReadStatus name="Last.fm" source={lastfm} />
+        <ReadStatus provider="tidal" source={tidal} />
+        <ReadStatus provider="lastfm" source={lastfm} />
       </FilterLine>
       {overBudget && (
         <Notice>
@@ -261,6 +263,7 @@ function PlaylistMatchAction({
             <span key={job.jobId} className="ds-actions">
               {provider}
               <JobStatusIndicator
+                provider={job.provider}
                 name={`${provider} playlist match`}
                 job={job}
                 count={
