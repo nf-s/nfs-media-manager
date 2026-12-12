@@ -1,4 +1,9 @@
 import { sql } from 'drizzle-orm'
+import {
+  isInteractiveSpotifyTrackSearchResponse,
+  spotifyInteractiveSearchMetadata,
+} from '@/lib/spotify-interactive-search'
+import { providerSnapshot } from '@/schemas/db'
 import type { NeedsMatchQuery } from '@repo/schemas/find-match'
 import { SPOTIFY_TRACK_SEARCH_TASK } from '@repo/schemas/spotify-track-search'
 import { TIDAL_TRACK_MATCH_TASK } from '@repo/schemas/tidal'
@@ -76,6 +81,17 @@ export function taskLookups(
    and s.album_key=l.album_key and s.album_name is not null order by s.listened_at desc limit 1
  ) n on true where l.source='auto' and l.album_media_item_id is null and jsonb_array_length(l.candidate_ids)>1`
   if (kind !== 'track') return saved
+  const interactive =
+    userId === null
+      ? sql``
+      : sql`
+    union all select media_item_id,'spotify',null,id,created_at,created_at,
+      case when jsonb_typeof(normalized_data->'candidates')='array' then 'succeeded' else 'failed' end,
+      jsonb_build_object('task',${SPOTIFY_TRACK_SEARCH_TASK}::text,
+         'resultCount',case when jsonb_typeof(normalized_data->'candidates')='array' then jsonb_array_length(normalized_data->'candidates') end,
+         'acceptedTrackId',normalized_data->>'acceptedTrackId','acceptedSpotifyTrackId',normalized_data->>'acceptedSpotifyTrackId')
+      from ${providerSnapshot} where ${isInteractiveSpotifyTrackSearchResponse}
+      and normalized_data->>'ownerKey'=${spotifyInteractiveSearchMetadata(userId).ownerKey} and media_item_id is not null`
   return sql`${saved}
  union all
  select m.id,m.title,j.id,j.provider,coalesce(j.finished_at,j.created_at),
@@ -83,13 +99,15 @@ export function taskLookups(
    when j.options->>'resultCount'='0' then 'no-results' else 'not-linked' end,
  case when coalesce(j.options->>'candidateCount',j.options->>'resultCount') ~ '^[0-9]{1,6}$'
    then coalesce(j.options->>'candidateCount',j.options->>'resultCount')::integer else 0 end,
- j.options->>'task',m.id,j.id,null,null,null
- from (select distinct on (options->>'trackId',provider) *
+ j.options->>'task',m.id,j.receipt_id,null,null,null
+ from (select distinct on (track_id,provider) * from (
+   select options->>'trackId' track_id,provider,id,id receipt_id,created_at,finished_at,status::text,options
    from scrape_job where (provider='spotify' and options->>'task'=${SPOTIFY_TRACK_SEARCH_TASK}
      and requested_by_user_id is not distinct from ${userId})
      or (provider='tidal' and options->>'task'=${TIDAL_TRACK_MATCH_TASK})
-   order by options->>'trackId',provider,created_at desc,id desc) j
- join media_item m on m.id=j.options->>'trackId'
+   ${interactive}
+   ) attempts order by track_id,provider,created_at desc,receipt_id desc) j
+ join media_item m on m.id=j.track_id
  join library_track t on t.media_item_id=m.id
  where m.in_library and m.metadata->>'legacyHidden' is distinct from 'true' and j.status='succeeded'
  and ((j.provider='spotify' and t.spotify_track_id is null and j.options->>'acceptedTrackId' is null and j.options->>'acceptedSpotifyTrackId' is null)

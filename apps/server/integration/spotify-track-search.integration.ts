@@ -2604,6 +2604,25 @@ it('returns manual matches in one request and keeps direct and legacy results re
   expect(
     (await getSpotifyTrackSearch(recordingId, otherUserId)).interactiveResults,
   ).toEqual([])
+  const { listNeedsMatch } = await import('@/services/match-review')
+  const pending = (owner: string) =>
+    listNeedsMatch(
+      { kind: 'track', provider: 'spotify', page: 1, size: 100 },
+      owner,
+    )
+  expect((await pending(userId)).items).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        id: recordingId,
+        jobId: null,
+        candidateCount: 1,
+        reason: 'not-linked',
+      }),
+    ]),
+  )
+  expect(
+    (await pending(otherUserId)).items.some((row) => row.id === recordingId),
+  ).toBe(false)
   const requested = { trackIds: [recordingId] }
   expect(await listSpotifyTrackSearchStatuses(requested, userId)).toEqual({
     items: [
