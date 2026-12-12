@@ -22,8 +22,14 @@ test('the artist playlist count opens the stored library and public appearances'
     page.getByRole('button', { name: 'Include outside library' }),
   ).toHaveAttribute('aria-pressed', 'true')
   const table = page.getByRole('table', { name: 'Appears in' })
-  const libraryPlaylist = table.getByRole('link', { name: 'Morning Commute' })
-  const publicPlaylist = table.getByRole('link', { name: 'Night Transit' })
+  const libraryPlaylist = table.getByRole('link', {
+    name: 'Morning Commute',
+    exact: true,
+  })
+  const publicPlaylist = table.getByRole('link', {
+    name: 'Night Transit',
+    exact: true,
+  })
   await expect(libraryPlaylist).toBeInViewport()
   await expect(publicPlaylist).toBeInViewport()
   await publicPlaylist.click()
