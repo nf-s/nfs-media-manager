@@ -363,7 +363,7 @@ export function useTidalTrackMatchSelection({
 }
 
 export function TidalTrackMatchJobStatus({ job }: { job: TidalTrackMatchJob }) {
-  return <JobStatusIndicator job={job} name="Match on TIDAL" />
+  return <JobStatusIndicator provider="tidal" job={job} name="Match on TIDAL" />
 }
 
 const matchSources = {
@@ -813,6 +813,7 @@ export function TidalTrackMatchReviewDialog({
                   <span className="ds-actions">
                     {job && (
                       <JobStatusIndicator
+                        provider="tidal"
                         job={job}
                         name="Match on TIDAL"
                         onClick={closeReviewOnJobOpen(onClose)}

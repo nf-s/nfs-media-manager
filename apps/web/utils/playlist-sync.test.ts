@@ -90,19 +90,16 @@ test('the next sync is a time or the reason there is none', () => {
     playlistNextSync({ ...playlist.sync, schedule: 'off' }),
     'Schedule off',
   )
-  for (const status of ['queued', 'running'] as const)
+  for (const active of [job('queued'), job('running')])
     assert.equal(
-      playlistNextSync({ ...playlist.sync, job: job(status) }),
+      playlistNextSync({ ...playlist.sync, job: active }),
       'Import in progress',
     )
-  assert.match(
-    playlistNextSync({ ...playlist.sync, job: job('failed') }),
-    /last import failed\. Sync now to resume/,
-  )
-  assert.match(
-    playlistNextSync({ ...playlist.sync, job: job('cancelled') }),
-    /last import was cancelled\. Sync now to resume/,
-  )
+  for (const stopped of [job('failed'), job('cancelled')])
+    assert.equal(
+      playlistNextSync({ ...playlist.sync, job: stopped }),
+      'Paused until a manual sync completes.',
+    )
 })
 
 test('sync now imports the Spotify playlist or Liked Songs', () => {

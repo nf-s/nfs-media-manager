@@ -372,8 +372,11 @@ function ImportState({ playlist }: { playlist: SpotifyPlaylist }) {
       }
     >
       {showJob ? (
-        // Imports from saved public snapshots run locally, with the same job shape.
-        <JobStatusIndicator job={job} name={`Import ${playlist.name}`} />
+        <JobStatusIndicator
+          provider={job.provider}
+          job={job}
+          name={`Import ${playlist.name}`}
+        />
       ) : (
         <StoredStatus playlist={playlist} />
       )}

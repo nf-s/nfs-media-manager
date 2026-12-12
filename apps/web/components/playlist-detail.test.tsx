@@ -13,7 +13,16 @@ import {
   PlaylistSummarySchema,
   type PlaylistDetail,
 } from '@repo/schemas/tracks'
-import { SoundchartsPlaylistSchema } from '@repo/schemas/soundcharts'
+import {
+  SoundchartsPlaylistSchema,
+  type SoundchartsPlaylist,
+  SoundchartsPlacementPageSchema,
+} from '@repo/schemas/soundcharts'
+import {
+  useSoundchartsRead,
+  SoundchartsFetchStatus,
+  soundchartsReadKey,
+} from './soundcharts-refresh'
 import { PlaybackViewContext, type PlaybackView } from './playback-provider'
 import PlaylistsWorkspace from './playlists-workspace'
 import { ConfigContext } from './providers'
@@ -502,10 +511,74 @@ test('the sync tab explains a missing next sync after a failed import', async ()
   const html = drawerOf(await render('playlist=playlist-1&tab=sync', failed))
   assert.match(html, /2 pages</)
   assert.doesNotMatch(html, /2 of/)
-  assert.match(html, /the last import failed\. Sync now to resume\./)
+  assert.match(html, /Paused until a manual sync completes\./)
+  assert.match(html, /aria-label="Failed\. Open job: Import playlist"/)
+  assert.doesNotMatch(html, /last import failed/i)
   assert.match(html, /role="alert">[\s\S]*?Spotify refused the playlist\./)
   assert.doesNotMatch(html, /disabled=""[^>]*>Sync now</)
   assert.doesNotMatch(html, /role="progressbar"/)
+})
+
+test('a cancelled import leaves the reason to its indicator when reopening Sync', async () => {
+  const cancelled = detail(
+    PlaylistSummarySchema.parse({
+      ...summary,
+      sync: {
+        ...summary.sync,
+        job: { ...summary.sync.job, status: 'cancelled' },
+      },
+    }),
+  )
+  const html = drawerOf(await render('playlist=playlist-1&tab=sync', cancelled))
+  assert.match(html, /aria-label="Cancelled\. Open job: Import playlist"/)
+  assert.match(html, /Paused until a manual sync completes\./)
+  assert.doesNotMatch(html, /last import was cancelled/i)
+})
+
+test('a playlist with no import uses the disabled Never job indicator', async () => {
+  const empty = detail({ ...summary, sync: { ...summary.sync, job: null } })
+  const html = drawerOf(await render('playlist=playlist-1&tab=sync', empty))
+  assert.match(
+    html,
+    /class="ds-job" data-disabled="" role="img" aria-label="Never: Import playlist"/,
+  )
+  assert.doesNotMatch(html, /No import job/)
+})
+
+function seedCooldown(client: QueryClient, id: string, detail: string) {
+  client.setQueryData(['providers', 'overview', 'all'], {
+    providers: [{ id, queue: { reason: 'cooldown', detail, until: null } }],
+  })
+}
+
+test('a queued playlist sync uses its recorded provider for the wait reason', async () => {
+  for (const provider of ['spotify', 'library']) {
+    const queued = detail(
+      PlaylistSummarySchema.parse({
+        ...summary,
+        sync: {
+          ...summary.sync,
+          job: { ...summary.sync.job, provider, status: 'queued' },
+        },
+      }),
+    )
+    const html = drawerOf(
+      await render(
+        'playlist=playlist-1&tab=sync',
+        queued,
+        undefined,
+        undefined,
+        undefined,
+        (client) => seedCooldown(client, 'spotify', 'Spotify cooldown'),
+      ),
+    )
+    assert.match(
+      html,
+      provider === 'spotify'
+        ? /aria-label="Waiting\. Open job: Import playlist"/
+        : /aria-label="Queued\. Open job: Import playlist"/,
+    )
+  }
 })
 
 test('a legacy playlist says in one line that it is not synced', async () => {
@@ -540,7 +613,10 @@ function publicPlaylist(source: 'spotify' | null) {
   )
 }
 
-function seedPublicSource(client: QueryClient) {
+function seedPublicSource(
+  client: QueryClient,
+  job: SoundchartsPlaylist['job'] = null,
+) {
   client.setQueryData(
     [
       'soundcharts',
@@ -549,7 +625,7 @@ function seedPublicSource(client: QueryClient) {
     ],
     SoundchartsPlaylistSchema.parse({
       configured: true,
-      job: null,
+      job,
       stale: false,
       selectedProvider: 'social-fetch',
       providers: [
@@ -573,6 +649,89 @@ function seedPublicSource(client: QueryClient) {
   )
 }
 
+const queuedRead: NonNullable<SoundchartsPlaylist['job']> = {
+  jobId: 'read-public',
+  createdAt: '2026-01-01T00:00:00.000Z',
+  status: 'queued',
+  errorMessage: null,
+  finishedAt: null,
+}
+
+test('public playlist refresh and snapshot use the selected provider cooldown', async () => {
+  for (const tab of ['sources', 'overview']) {
+    const html = drawerOf(
+      await render(
+        'playlist=playlist-1&tab=' + tab,
+        { ...publicPlaylist(null), publicSnapshot: true },
+        undefined,
+        undefined,
+        undefined,
+        (client) => {
+          seedPublicSource(client, queuedRead)
+          seedCooldown(client, 'social-fetch', 'Listing cooldown')
+        },
+      ),
+    )
+    assert.match(
+      html,
+      /title="Listing cooldown\nOpen job: (Refresh playlist|Read playlist from Social Fetch)"/,
+    )
+    assert.match(
+      html,
+      /aria-label="Waiting\. Open job: (Refresh playlist|Read playlist from Social Fetch)"/,
+    )
+  }
+})
+
+test('a queued placement read reflects the Soundcharts cooldown while a request is pending', () => {
+  const path = '/fixture/placements'
+  function Placement() {
+    const read = useSoundchartsRead({
+      path,
+      schema: SoundchartsPlacementPageSchema,
+    })
+    return (
+      <SoundchartsFetchStatus
+        read={{ ...read, requesting: true }}
+        label="playlists"
+      />
+    )
+  }
+  const client = new QueryClient()
+  try {
+    client.setQueryData(
+      soundchartsReadKey('http://localhost:4001', path),
+      SoundchartsPlacementPageSchema.parse({
+        configured: true,
+        job: queuedRead,
+        stale: true,
+        observedAt: null,
+        items: [],
+        nextOffset: null,
+      }),
+    )
+    seedCooldown(client, 'soundcharts', 'Placement cooldown')
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <ConfigContext.Provider
+          value={{
+            appUrl: 'http://localhost:3001',
+            apiBaseUrl: 'http://localhost:4001',
+          }}
+        >
+          <Placement />
+        </ConfigContext.Provider>
+      </QueryClientProvider>,
+    )
+    assert.match(
+      html,
+      /aria-label="Waiting\. Open job: Check Soundcharts for playlists" href="\/jobs\/read-public"/,
+    )
+  } finally {
+    client.clear()
+  }
+})
+
 test('an imported public playlist keeps its source and Sync now in Sources, with no schedule', async () => {
   const html = drawerOf(
     await render(
@@ -593,7 +752,7 @@ test('an imported public playlist keeps its source and Sync now in Sources, with
   assert.match(html, /<button[^>]*aria-label="Sync now"[^>]*>Sync now</)
   assert.doesNotMatch(
     html,
-    /aria-label="Schedule"|Import playlist|Next sync|not synced from Spotify/,
+    /aria-label="Schedule"|aria-label="Import playlist"|>Import playlist<|Next sync|not synced from Spotify/,
   )
 })
 

@@ -977,6 +977,7 @@ function PlaylistSyncPanel({
         publicSource?.data?.job &&
         publicSource.data.job.jobId !== job?.jobId && (
           <JobStatusIndicator
+            provider={publicSource.data.selectedProvider}
             job={publicSource.data.job}
             name="Refresh playlist"
           />
@@ -1032,12 +1033,7 @@ function PlaylistSyncPanel({
             ? [
                 {
                   label: 'Next sync',
-                  value:
-                    sync.schedule !== 'off' &&
-                    (receiptJob?.status === 'failed' ||
-                      receiptJob?.status === 'cancelled')
-                      ? 'Paused until a manual sync completes.'
-                      : playlistNextSync(sync),
+                  value: playlistNextSync(sync),
                 },
               ]
             : []),
@@ -1046,10 +1042,12 @@ function PlaylistSyncPanel({
             value:
               batch && !receiptJob ? (
                 <JobBatchReceipt batch={batch} name="Import playlist" />
-              ) : job ? (
-                <JobStatusIndicator job={job} name="Import playlist" />
               ) : (
-                'No import job.'
+                <JobStatusIndicator
+                  provider={job?.provider}
+                  job={job}
+                  name="Import playlist"
+                />
               ),
           },
           ...(job?.finishedAt

@@ -434,11 +434,13 @@ export function SourceHistory({
 }
 
 function SourceState({
+  provider,
   name,
   job,
   attempt,
   unavailable,
 }: {
+  provider: string
   name: string
   job?: Job
   attempt?: MediaSourceAttempt
@@ -452,7 +454,13 @@ function SourceState({
       />
     )
   if (attempt)
-    return <JobStatusIndicator job={attempt} name={`Refresh ${name}`} />
+    return (
+      <JobStatusIndicator
+        provider={provider}
+        job={attempt}
+        name={`Refresh ${name}`}
+      />
+    )
   if (!unavailable) return null
   const state = unavailableState(unavailable)
   if (!state) return null
@@ -948,6 +956,7 @@ export function ProviderSources({
                 }
                 state={
                   <SourceState
+                    provider={row.id}
                     name={row.label}
                     job={job ?? receipt}
                     attempt={row.latestAttempt}

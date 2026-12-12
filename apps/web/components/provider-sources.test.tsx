@@ -52,6 +52,18 @@ function render(
     totalCount: activeJobs.length,
     pageCount: 1,
   })
+  client.setQueryData(['providers', 'overview', 'all'], {
+    providers: [
+      {
+        id: 'held',
+        queue: {
+          reason: 'cooldown',
+          detail: 'Source cooling down',
+          until: null,
+        },
+      },
+    ],
+  })
   if (unresolved)
     client.setQueryData(
       ['jobs', 'find-match-unresolved', 'film', 'film-1'],
@@ -99,6 +111,30 @@ test('closing a legacy source row stays closed after restoring its entry', () =>
   assert.doesNotMatch(html, openRow)
   assert.doesNotMatch(html, /Example provider history/)
   assert.match(render('tab=sources', 'example'), openRow)
+})
+
+test('a queued source attempt reflects the provider cooldown before active jobs load', () => {
+  const html = render(
+    '',
+    undefined,
+    [
+      {
+        id: 'held',
+        label: 'Held provider',
+        latestAttempt: {
+          jobId: 'held-job',
+          status: 'queued',
+          createdAt,
+          finishedAt: null,
+        },
+      },
+    ],
+    [],
+  )
+  assert.match(
+    html,
+    /aria-label="Waiting\. Open job: Refresh Held provider" href="\/jobs\/held-job"/,
+  )
 })
 
 test('each provider is one row with its mark, match, identifier, age, state and actions', () => {

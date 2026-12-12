@@ -163,6 +163,7 @@ export async function latestSpotifyJobs(
   const jobs = await db
     .selectDistinctOn([groupKey], {
       id: scrapeJob.id,
+      provider: scrapeJob.provider,
       status: scrapeJob.status,
       errorMessage: scrapeJob.errorMessage,
       finishedAt: scrapeJob.finishedAt,
@@ -189,6 +190,9 @@ export async function latestSpotifyJobs(
       latest.set(key.data, {
         job: SpotifyPlaylistJobSchema.parse({
           jobId: job.id,
+          ...(task === SPOTIFY_PLAYLIST_IMPORT_TASK && {
+            provider: job.provider,
+          }),
           status: job.status,
           errorMessage: job.errorMessage,
           finishedAt: job.finishedAt?.toISOString() ?? null,

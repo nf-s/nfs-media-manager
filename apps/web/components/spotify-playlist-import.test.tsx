@@ -247,6 +247,50 @@ test('compact import states preserve progress, reasons, schedules and drawer lin
   assert.match(html, /disabled=""[^>]*>Import selected/)
 })
 
+test('queued playlist imports distinguish Spotify cooldowns from library work', () => {
+  const playlists = listing.playlists.slice(0, 2).map((item, index) => ({
+    ...item,
+    job: {
+      jobId: 'import-' + index,
+      provider: index ? 'library' : 'spotify',
+      status: 'queued',
+      errorMessage: null,
+      finishedAt: null,
+    },
+  }))
+  const html = render([
+    [['spotify-account'], account],
+    [['playlists', 'spotify-imports'], imports],
+    [
+      ['playlists', 'spotify-listing'],
+      SpotifyPlaylistListSchema.parse({ ...listing, playlists }),
+    ],
+    [
+      ['providers', 'overview', 'all'],
+      {
+        providers: [
+          {
+            id: 'spotify',
+            queue: {
+              reason: 'cooldown',
+              detail: 'Spotify cooldown',
+              until: null,
+            },
+          },
+        ],
+      },
+    ],
+  ])
+  assert.match(
+    html,
+    /aria-label="Waiting\. Open job: Import Running" href="\/jobs\/import-0"/,
+  )
+  assert.match(
+    html,
+    /aria-label="Queued\. Open job: Import Followed" href="\/jobs\/import-1"/,
+  )
+})
+
 test('playlist import reasons and progress stay in detail popups instead of growing rows', () => {
   const html = render([
     [['spotify-account'], account],

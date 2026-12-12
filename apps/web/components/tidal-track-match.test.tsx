@@ -132,6 +132,29 @@ test('a TIDAL cell offers Review only for an unresolved ambiguous lookup', () =>
   assert.doesNotMatch(cell({}, null), /Never/)
 })
 
+test('a queued TIDAL match shows the TIDAL cooldown and opens its own job', () => {
+  const client = new QueryClient()
+  client.setQueryData(['providers', 'overview', 'all'], {
+    providers: [
+      {
+        id: 'tidal',
+        queue: { reason: 'cooldown', detail: 'TIDAL cooldown', until: null },
+      },
+    ],
+  })
+  const html = render(
+    <TidalTrackMatchJobStatus
+      job={{ ...job, status: 'queued', finishedAt: null }}
+    />,
+    client,
+  )
+  assert.match(html, /title="TIDAL cooldown\nOpen job: Match on TIDAL"/)
+  assert.match(
+    html,
+    /aria-label="Waiting\. Open job: Match on TIDAL" href="\/jobs\/example-job"/,
+  )
+})
+
 test('a current match from an album job shows its TIDAL track', () => {
   const html = render(
     <TidalTrackMatchBody

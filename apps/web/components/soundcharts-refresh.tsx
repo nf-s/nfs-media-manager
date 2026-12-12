@@ -144,7 +144,11 @@ export function SoundchartsFetchStatus({
   const { query, requesting, failed, submitError, retry } = read
   const job = query.data?.job
   const jobLink = job && (
-    <JobStatusIndicator job={job} name={`Check Soundcharts for ${label}`} />
+    <JobStatusIndicator
+      provider="soundcharts"
+      job={job}
+      name={`Check Soundcharts for ${label}`}
+    />
   )
   if (query.isError)
     return (

@@ -30,6 +30,7 @@ import {
   JobActivityStageSchema,
   JobProgressSchema,
   JobStatusSchema,
+  LIBRARY_JOB_PROVIDER,
 } from './job'
 import { ListeningMonthSchema } from './lastfm'
 import {
@@ -68,6 +69,8 @@ export const PlaylistSyncSettingsSchema = z
 /** The latest job of a playlist task, with its stored stage and page progress. */
 export const SpotifyPlaylistJobSchema = z.object({
   jobId: z.string(),
+  /** Imports from saved public snapshots run locally. Older receipts omit the provider. */
+  provider: z.enum(['spotify', LIBRARY_JOB_PROVIDER]).optional(),
   status: JobStatusSchema,
   errorMessage: z.string().nullable(),
   finishedAt: z.string().nullable(),

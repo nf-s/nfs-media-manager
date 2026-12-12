@@ -79,10 +79,8 @@ export function playlistNextSync(
     return new Date(sync.nextScheduledAt).toLocaleString()
   if (sync.schedule === 'off') return 'Schedule off'
   if (playlistJobActive(sync.job)) return 'Import in progress'
-  if (sync.job?.status === 'failed')
-    return 'Paused: the last import failed. Sync now to resume.'
-  if (sync.job?.status === 'cancelled')
-    return 'Paused: the last import was cancelled. Sync now to resume.'
+  if (sync.job?.status === 'failed' || sync.job?.status === 'cancelled')
+    return 'Paused until a manual sync completes.'
   return '-'
 }
 

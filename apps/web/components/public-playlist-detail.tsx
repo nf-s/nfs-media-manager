@@ -344,7 +344,11 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
     else refresh()
   }
   const jobLink = job && (
-    <JobStatusIndicator job={job} name={`Read playlist from ${provider}`} />
+    <JobStatusIndicator
+      provider={data?.selectedProvider ?? 'soundcharts'}
+      job={job}
+      name={`Read playlist from ${provider}`}
+    />
   )
   const reading = writing || (progress && !failedSwitch)
   /** The read in progress: requested, then its job's state. */
