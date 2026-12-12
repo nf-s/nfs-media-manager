@@ -97,6 +97,7 @@ import MetadataSourceControl from './metadata-source-control'
 import { CreatorLinks } from './creator-links'
 import { CreatorDetailState } from './creator-detail-state'
 import AlbumListening from './album-listening'
+import { TracksHeard } from './listening-meters'
 import AlbumTracksTable from './album-tracks-table'
 import AlbumEditions from './album-editions'
 import { LibraryRecordChanges } from './library-changes'
@@ -708,6 +709,12 @@ export default function MediaDetail({
     )
   // Before the API's record arrives only the row's fields are shown; nothing that writes or plays.
   const album = record?.mediaType === 'album' ? record : undefined
+  const tracksHeard = album && (
+    <TracksHeard
+      heard={album.tracks.filter(({ track }) => track.scrobbles > 0).length}
+      total={album.tracks.length}
+    />
+  )
   const loadingRest = !record && !detail.isError && (
     <CreatorDetailState
       partial
@@ -1076,6 +1083,7 @@ export default function MediaDetail({
                 .filter(Boolean)
                 .join(' · ')}
             >
+              {tracksHeard}
               <AlbumTracksTable album={album} />
             </Section>
           ) : (
@@ -1284,6 +1292,7 @@ export default function MediaDetail({
         )}
         {record.mediaType === 'album' && (
           <TabsContent value="listening">
+            {tracksHeard}
             <AlbumListening key={record.id} albumId={record.id} />
           </TabsContent>
         )}

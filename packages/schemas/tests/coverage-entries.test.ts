@@ -95,6 +95,15 @@ describe('coverage entry contracts', () => {
       }).success,
     ).toBe(false)
   })
+
+  it('keeps the filtered maximum on a page of playlist coverage gaps', () => {
+    expect(
+      CoverageEntriesSchema.parse({ ...page, maxScrobbles: 0 }).maxScrobbles,
+    ).toBe(0)
+    expect(
+      CoverageEntriesSchema.safeParse({ ...page, maxScrobbles: -1 }).success,
+    ).toBe(false)
+  })
 })
 
 describe('coverage contracts', () => {

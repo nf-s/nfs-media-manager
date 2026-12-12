@@ -866,7 +866,10 @@ export type PlaylistEntry = z.infer<typeof PlaylistEntrySchema>
 export const PlaylistDetailSchema = PlaylistSummarySchema.extend({
   /** This outside-library playlist opens its ordered public source snapshot. */
   publicSnapshot: z.boolean().optional(),
-  items: PaginatedDataSchema(PlaylistEntrySchema),
+  items: PaginatedDataSchema(PlaylistEntrySchema).extend({
+    /** Highest track count across the filtered entries, before pagination. */
+    maxScrobbles: z.number().int().nonnegative().optional(),
+  }),
 })
 export type PlaylistDetail = z.infer<typeof PlaylistDetailSchema>
 

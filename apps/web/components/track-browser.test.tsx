@@ -266,6 +266,7 @@ test('Tracks Table: drawn default columns, pinned title with thumbnail and play 
     'Duration',
     'Added',
     'Scrobbles',
+    'Share',
     'Playlists',
     'Tags',
   ])
@@ -285,6 +286,26 @@ test('Tracks Table: drawn default columns, pinned title with thumbnail and play 
     /aria-label="Playlists">.*?href="\/playlists\/playlist-one".*?Morning.*?Evening.*?\+1/,
   )
   assert.doesNotMatch(html, /[↑↓]/)
+})
+
+test('Share uses the whole result and never estimates the maximum from a partial page', async () => {
+  const full = await render('view=table', 1)
+  assert.match(
+    full,
+    /aria-valuetext="1,204 scrobbles, most played track 1,204"/,
+  )
+  const paged = await render('view=table', 250)
+  assert.doesNotMatch(paged, /role="meter"/)
+  const sorted = await render(
+    'view=table&sortBy=scrobbles',
+    250,
+    undefined,
+    true,
+  )
+  assert.match(
+    sorted,
+    /aria-valuetext="1,204 scrobbles, most played track 1,204"/,
+  )
 })
 
 test('Tracks Table rows can be ticked for a merge; Grid and List cannot', async () => {

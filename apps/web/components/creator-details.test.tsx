@@ -1291,7 +1291,12 @@ test('the artist Overview draws albums, top tracks and latest mixes with the Bro
     cache: [
       [
         ['artist', artist.id],
-        ArtistDetailSchema.parse({ ...artist, mixCount: 1 }),
+        ArtistDetailSchema.parse({
+          ...artist,
+          mixCount: 1,
+          trackCount: 17,
+          heardTrackCount: 8,
+        }),
       ],
       [
         overviewKey('albums', 'size=6&sortBy=releaseDate&direction=desc'),
@@ -1358,7 +1363,7 @@ test('the artist Overview draws albums, top tracks and latest mixes with the Bro
   const tracks = section(html, 'Top tracks')
   assert.ok(
     tracks.includes(
-      `<colgroup>${colWidth(36)}<col/>${colWidth(trackWidth('album'))}${colWidth(trackWidth('scrobbles'))}</colgroup>`,
+      `<colgroup>${colWidth(36)}<col/>${colWidth(trackWidth('album'))}${colWidth(trackWidth('scrobbles'))}${colWidth(120)}</colgroup>`,
     ),
   )
   assert.match(
@@ -1368,6 +1373,8 @@ test('the artist Overview draws albums, top tracks and latest mixes with the Bro
     ),
   )
   assert.match(tracks, /aria-label="Select visible rows"/)
+  assert.match(tracks, /aria-label="Tracks heard"[^>]*aria-valuetext="8 of 17"/)
+  assert.match(tracks, /aria-valuetext="7 scrobbles, most played track 42"/)
   assert.match(
     tracks,
     /<th scope="col" data-sticky="edge" style="--ds-sticky-left:36px">Title<.*<th scope="col">Album<.*<th scope="col" data-align="end">Scrobbles</,

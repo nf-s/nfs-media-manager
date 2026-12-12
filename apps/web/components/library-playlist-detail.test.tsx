@@ -386,6 +386,7 @@ const tableHeads: Record<LibraryPlaylistLibrary, string[]> = {
     'Duration',
     'Added to playlist',
     'Scrobbles',
+    'Share',
     'Playlists',
     'Tags',
   ],

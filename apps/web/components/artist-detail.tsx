@@ -111,6 +111,7 @@ import { libraryAddMenuItem, libraryItemMore } from './item-more'
 import { type ListeningTabLink, useScrobbleFigures } from './listening-stats'
 import { EmbeddedTrackBrowser } from './track-browser'
 import { ListeningTrend } from './listening-trend'
+import { ScrobbleShare, shareColumn, TracksHeard } from './listening-meters'
 import { LibraryRecordChanges } from './library-changes'
 import { MetadataCoverage } from './metadata-coverage'
 import MetadataSourceControl from './metadata-source-control'
@@ -513,7 +514,11 @@ function TopTracks({
   tracks: TrackListItem[]
 }) {
   const filtering = useDetailListFiltering('/tracks')
-  const widths = useTableWidths('artist-top-tracks', topTrackColumns)
+  const widths = useTableWidths('artist-top-tracks', [
+    ...topTrackColumns,
+    shareColumn,
+  ])
+  const most = tracks[0]?.scrobbles
   const selected = useLocalTrackSelection(
     artistId,
     tracks.map((track) => track.id),
@@ -521,6 +526,7 @@ function TopTracks({
   const layout = widths.layout([
     rowSelectionWidth,
     ...topTrackColumns.map((column) => column.key),
+    shareColumn.key,
   ])
   return (
     <>
@@ -542,6 +548,9 @@ function TopTracks({
                 {column.label}
               </TableHead>
             ))}
+            <TableHead resizer={widths.resizer(shareColumn.key)}>
+              {shareColumn.label}
+            </TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -575,6 +584,9 @@ function TopTracks({
                   />
                 </TableCell>
               ))}
+              <TableCell>
+                <ScrobbleShare count={track.scrobbles} most={most} />
+              </TableCell>
             </SelectableTrackRow>
           ))}
         </TableBody>
@@ -734,6 +746,10 @@ function ArtistOverview({
             </>
           }
         >
+          <TracksHeard
+            heard={artist.heardTrackCount}
+            total={artist.trackCount}
+          />
           {tracks.data ? (
             <TopTracks artistId={artist.id} tracks={tracks.data.items} />
           ) : (
@@ -1128,6 +1144,10 @@ export function ArtistDetail({ id: requestedId }: { id: string }) {
           <ItemAppearances key={artist.id} subject="artist" id={artist.id} />
         </TabsContent>
         <TabsContent value="listening">
+          <TracksHeard
+            heard={artist.heardTrackCount}
+            total={artist.trackCount}
+          />
           <ListeningTrend kind="artist" id={artist.id} />
         </TabsContent>
         <TabsContent value="coverage">

@@ -16,7 +16,7 @@ import {
 import type { LibraryChange } from '@repo/schemas/library-changes'
 import { Section, Stats } from '@repo/ui/components/ds/facts'
 import { Notice, State } from '@repo/ui/components/ds/feedback'
-import { Meter } from '@repo/ui/components/ds/meter'
+import { ScrobbleShare, shareColumn } from './listening-meters'
 import { EmptyValue, Pill } from '@repo/ui/components/ds/pill'
 import { Select } from '@repo/ui/components/ds/toolbar'
 import { TrendChart } from '@repo/ui/components/ds/trend-chart'
@@ -65,7 +65,7 @@ const trackColumns = [
   { key: 'position', label: '#', width: 48 },
   { key: 'title', label: 'Title', width: 200, fill: true },
   { key: 'scrobbles', label: 'Scrobbles', width: 88 },
-  { key: 'share', label: 'Share', width: 120 },
+  shareColumn,
   { key: 'lastListenedAt', label: 'Last played', width: 104 },
 ]
 
@@ -285,7 +285,7 @@ function TracksByScrobbles({
     shown.map((track) => track.trackId),
   )
   if (!tracks.length) return null
-  const most = ranked[0]?.count ?? 1
+  const most = ranked[0]?.count
   return (
     <Section
       title="By track"
@@ -316,9 +316,7 @@ function TracksByScrobbles({
             <TableHead align="end" resizer={widths.resizer('scrobbles')}>
               Scrobbles
             </TableHead>
-            <TableHead resizer={widths.resizer('share')}>
-              <span className="sr-only">Share</span>
-            </TableHead>
+            <TableHead resizer={widths.resizer('share')}>Share</TableHead>
             <TableHead resizer={widths.resizer('lastListenedAt')}>
               Last played
             </TableHead>
@@ -356,7 +354,7 @@ function TracksByScrobbles({
                 {formatCount(track.count)}
               </TableCell>
               <TableCell>
-                <Meter value={(track.count / most) * 100} />
+                <ScrobbleShare count={track.count} most={most} />
               </TableCell>
               <TableCell className="ds-num">
                 {formatDate(track.lastListenedAt)}

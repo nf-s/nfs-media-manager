@@ -300,6 +300,7 @@ test('opens the exact public snapshot and retains the track through inspector an
     'Duration',
     'Added to playlist',
     'Scrobbles',
+    'Share',
   ])
   await expect(tracks.locator('tbody tr')).toHaveCount(4)
   await expect(

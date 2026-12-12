@@ -483,7 +483,10 @@ export const LibraryPlaylistEntriesPageSchema = z.discriminatedUnion(
   'library',
   [
     entriesPage('albums', AlbumListItemSchema),
-    entriesPage('tracks', TrackListItemSchema),
+    entriesPage('tracks', TrackListItemSchema).extend({
+      /** The first page includes the maximum over all listed tracks. */
+      maxScrobbles: z.number().int().nonnegative().optional(),
+    }),
     entriesPage('films', FilmListItemSchema),
     entriesPage('subscriptions', SubscriptionItemSchema),
     entriesPage('mixes', SubscriptionItemSchema),

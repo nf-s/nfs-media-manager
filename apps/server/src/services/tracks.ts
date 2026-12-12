@@ -648,7 +648,12 @@ const EntryRowsSchema = z.array(
     pending_state: PlaylistEntryPendingStateSchema.nullable().optional(),
   }),
 )
-const CountRowsSchema = z.array(z.object({ count: z.coerce.number() }))
+const CountRowsSchema = z.array(
+  z.object({
+    count: z.coerce.number(),
+    max_scrobbles: z.number().int().nonnegative().optional(),
+  }),
+)
 const AlbumEntryRowsSchema = z.array(
   z.object({
     id: z.string(),
@@ -745,7 +750,9 @@ function playlistEntriesQuery(
   if (publicEntries && !query.q && !albumIds && query.sortBy === 'position') {
     const includeTracks = !kinds.length || kinds.includes('track')
     return {
-      members: sql`from (${publicEntries}) pi where pi.media_item_id is not null and ${includeTracks}`,
+      members: sql`from (${publicEntries}) pi
+        left join library_track lt on lt.media_item_id = pi.media_item_id
+        where pi.media_item_id is not null and ${includeTracks}`,
       columns: sql`pi.media_item_id as id, pi.position, 'track' as kind, null::text as added_at, null::text as pending_state`,
       order: sql`pi.position ${direction}, pi.media_item_id`,
     }
@@ -899,8 +906,15 @@ export async function readPlaylistDetail(
           albumIds,
           publicEntries,
         )
+  // The first page anchors the virtual table even after scrolling. Use the
+  // same search, type and coverage predicates as the entries, before LIMIT.
+  const maximum =
+    query.page === 1 && query.groupBy !== 'album'
+      ? sql`, coalesce(max(lt.scrobble_count), 0) as max_scrobbles`
+      : sql``
   const [count] = CountRowsSchema.parse(
-    (await db.execute(sql`select count(*) as count ${members}`)).rows,
+    (await db.execute(sql`select count(*) as count ${maximum} ${members}`))
+      .rows,
   )
   const totalCount = count?.count ?? 0
   const entries = EntryRowsSchema.parse(
@@ -928,6 +942,7 @@ export async function readPlaylistDetail(
       page: query.page,
       size: query.size,
       totalCount,
+      maxScrobbles: count?.max_scrobbles,
       pageCount: Math.ceil(totalCount / query.size),
       items: entries.flatMap((row): PlaylistEntry[] => {
         const base = { position: row.position, addedAt: row.added_at }

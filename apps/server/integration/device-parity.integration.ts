@@ -1023,6 +1023,38 @@ describe('device parity', () => {
     }
   })
 
+  it('finds the same scrobble maximum as the full matching track list', async () => {
+    const run = new ParityRunner(currentStore())
+    const page = z.object({
+      items: z.array(z.object({ scrobbles: z.number() })),
+      hasMore: z.boolean(),
+    })
+    const read = async (params: Params) =>
+      page.parse((await run.read(apiPath('tracks/browse-page', params)))?.data)
+    for (const params of [
+      {},
+      { filters: [nightDrive] },
+      { q: 'drift', groupRecordings: true },
+      { ranges: [{ field: 'scrobbles', min: 1 }], groupRecordings: true },
+      { creatorId: 'artist-kite', groupRecordings: true },
+      { libraryScope: 'all' },
+      { libraryScope: 'outside' },
+    ]) {
+      const full = await read({ ...params, size: 100, sortBy: 'title' })
+      expect(full.hasMore).toBe(false)
+      const top = await read({
+        ...params,
+        size: 1,
+        sortBy: 'scrobbles',
+        direction: 'desc',
+      })
+      expect(top.items[0]?.scrobbles ?? 0).toBe(
+        Math.max(0, ...full.items.map((item) => item.scrobbles)),
+      )
+    }
+    expectParity(run, 'track scrobble maximum')
+  })
+
   it('Tracks', { timeout: 900_000 }, async () => {
     const run = new ParityRunner(currentStore())
     await runLibraryMatrix(run, routesOf('track'), {

@@ -535,6 +535,8 @@ function LibraryPlaylistTrackEntries({
       )
       return {
         items: libraryPlaylistEntryRows(result),
+        maxScrobbles:
+          result.library === 'tracks' ? result.maxScrobbles : undefined,
         hasMore: result.hasMore,
         totalCount: total,
       }
@@ -552,6 +554,7 @@ function LibraryPlaylistTrackEntries({
   return (
     <TrackEntriesTable
       playlistId={playlist.id}
+      maxScrobbles={entries.firstPage?.maxScrobbles}
       entryPlaylist={(row) => ({
         kind: 'library',
         id: playlist.id,

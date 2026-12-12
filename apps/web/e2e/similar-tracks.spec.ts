@@ -1613,6 +1613,7 @@ test('Similar uses Browse column controls and keeps their changes across tracks 
     'Released',
     'Added',
     'Scrobbles',
+    'Share',
     'Playlists',
     'Tags',
   ]

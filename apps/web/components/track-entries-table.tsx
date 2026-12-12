@@ -65,6 +65,7 @@ import {
   type TrackBrowseFiltering,
 } from './track-browse-items'
 import { TrackListHead } from './track-browse-views'
+import { ScrobbleShare, shareColumn } from './listening-meters'
 import { TrackSpotifyMatchAction } from './track-spotify-match-action'
 import {
   SecondaryCell,
@@ -113,7 +114,7 @@ function GapPills({ gaps }: { gaps: readonly EntryGap[] }) {
 
 /** A column: an entry value, or the Tracks Browse field it shows. */
 export type EntryColumn = TableColumn & {
-  key: TrackEntryColumn | 'playlist' | 'genre'
+  key: TrackEntryColumn | 'playlist' | 'genre' | 'share'
   /** The Tracks Browse field whose cell the column shows. */
   field?: BrowseField
   /** Whether the playlist's entries can be ordered by it. */
@@ -152,6 +153,7 @@ const entryColumns: EntryColumn[] = [
   ...browseColumn('releaseDate', 'releaseDate', { defaultVisible: false }),
   ...browseColumn('lastListened', 'lastListenedAt', { defaultVisible: false }),
   ...browseColumn('scrobbles', 'scrobbles'),
+  { ...shareColumn, sortable: false },
   ...browseColumn('source', 'source', { defaultVisible: false }),
   ...browseColumn('spotifyMatch', 'spotifyMatch', { defaultVisible: false }),
   {
@@ -428,6 +430,7 @@ function TrackEntryItem({
 /** One table cell of an entry: the Browse cell of its kind, or an entry value. */
 export function TrackEntryCell({
   entryPlaylist,
+  maxScrobbles,
   column,
   entry,
   source,
@@ -437,6 +440,7 @@ export function TrackEntryCell({
 }: {
   entryPlaylist: ItemMorePlaylist
   column: EntryColumn
+  maxScrobbles?: number
   entry: PlaylistEntry
   source?: () => PlaybackSource
   groupedAlbums: boolean
@@ -444,6 +448,12 @@ export function TrackEntryCell({
   filtering: TrackBrowseFiltering
 }) {
   switch (column.key) {
+    case 'share':
+      return entry.kind === 'track' ? (
+        <ScrobbleShare count={entry.track.scrobbles} most={maxScrobbles} />
+      ) : (
+        <EmptyValue />
+      )
     case 'position':
       return formatCount(entry.position)
     case 'added':
@@ -565,6 +575,7 @@ function titleSticky(selection: BrowseSelection | undefined) {
 
 export function TrackEntriesTable({
   showPosition = true,
+  maxScrobbles,
   playlistId,
   entryPlaylist,
   scope,
@@ -588,6 +599,7 @@ export function TrackEntriesTable({
   addFilter,
 }: {
   showPosition?: boolean
+  maxScrobbles?: number
   playlistId: string
   /** Each entry's playlist in its More menu; the imported playlist by default. */
   entryPlaylist?: (row: IndexedTrackEntry) => ItemMorePlaylist
@@ -860,6 +872,7 @@ export function TrackEntriesTable({
                           >
                             <TrackEntryCell
                               entryPlaylist={playlistFor(row)}
+                              maxScrobbles={maxScrobbles}
                               column={column}
                               entry={row.entry}
                               groupedAlbums={groupedAlbums}

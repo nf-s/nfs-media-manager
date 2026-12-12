@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { ManualMediaAddResultSchema } from '@repo/schemas/manual-add'
+import { TrackListItemSchema } from '@repo/schemas/tracks'
 import {
   PlaybackCatalogInputSchema,
   PlaybackCatalogResultSchema,
@@ -55,6 +56,89 @@ for (const { sortBy, groupRecordings } of [
     await expect(page.getByText(/^[\d,]+ tracks$/).first()).toBeVisible()
   })
 }
+
+test('Share compares tracks across pages and keeps the filtered recording groups', async ({
+  page,
+}) => {
+  const tracks = Array.from({ length: 101 }, (_, index) =>
+    TrackListItemSchema.parse({
+      id: `synthetic-${index}`,
+      mediaType: 'track',
+      title: `Synthetic ${String(index).padStart(3, '0')}`,
+      artworkUrl: null,
+      releaseDate: null,
+      artists: [],
+      albumName: null,
+      album: null,
+      albumLinkStrategy: null,
+      albumTags: [],
+      playlists: [],
+      durationSec: null,
+      dateAdded: null,
+      spotifyTrackId: null,
+      spotifyMatch: 'unmatched',
+      spotifyUrl: null,
+      isrc: null,
+      scrobbles: index === 100 ? 28 : 7,
+      lastListenedAt: null,
+    }),
+  )
+  const maxima: URLSearchParams[] = []
+  await page.route('**/api/v1/tracks/browse-count?*', (route) =>
+    route.fulfill({
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: { totalCount: tracks.length, unfilteredCount: tracks.length },
+      },
+    }),
+  )
+  await page.route('**/api/v1/tracks/browse-page?*', (route) => {
+    const params = new URL(route.request().url()).searchParams
+    const size = Number(params.get('size'))
+    const number = Number(params.get('page'))
+    const most =
+      params.get('sortBy') === 'scrobbles' && params.get('direction') === 'desc'
+    if (most) maxima.push(params)
+    const rows = most ? [...tracks].reverse() : tracks
+    return route.fulfill({
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: {
+          page: number,
+          size,
+          items: rows.slice((number - 1) * size, number * size),
+          hasMore: number * size < tracks.length,
+        },
+      },
+    })
+  })
+  await page.goto(
+    '/tracks?q=Synthetic&sortBy=title&direction=asc&groupRecordings=true&view=table',
+  )
+  const table = page.getByRole('table', { name: 'Tracks', exact: true })
+  const share = table.getByRole('meter').first()
+  await expect(share).toHaveAttribute(
+    'aria-valuetext',
+    '7 scrobbles, most played track 28',
+  )
+  await expect(share.locator('i')).toHaveAttribute('style', /width:\s*25%/)
+  await page
+    .getByRole('region', { name: 'tracks table' })
+    .evaluate((element) => (element.scrollTop = element.scrollHeight))
+  await expect(table.getByRole('meter').last()).toHaveAttribute(
+    'aria-valuetext',
+    '28 scrobbles, most played track 28',
+  )
+  expect(maxima).toHaveLength(1)
+  expect(Object.fromEntries(maxima[0] ?? [])).toMatchObject({
+    q: 'Synthetic',
+    groupRecordings: 'true',
+    size: '1',
+    page: '1',
+  })
+})
 
 test('voice search shows microphone permission on the action and preserves the input', async ({
   page,

@@ -140,6 +140,7 @@ import {
   TrackBrowseTags,
   TrackBrowseValue,
 } from './track-browse-cells'
+import { ScrobbleShare, shareColumn } from './listening-meters'
 
 import {
   lastfmSimilarKey,
@@ -832,6 +833,7 @@ const lookupNotes = {
 export function SimilarTrack({
   seedId,
   row,
+  maxScrobbles,
   view,
   compact,
   columns,
@@ -1103,6 +1105,9 @@ export function SimilarTrack({
       />
     )
   const values: Record<string, ReactNode> = {
+    [shareColumn.key]: (
+      <ScrobbleShare count={row.track.scrobbles} most={maxScrobbles} />
+    ),
     title: (
       <TrackTableTitle
         track={track}

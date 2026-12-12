@@ -57,7 +57,17 @@ export const orderedTrackMatchBrowseFields = orderFields(
   trackFieldOrder,
 )
 
-const TrackBrowsePageSchema = BrowsePageSliceSchema(TrackListItemSchema)
+export const TrackBrowsePageSchema = BrowsePageSliceSchema(TrackListItemSchema)
+
+/** Keep the page's membership, including its explicit choice of recording groups. */
+export function mostPlayedTrackParams(params: URLSearchParams) {
+  const top = new URLSearchParams(params)
+  top.set('sortBy', 'scrobbles')
+  top.set('direction', 'desc')
+  top.set('page', '1')
+  top.set('size', '1')
+  return top
+}
 
 export function loadTrackTitleMatches(
   apiBaseUrl: string,

@@ -21,11 +21,13 @@ export function Meter({ value, tone }: { value: number; tone?: Tone }) {
 export function Progress({
   done,
   total,
+  label,
   compact = false,
   tone,
 }: {
   done: number
   total: number
+  label?: string
   compact?: boolean
   tone?: Tone
 }) {
@@ -35,6 +37,7 @@ export function Progress({
       className="ds-progress"
       title={compact ? full : undefined}
       role="progressbar"
+      aria-label={label}
       aria-valuemin={0}
       aria-valuemax={total}
       aria-valuenow={done}

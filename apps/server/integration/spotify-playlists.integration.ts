@@ -3513,6 +3513,10 @@ describe('Spotify playlist imports', () => {
       likedSongs: false,
     })
 
+    await databaseClient
+      .update(schema.libraryTrack)
+      .set({ scrobbleCount: 17 })
+      .where(eq(schema.libraryTrack.spotifyTrackId, spotifyId('closing')))
     const first = await getPlaylistDetail(
       'legacy-morning',
       detailQuery({ size: 2 }),
@@ -3524,8 +3528,19 @@ describe('Spotify playlist imports', () => {
       albumCount: 1,
       acceptsAdditions: true,
       sync: { syncable: true, schedule: 'off', nextScheduledAt: null },
-      items: { page: 1, size: 2, totalCount: 5, pageCount: 3 },
+      items: {
+        page: 1,
+        size: 2,
+        totalCount: 5,
+        pageCount: 3,
+        maxScrobbles: 17,
+      },
     })
+    const opening = await getPlaylistDetail(
+      'legacy-morning',
+      detailQuery({ size: 1, q: 'Opening' }),
+    )
+    expect(opening.items.maxScrobbles).toBe(0)
     const summarize = (detail: typeof first) =>
       detail.items.items.map((entry) =>
         entry.kind === 'track'
@@ -3543,6 +3558,7 @@ describe('Spotify playlist imports', () => {
       'legacy-morning',
       detailQuery({ size: 2, page: 2 }),
     )
+    expect(second.items.maxScrobbles).toBeUndefined()
     expect(summarize(second)).toEqual([
       ['track', 3, 'Closing', '2024-03-01T10:00:00.000Z'],
       ['track', 6, 'Opening', '2023-01-01T00:00:00.000Z'],

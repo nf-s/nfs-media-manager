@@ -18,7 +18,7 @@ const legacyVisible = (item: SQL) =>
 /** The artist's visible credits on albums and recordings with detail pages. */
 export function artistCreditItems(id: string) {
   return sql`
-    select item.id, item.media_type, item.in_library
+    select item.id, item.media_type, item.in_library, recording.scrobble_count
     from media_credit credit
     join media_item item on item.id = credit.media_item_id
     left join library_track recording on recording.media_item_id = item.id

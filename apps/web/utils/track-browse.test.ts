@@ -6,6 +6,7 @@ import {
   defaultTrackColumns,
   formatTrackDuration,
   loadTrackTitleMatches,
+  mostPlayedTrackParams,
   orderedTrackBrowseFields,
   orderedTrackMatchBrowseFields,
   parseTrackFilters,
@@ -13,6 +14,28 @@ import {
   tracksHref,
   withTrackFilter,
 } from './track-browse'
+
+test('the maximum uses one row of the same filtered catalogue and recording groups', () => {
+  const params = new URLSearchParams({
+    q: 'example',
+    creatorId: 'artist-example',
+    libraryScope: 'all',
+    filters: JSON.stringify([{ field: 'playlist', value: 'Example' }]),
+    ranges: JSON.stringify([{ field: 'scrobbles', min: 1 }]),
+    groupRecordings: 'true',
+    sortBy: 'title',
+    direction: 'asc',
+  })
+  const top = mostPlayedTrackParams(params)
+  assert.equal(params.get('sortBy'), 'title')
+  assert.deepEqual(Object.fromEntries(top), {
+    ...Object.fromEntries(params),
+    sortBy: 'scrobbles',
+    direction: 'desc',
+    page: '1',
+    size: '1',
+  })
+})
 
 test('source and match columns default to hidden while source filters still work', () => {
   assert.ok(!defaultTrackColumns.includes('source'))

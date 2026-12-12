@@ -109,7 +109,11 @@ import {
 } from '@/utils/tidal-similar'
 import { clientCacheStaleTime } from '@/utils/query-cache'
 import { useConfig } from './providers'
-import { useVirtualBrowse } from '@/hooks/useVirtualBrowse'
+import {
+  browseNetwork,
+  requestBrowsePage,
+  useVirtualBrowse,
+} from '@/hooks/useVirtualBrowse'
 import { useRailSlot } from '@/hooks/useRailSlot'
 import {
   useEmbeddedBrowse,
@@ -119,6 +123,8 @@ import {
 import { embeddedScrollClass } from '@/utils/embedded-browse'
 import {
   orderedTrackBrowseFields,
+  mostPlayedTrackParams,
+  TrackBrowsePageSchema,
   defaultTrackColumns,
   trackColumnWidth,
   parseTrackFilters,
@@ -154,6 +160,7 @@ import { BrowseFilterPill, RangeEditor } from './browse-controls'
 import { FilterPanelSection } from './browse-filter-panel'
 import { TagLocationSection } from './tag-location-section'
 import { ListeningControls, ListeningFilterPills } from './listening-controls'
+import { ScrobbleShare, shareColumn } from './listening-meters'
 import {
   TrackBrowseAlbum,
   TrackBrowseTags,
@@ -376,6 +383,7 @@ export function EmbeddedTrackBrowser({
 
 export type SimilarTrackRowOptions = {
   row: SimilarBrowseRow
+  maxScrobbles?: number
   view: BrowseView
   compact: boolean
   columns: readonly BrowseField[]
@@ -427,6 +435,14 @@ const recommendationFields: Record<TrackSimilarSource, readonly BrowseField[]> =
 
 /** Room for two evidence pills and the evidence button. */
 const exploreEvidenceWidth = 250
+
+/** A display column, never a new sort key or search field. */
+const shareField: BrowseField = {
+  key: shareColumn.key,
+  label: shareColumn.label,
+  type: 'number',
+  filterable: false,
+}
 
 /** The selection ID of a recommendation with no track in the app. */
 const SIMILAR_ROW_SELECTION = 'similar-row:'
@@ -882,13 +898,17 @@ function TrackBrowse({
       'title',
       ...(searchParams.get('columns')?.split(',').map(canonicalBrowseKey) ?? [
         ...(playlistColumns ?? defaultTrackColumns),
+        shareField.key,
         ...(recommendations?.fields.map(({ key }) => key) ?? []),
       ]),
     ]),
   ]
   const columnOrder = parseColumnOrder(searchParams.get('columnOrder'))
+  const tableFields = fields.flatMap((field) =>
+    field.key === 'scrobbles' ? [field, shareField] : [field],
+  )
   const orderedFields = orderColumns(
-    fields,
+    tableFields,
     columnOrder ?? playlistColumns,
     'title',
   )
@@ -900,9 +920,11 @@ function TrackBrowse({
     (field) =>
       recommendations?.playlist && field.key === 'dateAdded'
         ? 150
-        : field.key === similarEvidenceField.key
-          ? exploreEvidenceWidth
-          : trackColumnWidth(field),
+        : field.key === shareField.key
+          ? shareColumn.width
+          : field.key === similarEvidenceField.key
+            ? exploreEvidenceWidth
+            : trackColumnWidth(field),
     // Leave room for the title, disclosure and playback controls on grouped rows.
     groupRecordings ? { title: 180 } : undefined,
   )
@@ -1157,6 +1179,44 @@ function TrackBrowse({
   const similarPlayback = similarSlots?.map(({ row }) =>
     libraryTrackPlayable(similarPlaybackTrack(row)),
   )
+  // An incomplete page only identifies the maximum if the most played
+  // track comes first. Do not make the visible rows wait for that read.
+  const showShare = view === 'table' && columnKeys.includes(shareField.key)
+  const knownMaximum = similarSlots
+    ? similarSlots.reduce(
+        (most, { row }) => Math.max(most, row.track.scrobbles),
+        0,
+      )
+    : query.firstPage &&
+        (!query.firstPage.hasMore ||
+          (sortBy === 'scrobbles' && direction === 'desc'))
+      ? query.firstPage.items.reduce(
+          (most, track) => Math.max(most, track.scrobbles),
+          0,
+        )
+      : undefined
+  const topParams = mostPlayedTrackParams(params)
+  const top = useQuery({
+    queryKey: [collection, 'max-scrobbles', topParams.toString()],
+    enabled:
+      ready &&
+      showShare &&
+      !recommendations &&
+      knownMaximum === undefined &&
+      query.visiblePagesSettled &&
+      !query.isError &&
+      query.total > 0,
+    queryFn: ({ signal }) =>
+      requestBrowsePage(
+        apiBaseUrl,
+        'tracks',
+        topParams,
+        TrackBrowsePageSchema,
+        { signal },
+      ),
+    ...browseNetwork,
+  })
+  const maxScrobbles = knownMaximum ?? top.data?.items[0]?.scrobbles
   const { slots, padTop, padBottom } = query
   const total = similarSlots?.length ?? query.total
   const hasTotal = Boolean(similarSlots) || query.hasTotal
@@ -1255,6 +1315,7 @@ function TrackBrowse({
       <Fragment key={similarItemKey(item)}>
         {recommendations.renderRow({
           row,
+          maxScrobbles,
           view,
           compact: compactCards,
           columns,
@@ -1510,12 +1571,17 @@ function TrackBrowse({
             align={browseColumnAlign(field)}
             sticky={field.key === 'title' ? rowSelectionWidth : undefined}
             stickyEdge={field.key === 'title'}
-            title={formatFieldValue(
-              field,
-              getTrackBrowseValues(item)[field.key],
-            )}
+            title={
+              field.key === shareField.key
+                ? undefined
+                : formatFieldValue(field, getTrackBrowseValues(item)[field.key])
+            }
           >
-            {renderValue(item, field, index, part)}
+            {field.key === shareField.key ? (
+              <ScrobbleShare count={item.scrobbles} most={maxScrobbles} />
+            ) : (
+              renderValue(item, field, index, part)
+            )}
           </TableCell>
         ))}
       </TableRow>
@@ -1796,10 +1862,12 @@ function TrackBrowse({
                     required="title"
                     onChange={(keys) => setParams({ columns: keys.join(',') })}
                     onOrderChange={(keys) =>
-                      setParams({ columnOrder: columnOrderParam(keys, fields) })
+                      setParams({
+                        columnOrder: columnOrderParam(keys, tableFields),
+                      })
                     }
                     onResetOrder={
-                      hasCustomColumnOrder(orderedFields, fields, 'title')
+                      hasCustomColumnOrder(orderedFields, tableFields, 'title')
                         ? () => setParams({ columnOrder: null })
                         : undefined
                     }
@@ -2108,18 +2176,27 @@ function TrackBrowse({
                       <TableHead sticky={0}>
                         <BrowseSelectVisible selection={selection} />
                       </TableHead>
-                      {columns.map((field) => (
-                        <BrowseItemsHead
-                          key={field.key}
-                          field={field}
-                          identity={field.key === 'title'}
-                          sticky={rowSelectionWidth}
-                          sortBy={sortBy}
-                          direction={direction}
-                          onSort={sort}
-                          resizer={widths.resizer(field)}
-                        />
-                      ))}
+                      {columns.map((field) =>
+                        field.key === shareField.key ? (
+                          <TableHead
+                            key={field.key}
+                            resizer={widths.resizer(field)}
+                          >
+                            {field.label}
+                          </TableHead>
+                        ) : (
+                          <BrowseItemsHead
+                            key={field.key}
+                            field={field}
+                            identity={field.key === 'title'}
+                            sticky={rowSelectionWidth}
+                            sortBy={sortBy}
+                            direction={direction}
+                            onSort={sort}
+                            resizer={widths.resizer(field)}
+                          />
+                        ),
+                      )}
                     </TableRow>
                   </TableHeader>
                   <TableBody>

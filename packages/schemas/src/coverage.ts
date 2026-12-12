@@ -86,6 +86,7 @@ export const CoverageEntrySchema = z.object({
 export const CoverageEntriesSchema = PaginatedDataSchema(
   CoverageEntrySchema,
 ).extend({
+  maxScrobbles: z.number().int().nonnegative().optional(),
   name: z.string(),
   gap: CoverageGapSchema,
   provider: z.string().nullable(),

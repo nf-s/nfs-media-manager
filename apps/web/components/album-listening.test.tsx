@@ -129,6 +129,10 @@ test('album Listening shows the totals, the shared chart with a track picker and
   assert.match(html, /<option value="" selected="">All tracks<\/option>/)
   assert.match(html, /<option value="opening">1\. Opening \(9\)<\/option>/)
   assert.match(html, /aria-label="Scrobbles by track"/)
+  assert.match(
+    html,
+    /role="meter"[^>]*aria-valuemax="9" aria-valuenow="3" aria-valuetext="3 scrobbles, most played track 9"/,
+  )
   assert.match(html, /<h3>By track<\/h3>/)
   assert.doesNotMatch(html, /Loading|Year|Bar|<polyline/)
 })

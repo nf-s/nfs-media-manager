@@ -609,6 +609,7 @@ function PlaylistEntries({
       >
         <TrackEntriesTable
           showPosition={!publicSource}
+          maxScrobbles={entries.firstPage?.maxScrobbles}
           playlistId={id}
           selection={tracks}
           scope={albums ? 'playlist-albums' : 'playlist'}

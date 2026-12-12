@@ -123,7 +123,7 @@ function track(id: string, title: string, spotifyTrackId: string) {
     spotifyMatch: spotifyTrackId ? 'spotify-import' : 'unmatched',
     spotifyUrl: null,
     isrc: null,
-    scrobbles: 0,
+    scrobbles: id === 'track-1' ? 12 : 6,
     lastListenedAt: null,
   }
 }
@@ -136,6 +136,7 @@ function detail(playlist = summary): PlaylistDetail {
       size: 100,
       totalCount: 3,
       pageCount: 1,
+      maxScrobbles: 12,
       items: [
         {
           kind: 'track',
@@ -356,6 +357,7 @@ test('the drawer lists entries in playlist order in the shared table', async () 
   assert.match(table, /Select visible rows/)
   assert.match(table, /Select row 1, Opening track/)
   assert.match(table, /Select row 2, Closing track/)
+  assert.match(table, /aria-valuetext="6 scrobbles, most played track 12"/)
   assert.doesNotMatch(table, /Select row 3, Member album/)
   assert.equal(
     table.match(/type="checkbox" class="ds-check" aria-label="Select /g)
@@ -962,6 +964,7 @@ test('the playlist table has the Tracks Browse columns and cells, with Position 
     'Duration',
     'Added to playlist',
     'Scrobbles',
+    'Share',
     'Playlists',
     'Tags',
   ])

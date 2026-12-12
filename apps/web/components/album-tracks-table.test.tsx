@@ -194,7 +194,7 @@ test('album track rows are drawn with the Tracks Browse cells and widths', async
     html.includes(
       `<colgroup>${colWidth(36)}${colWidth(56)}<col/>${colWidth(
         browseWidth('durationSec'),
-      )}${colWidth(browseWidth('scrobbles'))}</colgroup>`,
+      )}${colWidth(browseWidth('scrobbles'))}${colWidth(120)}</colgroup>`,
     ),
   )
   assert.match(
@@ -208,6 +208,8 @@ test('album track rows are drawn with the Tracks Browse cells and widths', async
     /<td class="ds-muted" data-align="end" data-sticky="" style="--ds-sticky-left:36px">1<\/td><td data-sticky="edge" style="--ds-sticky-left:92px"><span class="ds-cell-id"><a [^>]*class="bi-thumb-link" aria-label="Open details for Song A"[^>]*><span class="ds-thumb">.*?<\/a><a class="ds-cell-title" title="Song A" href="\/tracks\/fixture-track-1">Song A<\/a><span class="ds-play" data-place="row"><button[^>]*aria-label="Play Song A"/,
   )
   assert.match(html, /aria-label="More actions for Song A"/)
+  assert.match(html, /aria-label="No tracks played"/)
+  assert.doesNotMatch(html, /NaN%|Infinity%/)
   // Duration and Scrobbles as Browse values.
   assert.match(
     html,
@@ -274,6 +276,7 @@ test('an old Tracks link opens the album Overview with its saved table order', a
   ])
   assert.match(html, /role="tab" aria-selected="true"[^>]*>Overview/)
   assert.match(html, /<h3>Tracks<\/h3>/)
+  assert.match(html, /aria-label="Tracks heard"[^>]*aria-valuetext="0 of 3"/)
   assert.match(html, /aria-label="Album tracks"/)
   assert.ok(html.indexOf('Play Song Z') < html.indexOf('Play Song A'))
   assert.doesNotMatch(html, /<h3>Playlists<\/h3>/)
@@ -290,6 +293,7 @@ test('the album preview adds only whole rows that fit below the header', () => {
 test('long albums initially show twenty tracks and compilations add Artists', async () => {
   const tracks = Array.from({ length: 21 }, (_, index) => {
     const entry = albumTrack(index + 1, `Track ${index + 1}`, null, 100)
+    entry.track.scrobbles = index
     return index === 3
       ? { ...entry, track: { ...entry.track, artists: ['Guest artist'] } }
       : entry
@@ -314,6 +318,10 @@ test('long albums initially show twenty tracks and compilations add Artists', as
   assert.match(html, />Artists</)
   assert.match(html, />Track 20</)
   assert.doesNotMatch(html, />Track 21</)
+  assert.match(
+    html,
+    /aria-valuetext="10 scrobbles, most played track 20"[^>]*><div class="ds-meter"><i style="width:50%"/,
+  )
   assert.match(html, /aria-expanded="false">Show all 21</)
 })
 
@@ -365,7 +373,7 @@ test('album tracks and the names scrobbled under the album can be selected to me
   assert.match(html, /aria-label="Select row 3, Instrumental"/)
   assert.match(
     html,
-    /<tr data-group=""><td colSpan="5">Scrobbled under this album, not on its track list<\/td><\/tr>/,
+    /<tr data-group=""><td colSpan="6">Scrobbled under this album, not on its track list<\/td><\/tr>/,
   )
   const group = html.indexOf('Scrobbled under this album')
   assert.ok(html.indexOf('Play Instrumental') < group)
@@ -378,6 +386,7 @@ test('album tracks and the names scrobbled under the album can be selected to me
   )
   assert.match(html, /href="\/tracks\/lastfm-song-a"[^>]*>Song A \(Live\)</)
   assert.match(html, /<td data-align="end">12<\/td>/)
+  assert.match(html, /aria-valuetext="4 scrobbles, most played track 12"/)
   // The selection bar is hidden until a row is selected.
   assert.doesNotMatch(html, /ds-selection-footer/)
 })

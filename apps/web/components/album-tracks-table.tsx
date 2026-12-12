@@ -58,12 +58,13 @@ import {
   type TrackBrowseFiltering,
 } from './track-browse-items'
 import type { LocalTracks } from './track-merge-bar'
+import { ScrobbleShare, shareColumn } from './listening-meters'
 
 type TrackEntry = Extract<PlaylistEntry, { kind: 'track' }>
 
 /** A column: a Tracks Browse field's cell, or a fact of the album's list. */
 type Column = TableColumn & {
-  key: TrackEntryColumn
+  key: TrackEntryColumn | 'share'
   /** The Tracks Browse field whose cell the column shows. */
   field?: BrowseField
   /** The sort button's name, where the label alone does not say it. */
@@ -107,6 +108,7 @@ function albumTrackColumns(compilation: boolean): Column[] {
     ...(compilation ? browseColumn('artists', 'artist') : []),
     ...browseColumn('duration', 'durationSec'),
     ...browseColumn('scrobbles', 'scrobbles'),
+    shareColumn,
   ]
 }
 
@@ -124,6 +126,7 @@ function columnSticky(column: Column) {
 
 /** Numbers align as in Tracks Browse; the track number ends too. */
 function columnAlign(column: Column) {
+  if (column.key === 'share') return undefined
   return column.field ? browseColumnAlign(column.field) : 'end'
 }
 
@@ -159,12 +162,14 @@ export function albumIsCompilation(album: AlbumDetail) {
 
 function AlbumTrackRow({
   entry,
+  most,
   columns,
   source,
   tracks,
   filtering,
 }: {
   entry: TrackEntry
+  most: number
   columns: readonly Column[]
   source: () => PlaybackSource
   tracks: LocalTracks
@@ -201,6 +206,8 @@ function AlbumTrackRow({
               }
               {...filtering}
             />
+          ) : column.key === 'share' ? (
+            <ScrobbleShare count={track.scrobbles} most={most} />
           ) : column.key === 'position' ? (
             entry.position
           ) : (
@@ -218,10 +225,12 @@ function AlbumTrackRow({
  */
 function UnlistedNameRow({
   name,
+  most,
   columns,
   tracks,
 }: {
   name: AlbumUnlistedName
+  most: number
   columns: readonly Column[]
   tracks: LocalTracks
 }) {
@@ -250,6 +259,8 @@ function UnlistedNameRow({
             name.artistName
           ) : column.key === 'scrobbles' ? (
             formatCount(name.scrobbles)
+          ) : column.key === 'share' ? (
+            <ScrobbleShare count={name.scrobbles} most={most} />
           ) : column.key === 'duration' ? (
             <EmptyValue />
           ) : null}
@@ -312,6 +323,14 @@ export default function AlbumTracksTable({ album }: { album: AlbumDetail }) {
   })
   const loose =
     shown.length === ordered.length ? (unlisted.data?.names ?? []) : []
+  const most = ordered.reduce(
+    (maximum, { track }) => Math.max(maximum, track.scrobbles),
+    0,
+  )
+  const mostUnlisted = loose.reduce(
+    (maximum, name) => Math.max(maximum, name.scrobbles),
+    0,
+  )
   const tracks = useLocalTrackSelection(
     JSON.stringify([album.id, view.sortBy, view.direction]),
     [
@@ -345,7 +364,8 @@ export default function AlbumTracksTable({ album }: { album: AlbumDetail }) {
               <BrowseSelectVisible selection={tracks.selection} />
             </TableHead>
             {columns.map((column) => {
-              const active = view.sortBy === column.key
+              const key = column.key
+              const active = view.sortBy === key
               return (
                 <TableHead
                   key={column.key}
@@ -361,13 +381,17 @@ export default function AlbumTracksTable({ album }: { album: AlbumDetail }) {
                   }
                   resizer={widths.resizer(column.key)}
                 >
-                  <TableSortButton
-                    direction={active ? view.direction : undefined}
-                    aria-label={column.sortLabel}
-                    onClick={() => sort(column.key)}
-                  >
-                    {column.label}
-                  </TableSortButton>
+                  {key === 'share' ? (
+                    column.label
+                  ) : (
+                    <TableSortButton
+                      direction={active ? view.direction : undefined}
+                      aria-label={column.sortLabel}
+                      onClick={() => sort(key)}
+                    >
+                      {column.label}
+                    </TableSortButton>
+                  )}
                 </TableHead>
               )
             })}
@@ -381,6 +405,7 @@ export default function AlbumTracksTable({ album }: { album: AlbumDetail }) {
             <AlbumTrackRow
               key={`${entry.position}:${entry.track.id}`}
               entry={entry}
+              most={most}
               columns={columns}
               tracks={tracks}
               filtering={filtering}
@@ -404,6 +429,7 @@ export default function AlbumTracksTable({ album }: { album: AlbumDetail }) {
             <UnlistedNameRow
               key={JSON.stringify([name.artistKey, name.trackKey])}
               name={name}
+              most={mostUnlisted}
               columns={columns}
               tracks={tracks}
             />

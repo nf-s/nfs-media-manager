@@ -130,7 +130,7 @@ beforeAll(async () => {
   await databaseClient
     .insert(schema.libraryTrack)
     .values([
-      { mediaItemId: 'track', albumMediaItemId: 'one' },
+      { mediaItemId: 'track', albumMediaItemId: 'one', scrobbleCount: 12 },
       { mediaItemId: 'track-two', albumMediaItemId: 'one' },
       { mediaItemId: 'track-other' },
     ])
@@ -269,6 +269,11 @@ describe('creator directories and related library items', () => {
   })
 
   it('counts credited tracks and distinct credited albums reached through playlists', async () => {
+    expect(await getArtist('dual')).toMatchObject({
+      trackCount: 2,
+      heardTrackCount: 1,
+    })
+    expect((await getArtist('music')).heardTrackCount).toBe(0)
     expect(
       await listArtistAlbums(
         'dual',

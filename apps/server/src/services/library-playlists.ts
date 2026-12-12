@@ -680,12 +680,19 @@ export async function listLibraryPlaylistEntries(
   const playlist = await readPlaylist(id)
   requireEntries(playlist)
   const offset = (query.page - 1) * query.size
+  const measureTracks = playlist.library === 'tracks' && query.page === 1
   const rows = await db
     .select({
       id: libraryPlaylistEntry.id,
       addedAt: libraryPlaylistEntry.addedAt,
       mediaItemId: libraryPlaylistEntry.mediaItemId,
       subscriptionItemId: libraryPlaylistEntry.subscriptionItemId,
+      ...(measureTracks && {
+        maxScrobbles: sql<number>`(select coalesce(max(lt.scrobble_count), 0)
+          from library_playlist_entry e
+          join library_track lt on lt.media_item_id = e.media_item_id
+          where ${listedEntry(id)})`,
+      }),
     })
     .from(libraryPlaylistEntry)
     .where(
@@ -721,6 +728,7 @@ export async function listLibraryPlaylistEntries(
     case 'tracks':
       return {
         library: 'tracks',
+        ...(measureTracks && { maxScrobbles: page[0]?.maxScrobbles ?? 0 }),
         items: entriesWith(page, await loadTracks(ids), offset),
         ...slice,
       }

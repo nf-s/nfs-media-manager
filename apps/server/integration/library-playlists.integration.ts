@@ -422,6 +422,9 @@ describe('library playlists', () => {
     ]
     expect(await entryIds(playlist.id)).toEqual(order)
     expect((await getLibraryPlaylist(playlist.id)).repeatCount).toBe(3)
+    expect(
+      await listLibraryPlaylistEntries(playlist.id, { page: 1, size: 1 }),
+    ).toMatchObject({ maxScrobbles: 4, hasMore: true })
 
     const repeats = await removeLibraryPlaylistEntries(playlist.id, {
       repeats: true,

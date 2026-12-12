@@ -47,6 +47,7 @@ import {
   artist,
   catalogObservation,
   film,
+  libraryTrack,
   mediaCredit,
   mediaItem,
 } from '@/schemas/db'
@@ -173,6 +174,7 @@ export async function getArtist(
       id: mediaItem.id,
       mediaType: mediaItem.mediaType,
       inLibrary: mediaItem.inLibrary,
+      scrobbleCount: libraryTrack.scrobbleCount,
     })
     .as(artistCreditItems(id))
   const [summary] = await db
@@ -182,6 +184,7 @@ export async function getArtist(
       inLibrary: sql<boolean>`(${artistFamilyAdded(artistId)} or coalesce(bool_or(${credits.inLibrary}), false))`,
       albumCount: sql<number>`count(*) filter (where ${credits.mediaType} = 'album' and ${credits.inLibrary})::int`,
       trackCount: sql<number>`count(*) filter (where ${credits.mediaType} = 'track' and ${credits.inLibrary})::int`,
+      heardTrackCount: sql<number>`count(*) filter (where ${credits.inLibrary} and ${credits.scrobbleCount} > 0)::int`,
       outsideTrackCount: sql<number>`count(*) filter (where ${credits.mediaType} = 'track' and not ${credits.inLibrary})::int`,
       playlistCount: artistAppearancePlaylistCount(
         id,
