@@ -59,19 +59,6 @@ export const orderedTrackMatchBrowseFields = orderFields(
 
 export const TrackBrowsePageSchema = BrowsePageSliceSchema(TrackListItemSchema)
 
-/** Keep the page's membership, including its explicit choice of recording groups. */
-export function mostPlayedTrackParams(
-  params: URLSearchParams,
-  sortBy: 'scrobbles' | 'listeningScrobbles' = 'scrobbles',
-) {
-  const top = new URLSearchParams(params)
-  top.set('sortBy', sortBy)
-  top.set('direction', 'desc')
-  top.set('page', '1')
-  top.set('size', '1')
-  return top
-}
-
 /** Only for whole sets. A row without a count has no meter. */
 export function maximumTrackScrobbles<T>(
   rows: readonly T[],

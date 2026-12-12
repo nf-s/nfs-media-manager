@@ -186,6 +186,51 @@ test('Share compares tracks across pages and keeps the filtered recording groups
     size: '1',
     page: '1',
   })
+
+  for (const view of ['grid', 'list']) {
+    await page.goto(
+      `/tracks?q=Synthetic&sortBy=scrobbles&direction=desc&groupRecordings=true&view=${view}&density=standard`,
+    )
+    const item = page
+      .locator(
+        view === 'grid'
+          ? '.ds-card[data-item-index]'
+          : '.ds-row[data-item-index]',
+      )
+      .first()
+    await expect(item).toBeVisible()
+    const meter = item.getByRole('meter')
+    if (view === 'list' && (page.viewportSize()?.width ?? 0) <= 375) {
+      await expect(meter).toBeHidden()
+      continue
+    }
+    await expect(meter).toHaveAttribute(
+      'aria-valuetext',
+      '28 scrobbles, most played track 28',
+    )
+    const dimensions = await meter.evaluate((bar) => {
+      const value = bar.closest('[data-meter]')
+      const row = bar.closest('.ds-card, .ds-row')
+      if (!value || !row) throw new Error('Missing meter container')
+      const measure = () => {
+        const { width, height } = row.getBoundingClientRect()
+        return { width, height, text: row.textContent }
+      }
+      const covered = bar.getBoundingClientRect().width
+      const available = value.getBoundingClientRect().width
+      const withBar = measure()
+      const next = bar.nextSibling
+      bar.remove()
+      value.removeAttribute('data-meter')
+      const withoutBar = measure()
+      value.setAttribute('data-meter', '')
+      value.insertBefore(bar, next)
+      return { covered, available, withBar, withoutBar }
+    })
+    expect(dimensions.covered).toBeGreaterThan(0)
+    expect(dimensions.covered).toBe(dimensions.available)
+    expect(dimensions.withBar).toEqual(dimensions.withoutBar)
+  }
 })
 
 test('voice search shows microphone permission on the action and preserves the input', async ({

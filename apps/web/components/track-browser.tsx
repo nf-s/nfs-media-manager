@@ -110,8 +110,7 @@ import {
 import { clientCacheStaleTime } from '@/utils/query-cache'
 import { useConfig } from './providers'
 import {
-  browseNetwork,
-  requestBrowsePage,
+  useBrowseScrobbleMaximum,
   useVirtualBrowse,
 } from '@/hooks/useVirtualBrowse'
 import { useRailSlot } from '@/hooks/useRailSlot'
@@ -123,9 +122,7 @@ import {
 import { embeddedScrollClass } from '@/utils/embedded-browse'
 import {
   orderedTrackBrowseFields,
-  mostPlayedTrackParams,
   maximumTrackScrobbles,
-  TrackBrowsePageSchema,
   defaultTrackColumns,
   trackColumnWidth,
   parseTrackFilters,
@@ -1197,37 +1194,21 @@ function TrackBrowse({
     showCardMeter && sortBy === listeningScrobblesKey
       ? listeningScrobblesKey
       : 'scrobbles'
-  const knownMaximum = similarSlots
-    ? maximumTrackScrobbles(similarSlots, ({ row }) => row.track[scaleKey])
-    : query.firstPage &&
-        (!query.firstPage.hasMore ||
-          (sortBy === scaleKey && direction === 'desc'))
-      ? maximumTrackScrobbles(query.firstPage.items, (track) => track[scaleKey])
-      : undefined
-  const topParams = mostPlayedTrackParams(params, scaleKey)
-  const top = useQuery({
-    queryKey: [collection, 'max-scrobbles', topParams.toString()],
-    enabled:
-      ready &&
-      showShare &&
-      !recommendations &&
-      knownMaximum === undefined &&
-      query.visiblePagesSettled &&
-      !query.isError &&
-      query.total > 0,
-    queryFn: ({ signal }) =>
-      requestBrowsePage(
-        apiBaseUrl,
-        'tracks',
-        topParams,
-        TrackBrowsePageSchema,
-        { signal },
-      ),
-    ...browseNetwork,
+  const browseMaximum = useBrowseScrobbleMaximum({
+    apiBaseUrl,
+    collection,
+    params,
+    ready,
+    enabled: showShare && !recommendations,
+    field: scaleKey,
+    itemSchema: TrackListItemSchema,
+    query,
+    read: (track) => track[scaleKey],
   })
-  const maxScrobbles = showShare
-    ? (knownMaximum ?? top.data?.items[0]?.[scaleKey])
-    : undefined
+  const maxScrobbles =
+    showShare && similarSlots
+      ? maximumTrackScrobbles(similarSlots, ({ row }) => row.track[scaleKey])
+      : browseMaximum
   const versionMaximum =
     !mobile && versions.page === 1 && !versions.nextPage
       ? maximumTrackScrobbles(versions.items, (track) => track.scrobbles)

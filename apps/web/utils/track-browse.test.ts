@@ -2,12 +2,12 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { BrowseFilter } from '@repo/schemas/browse'
 import { browseSuggestions } from './browse-suggestions'
+import { mostPlayedBrowseParams } from './virtual-browse'
 import {
   defaultTrackColumns,
   formatTrackDuration,
   loadTrackTitleMatches,
   maximumTrackScrobbles,
-  mostPlayedTrackParams,
   orderedTrackBrowseFields,
   orderedTrackMatchBrowseFields,
   parseTrackFilters,
@@ -27,7 +27,8 @@ test('the maximum uses one row of the same filtered catalogue and recording grou
     sortBy: 'title',
     direction: 'asc',
   })
-  const top = mostPlayedTrackParams(params)
+  const top = mostPlayedBrowseParams(params)
+  assert.ok(top)
   assert.equal(params.get('sortBy'), 'title')
   assert.deepEqual(Object.fromEntries(top), {
     ...Object.fromEntries(params),
@@ -48,7 +49,8 @@ test('period maxima use the selected period and skip rows with no measurement', 
     sortBy: 'listeningScrobbles',
     direction: 'asc',
   })
-  const top = mostPlayedTrackParams(params, 'listeningScrobbles')
+  const top = mostPlayedBrowseParams(params, 'listeningScrobbles')
+  assert.ok(top)
   assert.equal(top.get('sortBy'), 'listeningScrobbles')
   assert.equal(top.get('direction'), 'desc')
   assert.equal(top.get('listeningSort'), params.get('listeningSort'))
