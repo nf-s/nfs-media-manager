@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
-import type { PlaybackSyncInput, SavedPlayback } from '@repo/schemas/playback'
+import {
+  PlaybackSyncInputSchema,
+  type PlaybackSyncInput,
+  type SavedPlayback,
+} from '@repo/schemas/playback'
+import {
+  createSimilarTracksPlaybackSource,
+  restorePlaybackSource,
+} from './playback-source'
+import { EXPLORE_TRACKS_LIMIT, SIMILAR_TRACKS_LIMIT } from '@repo/schemas/tidal'
 import {
   releasePlaybackSession,
   syncPlaybackSession,
@@ -148,6 +157,44 @@ function fixture(t: TestContext, source: SavedPlayback['source'] = null) {
 function settle() {
   return new Promise<void>((resolve) => setImmediate(resolve))
 }
+
+test('an Explore radio session saves and restores more than one provider list', async (t) => {
+  const { state } = fixture(t).record
+  assert.ok(state)
+  for (const length of [SIMILAR_TRACKS_LIMIT + 1, EXPLORE_TRACKS_LIMIT]) {
+    const tracks = Array.from({ length }, (_, index) =>
+      track(String(index + 1).padStart(22, '0')),
+    )
+    const source = createSimilarTracksPlaybackSource('seed', tracks, 0, {
+      name: 'Explore',
+      href: '/tracks/seed?tab=similar&similarSource=explore',
+    })
+    const input = PlaybackSyncInputSchema.parse({
+      clientId: 'fixture-client',
+      clientName: 'Fixture browser',
+      revision: 1,
+      claim: false,
+      state: {
+        ...state,
+        source: {
+          ...source,
+          remaining: [[1, length]],
+          played: ['0:0'],
+          skipped: [],
+          exhausted: [],
+          upcoming: [],
+          history: [],
+        },
+      },
+    })
+    assert.ok(Buffer.byteLength(JSON.stringify(input)) < 2 * 1024 * 1024)
+    const saved = input.state?.source
+    assert.ok(saved)
+    const restored = restorePlaybackSource('http://localhost', saved)
+    assert.deepEqual(await restored.load(250), [tracks[250]])
+    assert.deepEqual(await restored.load(length - 1), [tracks.at(-1)])
+  }
+})
 
 test('a Connect queue edit starts its save before the browser can suspend timers', async (t) => {
   const { sync, writes, keepaliveWrites } = fixture(t)

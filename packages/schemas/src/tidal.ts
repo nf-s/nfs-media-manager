@@ -8,6 +8,7 @@ import {
   TIDAL_SIMILAR_TRACK_LIMIT,
 } from './tidal-limits'
 export {
+  EXPLORE_TRACKS_LIMIT,
   LASTFM_HOP_LIMIT,
   LASTFM_HOP_MIN_LISTS,
   LASTFM_SIMILAR_LIMIT,

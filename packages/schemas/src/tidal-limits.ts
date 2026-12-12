@@ -42,6 +42,13 @@ export const LASTFM_HOP_LIMIT = 100
  */
 export const LASTFM_HOP_MIN_LISTS = 3
 
+/** A captured Explore source merges both direct lists and every qualifying second hop. */
+export const EXPLORE_TRACKS_LIMIT =
+  TIDAL_SIMILAR_TRACK_LIMIT +
+  LASTFM_SIMILAR_LIMIT +
+  SIMILAR_HOP_BRANCHES * TIDAL_HOP_LIMIT +
+  Math.floor((SIMILAR_HOP_BRANCHES * LASTFM_HOP_LIMIT) / LASTFM_HOP_MIN_LISTS)
+
 /**
  * The most Explore rows one Match click looks up (SIMILAR-24): the paid step
  * of one Last.fm read (its first 100 positions), so a click spends at most
