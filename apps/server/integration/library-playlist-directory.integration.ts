@@ -727,9 +727,9 @@ describe('Playlists directory of a library', () => {
       [{ savedViewText: '8A', keyNotation: 'camelot' }, 1],
       [{ savedViewText: '8A', keyNotation: 'musical' }, 0],
       [{ savedViewText: 'Am', keyNotation: 'musical' }, 1],
-      [{ savedViewText: '2025-03-01', timeZone: 'UTC' }, 1],
-      [{ savedViewText: '2025-03-02', timeZone: 'Australia/Hobart' }, 1],
-      [{ savedViewText: '2025-03-01', timeZone: 'Australia/Hobart' }, 0],
+      [{ savedViewText: '1 Mar 2025', timeZone: 'UTC' }, 1],
+      [{ savedViewText: '2 Mar 2025', timeZone: 'Australia/Hobart' }, 1],
+      [{ savedViewText: '1 Mar 2025', timeZone: 'Australia/Hobart' }, 0],
     ]
     for (const [filters, count] of cases) {
       const result = await directory({ library: 'tracks', ...filters })
