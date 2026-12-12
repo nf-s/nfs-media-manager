@@ -64,7 +64,9 @@ test('Back into an entry another open tab made selects that tab and leaves this 
   await newTab(page)
   await open(page, '/albums?q=blue')
   await page.goBack()
-  await expect(page).toHaveURL(/\/search$/)
+  await at(page, '/search', 1)
+  await page.goBack()
+  await at(page, '/albums?sort=title', 0)
   await page.goBack()
   await expect(page).toHaveURL(/\/tracks\?q=rain$/)
   await expect(page.getByRole('tab', { selected: true })).toContainText('rain')
@@ -81,6 +83,8 @@ test('Back into an entry another open tab made selects that tab and leaves this 
       ],
     })
   await page.goForward()
+  await at(page, '/albums?sort=title', 0)
+  await page.goForward()
   await expect(page).toHaveURL(/\/search$/)
   await expect
     .poll(() => tabs(page))
@@ -88,7 +92,7 @@ test('Back into an entry another open tab made selects that tab and leaves this 
       active: 1,
       tabs: [
         {
-          href: '/tracks?q=rain',
+          href: '/albums?sort=title',
           browse: { tracks: 'q=rain', albums: 'sort=title' },
         },
         { href: '/search', browse: { albums: 'q=blue' } },
@@ -109,13 +113,18 @@ test('Back after a reload keeps each entry with the tab that made it', async ({
   await expect(page.getByRole('tab', { selected: true })).toContainText('Films')
   await page.evaluate('window.workspaceHistoryMarker = true')
   await page.goBack()
+  await at(page, '/search', 1)
+  // Tab 2 has stored the page before the next Back.
+  await expect
+    .poll(async () => (await tabs(page)).tabs[1]?.href)
+    .toBe('/search')
   await page.goBack()
-  await expect(page).toHaveURL(/\/tracks\?q=rain$/)
+  await expect(page).toHaveURL(/\/albums\?q=blue$/)
   await expect
     .poll(() => tabs(page))
     .toMatchObject({
       active: 0,
-      tabs: [{ href: '/tracks?q=rain' }, { href: '/search', browse: {} }],
+      tabs: [{ href: '/albums?q=blue' }, { href: '/search', browse: {} }],
     })
   await stillSameDocument(page)
 })
@@ -127,7 +136,6 @@ test('an entry replaced with the same address stays with the tab that made it', 
   await open(page, '/albums?q=blue')
   await page.evaluate("window.next.router.replace('/albums?q=blue')")
   await page.evaluate("history.replaceState(null, '', '/albums?q=blue')")
-  await open(page, '/films')
   await newTab(page)
   await page.goBack()
   await expect(page).toHaveURL(/\/albums\?q=blue$/)
@@ -164,7 +172,6 @@ test('Back between two tabs’ entries at the same address switches tabs', async
   page,
 }) => {
   await start(page, '/search')
-  await open(page, '/tracks?q=rain')
   await newTab(page)
   await expect(page.getByRole('tab', { selected: true })).toHaveText('Search')
   await page.goBack()
@@ -194,6 +201,32 @@ test('switching tabs keeps the app shell and loads no new document', async ({
       "document.querySelector('.app-shell')?.dataset.workspaceHistory",
     ),
   ).toBe('kept')
+  await stillSameDocument(page)
+})
+
+test('Back and Forward go through every page each tab showed, in order', async ({
+  page,
+}) => {
+  await start(page, '/tracks')
+  await open(page, '/tracks?q=rain')
+  await open(page, '/jobs')
+  await newTab(page)
+  await open(page, '/albums?q=blue')
+  const shown: [string, number][] = [
+    ['/tracks', 0],
+    ['/tracks?q=rain', 0],
+    ['/jobs', 0],
+    ['/search', 1],
+    ['/albums?q=blue', 1],
+  ]
+  for (const [href, active] of shown.slice(0, -1).reverse()) {
+    await page.goBack()
+    await at(page, href, active)
+  }
+  for (const [href, active] of shown.slice(1)) {
+    await page.goForward()
+    await at(page, href, active)
+  }
   await stillSameDocument(page)
 })
 

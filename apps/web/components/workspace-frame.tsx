@@ -353,30 +353,18 @@ export function WorkspaceFrame({
   }, [owner])
 
   function activate(tabs: WorkspaceTab[], tab: WorkspaceTab) {
-    // The switch replaces this entry, so it now belongs to the selected tab.
-    const entry = currentHistoryEntry()
-    const next = {
-      tabs,
-      activeId: tab.id,
-      entries: entry
-        ? recordHistoryEntry(
-            model.current.entries,
-            entry.key,
-            tab.id,
-            historyEntries(),
-          )
-        : model.current.entries,
-    }
+    const next = { tabs, activeId: tab.id, entries: model.current.entries }
     const inFlight = switching.current !== null
     switching.current = tab
     model.current = next
     const target = new URL(tab.href, window.location.origin)
     startTransition(() => {
-      // A switch starts a new inspector history boundary. Its Back and Close
-      // actions can reconstruct their path from the restored URL itself.
+      // A switch adds a history entry for the selected tab, so the page being
+      // left stays in Back. The entry starts a new inspector history boundary:
+      // its Back and Close actions reconstruct their path from the URL itself.
       if (target.pathname === window.location.pathname && !inFlight)
-        window.history.replaceState(null, '', tab.href)
-      else router.replace(tab.href, { scroll: false })
+        window.history.pushState(null, '', tab.href)
+      else router.push(tab.href, { scroll: false })
       rememberLibrary(tab.library)
       restored.current = tab
       publish(next)
