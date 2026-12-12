@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import Link from 'next/link'
 import { useQuery } from '@tanstack/react-query'
@@ -15,7 +15,7 @@ import {
 } from '@repo/schemas/job'
 import { Count, ProviderMark } from '@repo/ui/components/ds/pill'
 import { Status, type StatusState } from '@repo/ui/components/ds/status'
-import { ToolbarToggle } from '@repo/ui/components/ds/toolbar'
+import { ToolbarCount, ToolbarToggle } from '@repo/ui/components/ds/toolbar'
 import { Button } from '@repo/ui/components/ui/button'
 import { formatCount } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
@@ -150,18 +150,22 @@ export function JobsStatusControls({
   scope,
   disabled,
   total,
+  countLabel,
+  children,
 }: {
   summary: ReturnType<typeof useJobsSummary>
   scope: Record<string, string>
   disabled?: boolean
   total: number | undefined
+  countLabel: string
+  children: ReactNode
 }) {
   const { apiBaseUrl } = useConfig()
   const params = useSearchParams()
   const statuses = statusFilter(params)
   const active = statuses.length === 1 ? statuses[0] : undefined
   // The provider overview spans libraries and cannot see individual holds.
-  // Reuse the active table's count and skip the extra read on an idle queue.
+  // Reuse the active table's count. Only holds can change with time alone.
   const { queued, running, attention } = summary
   const filtered = Boolean(scope.providers || scope.q || scope.batchId)
   const readCounts = useQuery({
@@ -175,12 +179,16 @@ export function JobsStatusControls({
       )
     },
     enabled:
-      (active !== 'waiting' && Boolean(queued)) ||
+      ((filtered || active !== 'waiting') && Boolean(queued)) ||
       (filtered &&
         ((active !== 'running' && Boolean(running)) ||
           (active !== 'attention' && Boolean(attention)))),
-    refetchInterval: 60_000,
+    refetchInterval: (query) =>
+      queued && active !== 'waiting' && query.state.data?.queued !== 0
+        ? 60_000
+        : false,
   })
+  const scopedQueued = filtered && queued ? readCounts.data?.queued : queued
   const counts = {
     running: filtered && running ? readCounts.data?.running : running,
     waiting: queued ? readCounts.data?.waiting : queued,
@@ -206,6 +214,12 @@ export function JobsStatusControls({
         </ToolbarToggle>
       ))}
       <ProviderQueues queues={summary.queues} />
+      {children}
+      <ToolbarCount>
+        {scopedQueued
+          ? `${countLabel} · ${formatCount(scopedQueued)} queued`
+          : countLabel}
+      </ToolbarCount>
     </>
   )
 }

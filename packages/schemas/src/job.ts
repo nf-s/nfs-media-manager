@@ -146,6 +146,7 @@ export const JobCountQuerySchema = JobListQuerySchema.pick({
 
 /** Library activity already supplies Running and Needs attention without narrower filters. */
 export const JobCountsSchema = z.object({
+  queued: z.number().int().nonnegative().optional(),
   waiting: z.number().int().nonnegative(),
   running: z.number().int().nonnegative().optional(),
   attention: z.number().int().nonnegative().optional(),

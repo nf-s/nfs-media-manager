@@ -4323,6 +4323,7 @@ export async function countJobs(input: z.input<typeof JobCountQuerySchema>) {
   const queue = await waitingQueue()
   const [counts] = await db
     .select({
+      queued: sql<number>`count(*) filter (where ${scrapeJob.status} = 'queued')::int`,
       waiting: sql<number>`count(*) filter (where ${waitingJobs(queue)})::int`,
       running: sql<number>`count(*) filter (where ${scrapeJob.status} = 'running')::int`,
       attention: sql<number>`count(*) filter (where ${jobsNeedingAttention()})::int`,
@@ -4334,7 +4335,7 @@ export async function countJobs(input: z.input<typeof JobCountQuerySchema>) {
         jobListWhere(JobListQuerySchema.parse(scope)),
       ),
     )
-  return counts ?? { waiting: 0, running: 0, attention: 0 }
+  return counts ?? { queued: 0, waiting: 0, running: 0, attention: 0 }
 }
 
 export async function listJobs(

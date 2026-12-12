@@ -434,12 +434,28 @@ describe('why queued jobs wait', () => {
           statements = 0
           const counts = await countJobs({ ...filter, mediaType: 'album' })
           expect(statements).toBeLessThan(pageStatements)
-          expect(counts).toEqual({ waiting: 1, running: 1, attention: 1 })
-          for (const status of ['waiting', 'running', 'attention'] as const) {
+          expect(counts).toEqual({
+            queued: 1,
+            waiting: 1,
+            running: 1,
+            attention: 1,
+          })
+          for (const status of [
+            'queued',
+            'waiting',
+            'running',
+            'attention',
+          ] as const) {
             const scoped = await listJobs({ ...query, ...filter, status })
             expect(counts).toMatchObject({ [status]: scoped.totalCount })
           }
         }
+        expect(await countJobs({ mediaType: 'album', q: 'failed' })).toEqual({
+          queued: 0,
+          waiting: 0,
+          running: 0,
+          attention: 2,
+        })
       },
     )
     expect(network).not.toHaveBeenCalled()

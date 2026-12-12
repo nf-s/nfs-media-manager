@@ -93,6 +93,7 @@ import {
   providerListOptions,
 } from '@/utils/provider-health'
 import { DetailLink } from './detail-link'
+import { JobsStatusControls, type useJobsSummary } from './jobs-health'
 import {
   BatchIndicator,
   JobStatusIndicator,
@@ -208,18 +209,10 @@ function When({ value, now }: { value: string | null; now: Date }) {
 /** The System jobs list, or one provider's jobs when `provider` is set. */
 export function JobsTable({
   provider,
-  controls,
-  queued,
+  summary,
 }: {
   provider?: string
-  /** Toolbar controls after the search, such as the Jobs status toggles. */
-  controls?: (
-    disabled: boolean,
-    total: number | undefined,
-    scope: Record<string, string>,
-  ) => ReactNode
-  /** Queued jobs across the list, added to the count. */
-  queued?: number
+  summary?: ReturnType<typeof useJobsSummary>
 }) {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
@@ -984,35 +977,35 @@ export function JobsTable({
           }}
         />
         <div className="ops-toolbar-line">
-          {controls?.(
-            bulkPending,
-            jobs.hasTotal ? jobs.total : undefined,
-            scope,
-          )}
-          {!provider && (
-            <Select
-              aria-label="Library"
-              value={library ?? ''}
+          {summary ? (
+            <JobsStatusControls
+              summary={summary}
+              scope={scope}
               disabled={bulkPending}
-              onChange={(event) =>
-                setParams({
-                  mediaType: parseLibraryView(event.target.value) ?? '',
-                  page: '',
-                })
-              }
+              total={jobs.hasTotal ? jobs.total : undefined}
+              countLabel={countLabel}
             >
-              {libraryOptions.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </Select>
+              <Select
+                aria-label="Library"
+                value={library ?? ''}
+                disabled={bulkPending}
+                onChange={(event) =>
+                  setParams({
+                    mediaType: parseLibraryView(event.target.value) ?? '',
+                    page: '',
+                  })
+                }
+              >
+                {libraryOptions.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </Select>
+            </JobsStatusControls>
+          ) : (
+            <ToolbarCount>{countLabel}</ToolbarCount>
           )}
-          <ToolbarCount>
-            {queued
-              ? `${countLabel} · ${formatCount(queued)} queued`
-              : countLabel}
-          </ToolbarCount>
           {columns.controls && <ToolbarEnd>{columns.controls}</ToolbarEnd>}
         </div>
       </Toolbar>

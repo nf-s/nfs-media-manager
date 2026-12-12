@@ -52,18 +52,25 @@ test('Jobs counts held jobs by library and reuses the filtered table total', asy
   await page.route('**/api/v1/scrape/jobs/counts?*', (route) => {
     const params = new URL(route.request().url()).searchParams
     counts.push(params.toString())
-    const data = params.has('providers')
-      ? { waiting: 1, running: 1, attention: 1 }
-      : { waiting: 2 }
+    const data =
+      params.get('q') === 'none'
+        ? { queued: 0, waiting: 0, running: 0, attention: 0 }
+        : params.has('providers')
+          ? { queued: 1, waiting: 1, running: 1, attention: 1 }
+          : { waiting: 2 }
     return route.fulfill({
       json: { statusCode: 200, message: 'OK', data },
     })
   })
   await page.route('**/api/v1/scrape/jobs?*', (route) => {
-    const filtered = new URL(route.request().url()).searchParams.has(
-      'providers',
-    )
-    const items = (filtered ? ['first'] : ['first', 'second']).map((id) => ({
+    const params = new URL(route.request().url()).searchParams
+    const rows =
+      params.get('q') === 'none'
+        ? []
+        : params.has('providers')
+          ? ['first']
+          : ['first', 'second']
+    const items = rows.map((id) => ({
       ...queuedJob(id),
       options: { batchId: 'held' },
       waiting: {
@@ -114,6 +121,8 @@ test('Jobs counts held jobs by library and reuses the filtered table total', asy
   await waiting.click()
   await expect(waiting).toHaveAttribute('aria-pressed', 'true')
   await expect(waiting).toContainText('1')
+  const count = page.locator('.ops-toolbar-line [role="status"]')
+  await expect(count).toHaveText('1 job · 1 queued')
   expect(counts).toHaveLength(2)
   expect(Object.fromEntries(new URLSearchParams(counts[1]))).toEqual({
     mediaType: 'album',
@@ -121,6 +130,12 @@ test('Jobs counts held jobs by library and reuses the filtered table total', asy
     q: 'first',
     batchId: 'held',
   })
+  const search = page.getByPlaceholder('Search titles or providers')
+  await search.fill('none')
+  await expect(waiting).toContainText('0')
+  await expect(count).toHaveText('0 jobs')
+  await search.fill('first')
+  await expect(count).toHaveText('1 job · 1 queued')
 })
 
 test('System keeps the rail on Tracks and the Tags library in its own links', async ({
