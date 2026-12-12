@@ -69,7 +69,11 @@ import {
 import { useConfig } from './providers'
 import { useProviderDisplayName } from '@/hooks/useProviderDisplayName'
 import { fetchApiData } from '@/utils/api'
-import { useVirtualBrowse } from '@/hooks/useVirtualBrowse'
+import {
+  useBrowseScrobbleMaximum,
+  useVirtualBrowse,
+} from '@/hooks/useVirtualBrowse'
+import { scrobbleMeter } from './listening-meters'
 import { useBrowseFacets } from '@/hooks/useBrowseFacets'
 import { useRailSlot } from '@/hooks/useRailSlot'
 import { matchingTitleFilters } from '@/utils/browse-suggestions'
@@ -417,6 +421,29 @@ export default function ArtistBrowser() {
     itemSchema: ArtistSummarySchema,
   })
   const { total, slots, padTop, padBottom } = query
+  const periodCount = view === 'grid' && sortBy === listeningScrobblesKey
+  const showScrobbles =
+    (view === 'list' && !mobile) ||
+    (view === 'grid' &&
+      !compactCards &&
+      (periodCount ||
+        sortBy === 'albumCount' ||
+        sortBy === 'scrobbles' ||
+        !sortField ||
+        sortField.type === 'text'))
+  const readScrobbles = (item: ArtistSummary) =>
+    periodCount ? item.listeningScrobbles : item.scrobbleCount
+  const most = useBrowseScrobbleMaximum({
+    apiBaseUrl,
+    collection,
+    params,
+    query,
+    ready,
+    enabled: showScrobbles,
+    field: periodCount ? listeningScrobblesKey : 'scrobbles',
+    itemSchema: ArtistSummarySchema,
+    read: readScrobbles,
+  })
   const selection = useTableBrowseSelection('artists', params, query, view)
   const tableWidths = [
     rowSelectionWidth,
@@ -896,6 +923,7 @@ export default function ArtistBrowser() {
                     title={<CardTitle>{artistLink(item)}</CardTitle>}
                     by={country(item) || undefined}
                     meta={cardMeta(item)}
+                    meter={scrobbleMeter(readScrobbles(item), most, 'artist')}
                     tags={compactCards ? undefined : artistTags(item, 1)}
                   />
                 ) : (
@@ -927,6 +955,7 @@ export default function ArtistBrowser() {
                 item ? (
                   <ArtistListRow
                     key={item.id}
+                    meter={scrobbleMeter(item.scrobbleCount, most, 'artist')}
                     index={index}
                     selected={item.id === selectedId}
                     artist={item}

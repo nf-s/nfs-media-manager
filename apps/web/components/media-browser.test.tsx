@@ -149,6 +149,21 @@ async function render(
   }
 }
 
+test('album list scrobbles compare all returned albums, keeping the existing values', async () => {
+  const html = await render('album', 'view=list', [
+    { ...album, metadata: { browse: { scrobbles: 7 } } },
+    { ...edition, metadata: { browse: { scrobbles: 21 } } },
+  ])
+  assert.match(
+    html,
+    /role="meter"[^>]*aria-valuemax="21"[^>]*aria-valuenow="7"/,
+  )
+  assert.match(
+    html,
+    /role="meter"[^>]*aria-valuemax="21"[^>]*aria-valuenow="21"/,
+  )
+})
+
 test('Albums Table rows can be ticked for a merge, with the title pinned after the selection', async () => {
   const html = await render('album', 'view=table', [album])
   assert.match(

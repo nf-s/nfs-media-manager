@@ -3,6 +3,30 @@ import { clientQueryDefaults } from './query-cache'
 
 export const browsePageSize = 100
 
+/** The same filtered set, ordered by its displayed listening measure. A top-N
+ * list belongs to its original sort. Reordering it could select a different set. */
+export function mostPlayedBrowseParams(
+  params: URLSearchParams,
+  field = 'scrobbles',
+  total?: number,
+) {
+  const top = new URLSearchParams(params)
+  if (params.has('limitResults')) {
+    if (params.get('sortBy') !== field) return undefined
+    if (params.get('direction') === 'asc') {
+      if (!total) return undefined
+      top.set('page', String(total))
+      top.set('size', '1')
+      return top
+    }
+  }
+  top.set('sortBy', field)
+  top.set('direction', 'desc')
+  top.set('page', '1')
+  top.set('size', '1')
+  return top
+}
+
 /**
  * BROWSE-08: a Browse rows or count request ends. It answers, fails, or is
  * aborted after this long, so the load error with Retry, or Retry count,

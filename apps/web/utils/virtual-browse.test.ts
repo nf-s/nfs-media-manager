@@ -1,7 +1,29 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { QueryClient, QueryObserver } from '@tanstack/react-query'
-import { browsePageOptions, browseWindow } from './virtual-browse'
+import {
+  browsePageOptions,
+  browseWindow,
+  mostPlayedBrowseParams,
+} from './virtual-browse'
+
+test('a maximum preserves the listening period and never changes membership of a limited list', () => {
+  const params = new URLSearchParams({
+    listeningSort: 'month',
+    sortBy: 'title',
+    direction: 'asc',
+  })
+  const top = mostPlayedBrowseParams(params, 'listeningScrobbles')
+  assert.equal(top?.get('listeningSort'), 'month')
+  assert.equal(top?.get('sortBy'), 'listeningScrobbles')
+  params.set('limitResults', '120')
+  assert.equal(mostPlayedBrowseParams(params, 'scrobbles'), undefined)
+  params.set('sortBy', 'scrobbles')
+  const last = mostPlayedBrowseParams(params, 'scrobbles', 115)
+  assert.equal(last?.get('page'), '115')
+  assert.equal(last?.get('direction'), 'asc')
+  assert.equal(last?.get('size'), '1')
+})
 
 const geometry = {
   total: 10003,

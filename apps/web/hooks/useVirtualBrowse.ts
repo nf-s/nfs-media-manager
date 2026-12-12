@@ -19,6 +19,7 @@ import {
   browsePageSize,
   browseRequestSignal,
   browseWindow,
+  mostPlayedBrowseParams,
   virtualPageOptions,
 } from '@/utils/virtual-browse'
 import { clientQueryDefaults } from '@/utils/query-cache'
@@ -125,6 +126,77 @@ export function requestBrowsePage<Schema extends z.ZodTypeAny>(
     schema,
     { signal: browseRequestSignal(signal), onAnswer },
   )
+}
+
+/** A relative meter must compare the entire matching set, including unloaded pages. */
+export function useBrowseScrobbleMaximum<Item extends z.ZodTypeAny>({
+  apiBaseUrl,
+  collection,
+  params,
+  ready,
+  enabled,
+  field,
+  itemSchema,
+  query,
+  read,
+}: Pick<
+  VirtualBrowseOptions,
+  'apiBaseUrl' | 'collection' | 'params' | 'enabled'
+> & {
+  ready: boolean
+  field: string
+  itemSchema: Item
+  query: {
+    firstPage?: { items: z.output<Item>[]; hasMore?: boolean }
+    isError: boolean
+    visiblePagesSettled: boolean
+    total: number
+    hasTotal: boolean
+  }
+  read: (item: z.output<Item>) => number | undefined
+}) {
+  const first = query.firstPage
+  const known =
+    enabled &&
+    first &&
+    (first.hasMore === false ||
+      (params.get('sortBy') === field && params.get('direction') === 'desc'))
+      ? first.items.reduce(
+          (most: number, item) => Math.max(most, read(item) ?? 0),
+          0,
+        )
+      : undefined
+  const top = mostPlayedBrowseParams(
+    params,
+    field,
+    query.hasTotal ? query.total : undefined,
+  )
+  const maximum = useQuery({
+    queryKey: [collection, 'max-scrobbles', top?.toString()],
+    enabled:
+      enabled &&
+      ready &&
+      Boolean(top) &&
+      known === undefined &&
+      query.visiblePagesSettled &&
+      !query.isError &&
+      query.total > 0,
+    queryFn: top
+      ? async ({ signal }) => {
+          const page = await requestBrowsePage(
+            apiBaseUrl,
+            collection,
+            top,
+            BrowsePageSliceSchema(itemSchema),
+            { signal },
+          )
+          const item = page.items[0]
+          return item ? (read(item) ?? null) : null
+        }
+      : skipToken,
+    ...browseNetwork,
+  })
+  return enabled ? (known ?? maximum.data ?? undefined) : undefined
 }
 
 const RequestErrorSchema = z.object({ message: z.string().min(1) })

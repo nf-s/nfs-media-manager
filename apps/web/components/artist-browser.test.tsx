@@ -158,6 +158,21 @@ test('Artists grid uses clean round artwork cards with a meta line and tags', as
   assert.match(sorted, /<span>Added 2026-03-0[12]<\/span>/)
 })
 
+test('the artist card meter uses the loaded result only when it covers the whole set', async () => {
+  const grid = await render('view=grid', 1)
+  assert.match(
+    grid,
+    /role="meter"[^>]*aria-valuemax="1234"[^>]*aria-valuenow="1234"/,
+  )
+  assert.match(grid, /1,234 scrobbles/)
+  assert.match(grid, /title="Tag: Jazz"/)
+  assert.doesNotMatch(await render('view=grid', 250), /role="meter"/)
+  assert.doesNotMatch(
+    await render('view=grid&sortBy=createdAt&direction=desc', 1),
+    /role="meter"/,
+  )
+})
+
 test('Artists Browse shows the selected provider shortcut in Grid, List and Table', async () => {
   const item = ArtistSummarySchema.parse({
     ...artist,

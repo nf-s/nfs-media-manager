@@ -1334,7 +1334,7 @@ test('the artist Overview draws albums, top tracks and latest mixes with the Bro
   assert.match(
     albums,
     new RegExp(
-      `<div class="ds-grid"[^>]*style="[^"]*grid-template-columns:repeat\\(${columns}, minmax\\(0, 1fr\\)\\)[^"]*"[^>]*><article class="ds-card" data-item-index="0">`,
+      `<div class="ds-grid"[^>]*style="[^"]*grid-template-columns:repeat\\(${columns}, minmax\\(0, 1fr\\)\\)[^"]*"[^>]*><article class="ds-card" data-meter="" data-item-index="0">`,
     ),
   )
   assert.match(
@@ -1351,6 +1351,7 @@ test('the artist Overview draws albums, top tracks and latest mixes with the Bro
     albums,
     /<span class="ds-card-meta"><span>2020 · 12 scrobbles<\/span><span class="ds-empty-value">/,
   )
+  assert.match(albums, /aria-valuetext="12 scrobbles, most played album 12"/)
   assert.match(
     albums,
     /data-workspace-href="\/albums\?filters=[^"]*house[^"]*"[^>]*title="Tag: House"/,

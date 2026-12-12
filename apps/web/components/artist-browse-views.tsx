@@ -35,6 +35,7 @@ export function ArtistTitleLink({
  */
 export function ArtistListRow({
   artist,
+  meter,
   by,
   play,
   tags,
@@ -44,6 +45,7 @@ export function ArtistListRow({
 }: {
   artist: Pick<ArtistSummary, 'id' | 'name' | 'artworkUrl' | 'albumCount'> &
     Partial<Pick<ArtistSummary, 'scrobbleCount' | 'listeningMonths'>>
+  meter?: ReactNode
   by: ReactNode
   /** The row's controls; Artists Browse has its provider links here. */
   play?: ReactNode
@@ -77,7 +79,7 @@ export function ArtistListRow({
       meta={
         <>
           <RowValue kind="num">{formatCount(artist.albumCount)}</RowValue>
-          <RowValue kind="num">
+          <RowValue kind="num" meter={meter}>
             {artist.scrobbleCount === undefined ? (
               <EmptyValue />
             ) : (

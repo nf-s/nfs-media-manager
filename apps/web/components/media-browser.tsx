@@ -113,9 +113,11 @@ import { useConfig } from './providers'
 import { usePlayback } from './playback-provider'
 import { fetchApiData } from '@/utils/api'
 import {
+  useBrowseScrobbleMaximum,
   useInLibraryBrowseCount,
   useVirtualBrowse,
 } from '@/hooks/useVirtualBrowse'
+import { scrobbleMeter } from './listening-meters'
 import {
   useEmbeddedBrowse,
   usePageBrowse,
@@ -252,9 +254,8 @@ import {
 
 type MediaItem = AlbumListItem | FilmListItem
 
-const PageSchema = PaginatedDataSchema(
-  z.union([AlbumListItemSchema, FilmListItemSchema]),
-)
+const MediaItemSchema = z.union([AlbumListItemSchema, FilmListItemSchema])
+const PageSchema = PaginatedDataSchema(MediaItemSchema)
 const ratingsMinColumnWidth = 40
 const ratingsSelectionWidth = 32
 
@@ -1418,6 +1419,30 @@ function MediaBrowse({
     sortField?.rating || (ratings && sortBy === 'ratingImdbPersonal')
       ? sortField
       : fields.find((field) => field.key === mediaHeadlineRatingKey[mediaType])
+  const metric = view === 'grid' ? sortBy : listNumberField?.key
+  const showScrobbles =
+    mediaType === 'album' &&
+    (metric === 'scrobbles' ||
+      metric === 'scrobblesLast1y' ||
+      metric === 'scrobblesLast5y' ||
+      metric === 'listeningScrobbles') &&
+    ((view === 'list' && !grid.mobile) ||
+      (view === 'grid' && !compactCards && details.includes('sort')))
+  function readScrobbles(item: MediaItem) {
+    const count = metric && getBrowseValues(item)[metric]
+    return typeof count === 'number' ? count : undefined
+  }
+  const most = useBrowseScrobbleMaximum({
+    apiBaseUrl,
+    collection,
+    params,
+    query,
+    ready,
+    enabled: ranked && showScrobbles,
+    field: metric ?? 'scrobbles',
+    itemSchema: MediaItemSchema,
+    read: readScrobbles,
+  })
   function listMeta(item: MediaItem) {
     const values = getBrowseValues(item)
     const number = listNumberField ? values[listNumberField.key] : undefined
@@ -1428,7 +1453,14 @@ function MediaBrowse({
           <RowValue kind="rating">{ratingValue(item, 'score')}</RowValue>
         )}
         <RowValue kind="rating">{shownRating(item)}</RowValue>
-        <RowValue kind="num">
+        <RowValue
+          kind="num"
+          meter={scrobbleMeter(
+            typeof number === 'number' ? number : undefined,
+            most,
+            'album',
+          )}
+        >
           {listNumberField && ratings ? (
             renderValue(item, listNumberField)
           ) : listNumberField && typeof number === 'number' ? (
@@ -2026,6 +2058,10 @@ function MediaBrowse({
                           play={browseActions(item, index, 'tile')}
                           by={creators(item) ?? <EmptyValue />}
                           meta={cardMeta(item)}
+                          meter={
+                            showScrobbles &&
+                            scrobbleMeter(readScrobbles(item), most, 'album')
+                          }
                           tags={
                             showTags ? (
                               <BrowseTagBadges

@@ -94,6 +94,7 @@ export function MediaCard({
   play,
   by,
   meta,
+  meter,
   tags,
   selected,
   playing,
@@ -106,6 +107,7 @@ export function MediaCard({
   play: ReactNode
   by: ReactNode
   meta: ReactNode
+  meter?: ReactNode
   tags?: ReactNode
   selected?: boolean
   playing?: boolean
@@ -149,6 +151,7 @@ export function MediaCard({
       }
       by={by}
       meta={meta}
+      meter={meter}
       tags={tags}
     />
   )

@@ -111,7 +111,12 @@ import { libraryAddMenuItem, libraryItemMore } from './item-more'
 import { type ListeningTabLink, useScrobbleFigures } from './listening-stats'
 import { EmbeddedTrackBrowser } from './track-browser'
 import { ListeningTrend } from './listening-trend'
-import { ScrobbleShare, shareColumn, TracksHeard } from './listening-meters'
+import {
+  ScrobbleShare,
+  scrobbleMeter,
+  shareColumn,
+  TracksHeard,
+} from './listening-meters'
 import { LibraryRecordChanges } from './library-changes'
 import { MetadataCoverage } from './metadata-coverage'
 import MetadataSourceControl from './metadata-source-control'
@@ -418,6 +423,10 @@ function ArtistMixes({ id, path }: { id: string; path: string }) {
  * scrobbles to Browse's year.
  */
 function OverviewAlbums({ albums }: { albums: AlbumListItem[] }) {
+  const most = albums.reduce(
+    (max, album) => Math.max(max, album.listeningScrobbles ?? 0),
+    0,
+  )
   const playback = usePlayback()
   const filtering = useDetailListFiltering('/albums')
   const [density] = useNestedGridDensity('album')
@@ -446,6 +455,7 @@ function OverviewAlbums({ albums }: { albums: AlbumListItem[] }) {
           return (
             <MediaCard
               key={album.id}
+              meter={scrobbleMeter(album.listeningScrobbles, most, 'album')}
               index={index}
               item={{
                 kind: 'album',
