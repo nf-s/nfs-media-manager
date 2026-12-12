@@ -41,7 +41,15 @@ const connection = {
 }
 const admin = new pg.Client({ ...connection, database: env.DATABASE_NAME })
 const pool = new pg.Pool({ ...connection, database })
-const databaseClient = drizzle(pool, { schema })
+let statements = 0
+const databaseClient = drizzle(pool, {
+  schema,
+  logger: {
+    logQuery() {
+      statements += 1
+    },
+  },
+})
 const network = vi.fn(() => {
   throw new Error('Network forbidden in job operation tests')
 })
@@ -367,6 +375,53 @@ describe('why queued jobs wait', () => {
         detail: 'Not in the jobs selected to run',
       },
     })
+  })
+
+  it('counts individual waiting jobs in the selected library without loading a page', async () => {
+    const { countJobs, listJobs } = await import('@/services/jobs')
+    const { withDispatchStatusReader } =
+      await import('@/services/dispatch-status')
+    await seedJob('allowed', 'fixture-selected', 'queued')
+    await seedJob('held', 'fixture-selected', 'queued')
+    await seedJob('album', 'fixture-paused', 'queued')
+    await seedJob('film', 'fixture-paused', 'queued', { mediaType: 'film' })
+
+    await withDispatchStatusReader(
+      async (provider) => ({
+        dispatch: {
+          provider,
+          paused: provider === 'fixture-paused',
+          allowedJobIds: provider === 'fixture-selected' ? ['allowed'] : null,
+          stopped: false,
+          failures: 0,
+          infrastructureFailures: 0,
+          slots: [],
+        },
+        worker: null,
+      }),
+      async () => {
+        const query = JobListQuerySchema.parse({
+          status: 'waiting',
+          mediaType: 'album',
+          size: 1,
+        })
+        statements = 0
+        const page = await listJobs(query)
+        const pageStatements = statements
+        statements = 0
+        const count = await countJobs(query)
+        expect(statements).toBeLessThan(pageStatements)
+        expect(page.totalCount).toBe(2)
+        expect(count.totalCount).toBe(page.totalCount)
+        expect(
+          await countJobs({ status: 'waiting', mediaType: 'film' }),
+        ).toEqual({ totalCount: 1 })
+        expect(await countJobs({ statuses: ['waiting'] })).toEqual({
+          totalCount: 3,
+        })
+      },
+    )
+    expect(network).not.toHaveBeenCalled()
   })
 
   it('normalizes task progress and leaves ordinary jobs without progress', async () => {

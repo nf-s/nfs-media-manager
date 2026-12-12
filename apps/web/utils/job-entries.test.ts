@@ -23,7 +23,6 @@ import {
   spotifyTrackSearchResult,
 } from './job-entries'
 import {
-  blockedQueuedJobs,
   isBlockingWait,
   providerQueueStatus,
   waitingLabel,
@@ -138,7 +137,7 @@ test('past times read as clock time today and a date before', () => {
   assert.equal(formatWhen('2026-11-15T09:05:00', now), '2026-11-15')
 })
 
-test('provider health counts blocked queues and providers needing the owner', () => {
+test('provider health identifies blocked queues and providers needing the owner', () => {
   const provider = ProviderOverviewItemSchema.parse({
     id: 'fixture',
     name: 'Fixture',
@@ -165,7 +164,6 @@ test('provider health counts blocked queues and providers needing the owner', ()
     queue: { state: 'idle', reason: null, until: null, detail: null },
     jobs: { queued: 0, running: 0, failed: 0, attention: 0 },
   })
-  assert.equal(blockedQueuedJobs([provider, idle]), 38)
   assert.equal(providerQueueStatus(provider, now).state, 'waiting')
   assert.match(providerQueueStatus(provider, now).label, /^Until /)
   assert.deepEqual(providerQueueStatus(idle, now), {

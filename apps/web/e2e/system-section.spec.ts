@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { queuedJob } from './fixtures/jobs'
 
 /** Counts as large as a busy library's, so the controls that show them are wide. */
 async function busyActivity(page: Page) {
@@ -20,6 +21,111 @@ async function busyActivity(page: Page) {
     }),
   )
 }
+
+test('Jobs counts held jobs by library and reuses the filtered table total', async ({
+  page,
+}) => {
+  const counts: string[] = []
+  await page.route('**/api/v1/scrape/jobs/activity', (route) =>
+    route.fulfill({
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: {
+          queued: 3,
+          running: 0,
+          failed: 0,
+          imports: 0,
+          completed: 0,
+          completedImports: 0,
+          libraries: ['album', 'film'].map((mediaType) => ({
+            mediaType,
+            queued: mediaType === 'album' ? 3 : 0,
+            running: 0,
+            failed: 0,
+            imports: 0,
+          })),
+        },
+      },
+    }),
+  )
+  await page.route('**/api/v1/scrape/jobs/count?*', (route) => {
+    const params = new URL(route.request().url()).searchParams
+    counts.push(`${params.get('mediaType')}:${params.get('status')}`)
+    return route.fulfill({
+      json: { statusCode: 200, message: 'OK', data: { totalCount: 2 } },
+    })
+  })
+  await page.route('**/api/v1/scrape/jobs?*', (route) => {
+    const items = ['first', 'second'].map((id) => ({
+      ...queuedJob(id),
+      options: { batchId: 'held' },
+      waiting: {
+        reason: 'paused',
+        until: null,
+        detail: 'Not in the jobs selected to run',
+      },
+    }))
+    return route.fulfill({
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: {
+          items,
+          totalCount: items.length,
+          page: 1,
+          size: 25,
+          pageCount: 1,
+        },
+      },
+    })
+  })
+  const waiting = page.getByRole('button', { name: /^Waiting/ })
+  await page.goto('/jobs?mediaType=album')
+  await expect(waiting).toContainText('2')
+  expect(counts).toEqual(['album:waiting'])
+  await waiting.click()
+  await expect(waiting).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.locator('.ops-toolbar-line [role="status"]')).toContainText(
+    '2 jobs · 3 queued',
+  )
+  await page.reload()
+  await expect(waiting).toContainText('2')
+  await page.goto('/jobs?mediaType=film')
+  await expect(waiting).toContainText('0')
+  expect(counts).toEqual(['album:waiting'])
+})
+
+test('System keeps the rail on Tracks and the Tags library in its own links', async ({
+  page,
+}) => {
+  await page.goto('/tracks')
+  const rail = page.locator('select.ds-library:visible')
+  await expect(rail).toHaveValue('track')
+  await page.getByRole('link', { name: 'System', exact: true }).click()
+  await expect(
+    page.locator('.ops-toolbar-line select[aria-label="Library"]'),
+  ).toHaveValue('track')
+  const system = page.getByRole('navigation', { name: 'System', exact: true })
+  const tags = system.getByRole('link', { name: 'Tags', exact: true })
+  await expect(tags).toHaveAttribute('href', '/tags?mediaType=album')
+  await tags.click()
+  const library = page.locator(
+    'select[aria-label="Library"]:not(.ds-library):visible',
+  )
+  await expect(library).toHaveValue('album')
+  await library.selectOption('film')
+  const nav = page.getByRole('navigation', { name: 'Tags navigation' })
+  const all = nav.getByRole('link', { name: 'All', exact: true })
+  await expect(all).toHaveAttribute('href', '/tags/all?mediaType=film')
+  await all.click()
+  await expect(library).toHaveValue('film')
+  await expect(rail).toHaveValue('track')
+  await expect(system.getByRole('link', { name: 'Jobs' })).toHaveAttribute(
+    'href',
+    '/jobs?mediaType=film',
+  )
+})
 
 test('the System count stays on the System icon in a short bottom bar', async ({
   page,

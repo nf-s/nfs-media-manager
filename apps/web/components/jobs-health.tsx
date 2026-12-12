@@ -6,6 +6,7 @@ import Link from 'next/link'
 import { useQuery } from '@tanstack/react-query'
 import { useSearchParams } from 'next/navigation'
 import { Layers } from 'lucide-react'
+import { BrowseCountSchema } from '@repo/schemas/browse'
 import type { ProviderOverviewItem } from '@repo/schemas/provider'
 import {
   JobActivitySchema,
@@ -23,7 +24,6 @@ import { parseLibraryView } from '@/utils/media-scope'
 import { providerLogoUrl } from '@/utils/provider-logos'
 import { providerCountScope } from '@/utils/system-section'
 import {
-  blockedQueuedJobs,
   providerOverviewOptions,
   providerQueueStatus,
 } from '@/utils/provider-health'
@@ -133,11 +133,10 @@ export function useJobsSummary() {
     ? activity.data?.libraries.find((entry) => entry.mediaType === library)
     : activity.data
   const providers = scopedProviders(overview.data?.providers ?? [], scope)
-  const blocked = overview.data ? blockedQueuedJobs(providers) : undefined
   return {
+    library,
     queued: counts?.queued,
     running: counts?.running,
-    waiting: library === 'track' && blocked ? counts?.queued : blocked,
     attention: counts?.failed,
     queues: providerQueues(providers),
   }
@@ -150,15 +149,37 @@ export function useJobsSummary() {
 export function JobsStatusControls({
   summary,
   disabled,
+  total,
 }: {
   summary: ReturnType<typeof useJobsSummary>
   disabled?: boolean
+  total: number | undefined
 }) {
+  const { apiBaseUrl } = useConfig()
   const params = useSearchParams()
   const statuses = statusFilter(params)
+  const active = statuses.length === 1 ? statuses[0] : undefined
+  // The provider overview spans libraries and cannot see individual holds.
+  // Reuse the active table's count and skip the extra read on an idle queue.
+  const { library, queued } = summary
+  const waiting = useQuery({
+    queryKey: ['jobs', 'waiting-count', library],
+    queryFn: ({ signal }) => {
+      const filters = new URLSearchParams({ status: 'waiting' })
+      if (library) filters.set('mediaType', library)
+      return fetchApiData(
+        apiBaseUrl,
+        `/api/v1/scrape/jobs/count?${filters}`,
+        BrowseCountSchema,
+        { signal },
+      )
+    },
+    enabled: active !== 'waiting' && Boolean(queued),
+    refetchInterval: 60_000,
+  })
   const counts = {
     running: summary.running,
-    waiting: summary.waiting,
+    waiting: queued ? waiting.data?.totalCount : queued,
     attention: summary.attention,
   }
   return (
@@ -167,8 +188,8 @@ export function JobsStatusControls({
         <ToolbarToggle
           key={toggle.status}
           icon={null}
-          pressed={statuses.length === 1 && statuses[0] === toggle.status}
-          count={counts[toggle.status]}
+          pressed={active === toggle.status}
+          count={active === toggle.status ? total : counts[toggle.status]}
           disabled={disabled}
           onPressedChange={(pressed) =>
             replaceWorkspaceUrl(

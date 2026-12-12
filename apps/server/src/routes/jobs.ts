@@ -1,5 +1,6 @@
 import { createRoute, type OpenAPIHono } from '@hono/zod-openapi'
 import { z } from 'zod'
+import { BrowseCountSchema } from '@repo/schemas/browse'
 import {
   CreateJobSchema,
   BulkRetryJobsSchema,
@@ -36,6 +37,7 @@ import { generateJsonResponse } from '@/lib/response'
 import {
   createJob,
   getJob,
+  countJobs,
   listJobs,
   getJobActivity,
   retryJob,
@@ -414,6 +416,28 @@ app.openapi(
     },
   }),
   async (c) => generateJsonResponse(c, await getJobActivity(), 200),
+)
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/count',
+    middleware: [authMiddleware()],
+    request: { query: JobListQuerySchema },
+    responses: {
+      200: {
+        description: 'Individual jobs matching the list filters',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(BrowseCountSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(c, await countJobs(c.req.valid('query')), 200),
 )
 app.openapi(
   createRoute({

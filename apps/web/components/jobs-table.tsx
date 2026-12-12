@@ -213,7 +213,7 @@ export function JobsTable({
 }: {
   provider?: string
   /** Toolbar controls after the search, such as the Jobs status toggles. */
-  controls?: (disabled: boolean) => ReactNode
+  controls?: (disabled: boolean, total: number | undefined) => ReactNode
   /** Queued jobs across the list, added to the count. */
   queued?: number
 }) {
@@ -977,7 +977,7 @@ export function JobsTable({
           }}
         />
         <div className="ops-toolbar-line">
-          {controls?.(bulkPending)}
+          {controls?.(bulkPending, jobs.hasTotal ? jobs.total : undefined)}
           {!provider && (
             <Select
               aria-label="Library"

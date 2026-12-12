@@ -61,16 +61,6 @@ export function isBlockingWait(reason: ProviderWaiting['reason'] | null) {
   return reason !== null && reason !== 'queued' && reason !== 'concurrency'
 }
 
-/** Queued jobs held back by a blocked provider. */
-export function blockedQueuedJobs(providers: readonly ProviderOverviewItem[]) {
-  return providers.reduce(
-    (total, provider) =>
-      total +
-      (isBlockingWait(provider.queue.reason) ? provider.jobs.queued : 0),
-    0,
-  )
-}
-
 /** One status for a provider's queue, in the shared vocabulary. */
 export function providerQueueStatus(
   provider: ProviderOverviewItem,

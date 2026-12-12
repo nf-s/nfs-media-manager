@@ -4295,15 +4295,25 @@ export async function loadListedJobs(ids: string[]): Promise<Job[]> {
   )
 }
 
-export async function listJobs(
-  input: z.input<typeof JobListQuerySchema> = {},
-): Promise<JobPage> {
-  const query = JobListQuerySchema.parse(input)
+async function countedJobs(query: JobListQuery) {
   const where = jobListWhere(query, await listedWaitingQueue(query))
   const [count] = await db
     .select({ count: sql<number>`count(*)::int` })
     .from(scrapeJob)
     .where(where)
+  return { where, totalCount: count?.count ?? 0 }
+}
+
+export async function countJobs(input: z.input<typeof JobListQuerySchema>) {
+  const { totalCount } = await countedJobs(JobListQuerySchema.parse(input))
+  return { totalCount }
+}
+
+export async function listJobs(
+  input: z.input<typeof JobListQuerySchema> = {},
+): Promise<JobPage> {
+  const query = JobListQuerySchema.parse(input)
+  const { where, totalCount } = await countedJobs(query)
   const sortField = await jobSortField(query)
   const order = query.direction === 'asc' ? asc : desc
   const page = await db
@@ -4318,10 +4328,10 @@ export async function listJobs(
     items: await withJobWaiting(
       await loadListedJobs(page.map((row) => row.id)),
     ),
-    totalCount: count?.count ?? 0,
+    totalCount,
     page: query.page,
     size: query.size,
-    pageCount: Math.ceil((count?.count ?? 0) / query.size),
+    pageCount: Math.ceil(totalCount / query.size),
   }
 }
 
