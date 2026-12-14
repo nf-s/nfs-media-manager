@@ -17,42 +17,36 @@ export type TrackMatchTarget =
       track: SearchTrack &
         Pick<TrackListItem, 'inLibrary' | 'spotifyTrackId' | 'spotifyMatch'>
       hasAlternate?: boolean
+      /** Keep the title shortcut outside the library, as in track details. */
       allowShadow?: boolean
       onMatched?: (id: string, automatic?: boolean) => void
     }
   | { suggestion: SpotifySearchSuggestion }
 
-/** Keep the manual search and its dialog together when the trigger moves. */
-export function TrackSpotifyMatchAction(
-  props: TrackMatchTarget & { children?: ReactNode },
-) {
+/** The title shortcut and More open the same search for this recording. */
+export function useTrackSpotifyMatch(props: TrackMatchTarget | undefined) {
   const [open, setOpen] = useState(false)
   if (
-    'track' in props &&
-    ((props.track.inLibrary === false && !props.allowShadow) ||
-      props.track.spotifyTrackId ||
-      props.track.spotifyMatch !== 'unmatched' ||
-      props.hasAlternate)
+    !props ||
+    ('track' in props &&
+      (props.track.spotifyTrackId ||
+        props.track.spotifyMatch !== 'unmatched' ||
+        props.hasAlternate))
   )
-    return props.children ?? null
+    return null
   const title = 'track' in props ? props.track.title : props.suggestion.title
   const label = `Match ${title} to Spotify`
   const close = () => setOpen(false)
-  return (
-    <>
-      {props.children ? (
-        <RowMenuActions
-          items={[
-            {
-              label: 'Find on Spotify',
-              icon: <Search className="ds-i" data-size="sm" aria-hidden />,
-              onSelect: () => setOpen(true),
-            },
-          ]}
-        >
-          {props.children}
-        </RowMenuActions>
-      ) : (
+  return {
+    menuItem: {
+      label: 'Match to Spotify',
+      icon: <Search className="ds-i" data-size="sm" aria-hidden />,
+      onSelect: () => setOpen(true),
+    },
+    icon:
+      'track' in props &&
+      props.track.inLibrary === false &&
+      !props.allowShadow ? null : (
         <Button
           type="button"
           variant="ghost"
@@ -68,41 +62,56 @@ export function TrackSpotifyMatchAction(
         >
           <Search className="ds-i" aria-hidden />
         </Button>
-      )}
-      {open &&
-        createPortal(
-          'track' in props ? (
-            <SpotifyTrackSearchReview
-              track={props.track}
-              searchMode="edit-query"
-              onClose={close}
-              onMatched={(id, automatic) => props.onMatched?.(id, automatic)}
-            />
-          ) : (
-            <SpotifyTrackSearchReview
-              suggestion={props.suggestion}
-              searchMode="edit-query"
-              onClose={close}
-            />
-          ),
-          document.body,
-        )}
+      ),
+    dialog:
+      open &&
+      createPortal(
+        'track' in props ? (
+          <SpotifyTrackSearchReview
+            track={props.track}
+            searchMode="edit-query"
+            onClose={close}
+            onMatched={(id, automatic) => props.onMatched?.(id, automatic)}
+          />
+        ) : (
+          <SpotifyTrackSearchReview
+            suggestion={props.suggestion}
+            searchMode="edit-query"
+            onClose={close}
+          />
+        ),
+        document.body,
+      ),
+  }
+}
+
+export function TrackSpotifyMatchAction(props: TrackMatchTarget) {
+  const match = useTrackSpotifyMatch(props)
+  return (
+    <>
+      {match?.icon}
+      {match?.dialog}
     </>
   )
 }
 
-/** A row shows the search beside its title or inside its play group's menu. */
-export function trackRowMatch(
+/** Keep manual search in More, with the title shortcut on wider rows and cards. */
+export function useTrackRowMatch(
   target: TrackMatchTarget | undefined,
-  phone: boolean,
+  phoneRow: boolean,
   play: ReactNode,
 ) {
-  return target && phone && play
-    ? {
-        icon: null,
-        play: (
-          <TrackSpotifyMatchAction {...target}>{play}</TrackSpotifyMatchAction>
-        ),
-      }
-    : { icon: target && <TrackSpotifyMatchAction {...target} />, play }
+  const match = useTrackSpotifyMatch(target)
+  if (!match) return { icon: null, play }
+  return {
+    icon: phoneRow && play ? null : match.icon,
+    play: (
+      <>
+        {play && (
+          <RowMenuActions items={[match.menuItem]}>{play}</RowMenuActions>
+        )}
+        {match.dialog}
+      </>
+    ),
+  }
 }

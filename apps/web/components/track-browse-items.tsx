@@ -68,7 +68,7 @@ type TrackBrowseItemProps = TrackBrowseFiltering & {
   track: TrackListItem
   /** The play group: Play, Add to queue and More. */
   play: ReactNode
-  /** Controls after the title, such as Find on Spotify. */
+  /** Controls after the title, such as the release versions toggle. */
   titleActions?: ReactNode
   selected?: boolean
   index?: number
@@ -126,6 +126,7 @@ export function TrackBrowseCard({
   return (
     <TrackCard
       track={track}
+      match={{ track }}
       index={index}
       selected={selected}
       compact={compact}

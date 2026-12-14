@@ -771,6 +771,35 @@ test('in grouped Tracks a row with no versions keeps the chevron space so titles
   )
 })
 
+test('More offers Match to Spotify only for unmatched tracks in Table, List and Grid', async () => {
+  const matched = TrackListItemSchema.parse({
+    ...track,
+    id: 'track-matched',
+    title: 'Matched Song',
+    spotifyTrackId: '1234567890ABCDEFGHIJK1',
+    spotifyMatch: 'spotify-search',
+  })
+  for (const view of ['table', 'list', 'grid']) {
+    const html = await renderTracks(`view=${view}`, { items: [track, matched] })
+    const menus = [
+      ...html.matchAll(
+        /role="menu" aria-label="More actions for ([^"]+)"[^>]*>(.*?)<\/div>/g,
+      ),
+    ]
+    assert.deepEqual(
+      menus.map(([, title, items]) => [
+        title,
+        items?.match(/Match to Spotify<\/button>/g)?.length ?? 0,
+      ]),
+      [
+        ['Example Song', 1],
+        ['Matched Song', 0],
+      ],
+      view,
+    )
+  }
+})
+
 test('Tracks rows, list rows and cards end the play group with More; outside the library it offers Add to library', async () => {
   const outside = TrackListItemSchema.parse({
     ...track,
@@ -793,7 +822,7 @@ test('Tracks rows, list rows and cards end the play group with More; outside the
     assert.match(html, /Add Paper Moons to queue/)
     assert.match(
       html,
-      /<div [^>]*role="menu" aria-label="More actions for Paper Moons"[^>]*><button type="button" role="menuitem" class="ds-menu-item"><svg[^>]*lucide-book-plus[^>]*>.*?<\/svg>Add to library<\/button><button type="button" role="menuitem" class="ds-menu-item"><svg[^>]*lucide-list-music[^>]*>.*?<\/svg>Add to playlist…<\/button><\/div>/,
+      /<div [^>]*role="menu" aria-label="More actions for Paper Moons"[^>]*><button type="button" role="menuitem" class="ds-menu-item"><svg[^>]*lucide-book-plus[^>]*>.*?<\/svg>Add to library<\/button><button type="button" role="menuitem" class="ds-menu-item"><svg[^>]*lucide-list-music[^>]*>.*?<\/svg>Add to playlist…<\/button><button [^>]*role="menuitem"[^>]*>.*?Match to Spotify<\/button><\/div>/,
     )
     assert.doesNotMatch(html, /ds-library-action|Add track to library/)
   }

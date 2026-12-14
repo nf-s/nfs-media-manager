@@ -12,7 +12,7 @@ import { EMPTY_VALUE, formatCount, formatDate } from '@repo/ui/lib/format'
 import { formatTrackDuration } from '@/utils/track-browse'
 import { usePhoneWidth } from '@/hooks/useGridDensity'
 import {
-  trackRowMatch,
+  useTrackRowMatch,
   type TrackMatchTarget,
 } from './track-spotify-match-action'
 import { ItemArt, ItemThumb } from './browse-items'
@@ -74,7 +74,7 @@ export function TrackTableTitle({
   disclosure,
   subtitle,
 }: TrackViewProps & { disclosure?: ReactNode; subtitle?: ReactNode }) {
-  const actions = trackRowMatch(match, usePhoneWidth(), play)
+  const actions = useTrackRowMatch(match, usePhoneWidth(), play)
   return (
     <span className="ds-cell-id">
       {disclosure}
@@ -140,7 +140,7 @@ export function TrackListRow({
   /** Attributes of the row itself, such as a keyboard highlight's id. */
   rowProps?: Omit<HTMLAttributes<HTMLDivElement>, 'title'>
 }) {
-  const actions = trackRowMatch(match, usePhoneWidth(), play)
+  const actions = useTrackRowMatch(match, usePhoneWidth(), play)
   return (
     <ListRow
       {...rowProps}
@@ -182,6 +182,7 @@ export function TrackCard({
   track,
   titleActions,
   play,
+  match,
   artists,
   tags,
   compact,
@@ -204,6 +205,7 @@ export function TrackCard({
   selected?: boolean
   index?: number
 }) {
+  const actions = useTrackRowMatch(match, false, play)
   return (
     <Card
       data-item-index={index}
@@ -215,15 +217,20 @@ export function TrackCard({
             src={track.artworkUrl}
             title={track.title}
             target={{ kind: 'track', id: track.id, view: track.detailView }}
-            overlay={play}
+            overlay={actions.play}
           />
         ) : (
-          <MediaArt kind="track" src={track.artworkUrl} overlay={play} />
+          <MediaArt
+            kind="track"
+            src={track.artworkUrl}
+            overlay={actions.play}
+          />
         )
       }
       title={
         <span className="ds-cell-id gap-[var(--ds-1)]">
           <CardTitle>{trackTitle(track)}</CardTitle>
+          {actions.icon}
           {titleActions}
         </span>
       }

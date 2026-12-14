@@ -15,7 +15,7 @@ import {
   type DetailMenuItem,
 } from './action-menu'
 import { providerRowActions } from './service-icon-links'
-import { trackRowMatch } from './track-spotify-match-action'
+import { useTrackRowMatch } from './track-spotify-match-action'
 
 function unexpected() {
   throw new Error('Rendering does not run menu actions')
@@ -77,8 +77,8 @@ test('a phone row keeps Play or Pause and More, with Queue first and service act
       ],
     },
   )
-  for (const playing of [false, true]) {
-    const match = trackRowMatch(
+  function Row({ playing }: { playing: boolean }) {
+    const match = useTrackRowMatch(
       {
         track: {
           title,
@@ -102,14 +102,17 @@ test('a phone row keeps Play or Pause and More, with Queue first and service act
       />,
     )
     assert.equal(match.icon, null)
-    const html = renderToStaticMarkup(match.play)
+    return match.play
+  }
+  for (const playing of [false, true]) {
+    const html = renderToStaticMarkup(<Row playing={playing} />)
     assert.deepEqual(names(html), [
       `${playing ? 'Pause' : 'Play'} ${title}`,
       `More actions for ${title}`,
     ])
     assert.match(
       html,
-      /data-sheet="".*Add to queue.*Add to playlist….*Open details.*Open on Spotify.*Find on Spotify/,
+      /data-sheet="".*Add to queue.*Add to playlist….*Open details.*Open on Spotify.*Match to Spotify/,
     )
     assert.match(
       html,

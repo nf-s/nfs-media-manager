@@ -85,7 +85,7 @@ import {
   useTrackTagEdits,
 } from './track-tag-editor'
 import { TrackSpotifySource } from './track-spotify-source'
-import { TrackSpotifyMatchAction } from './track-spotify-match-action'
+import { useTrackSpotifyMatch } from './track-spotify-match-action'
 import { TrackTidalSource } from './tidal-track-match'
 import { TrackSonovaultSource } from './sonovault-track-lookup'
 import TrackAlbums from './track-albums'
@@ -893,22 +893,21 @@ function TrackDetailContent({
         `/tracks/${encodeURIComponent(targetId)}${tab ? `?tab=${tab}` : ''}`,
       )
   }
+  const spotifyMatch = useTrackSpotifyMatch({
+    track: item,
+    allowShadow: true,
+    hasAlternate: Boolean(item.spotifyAlternate),
+    onMatched: (targetId, automatic) => {
+      if (targetId !== item.id)
+        openResolvedTrack(targetId, automatic ? 'sources' : undefined)
+    },
+  })
   return (
     <article className="dtl-detail">
       {stale && <CreatorDetailState stale retry={retry} subject="track" />}
       <TrackDetailHeader
         track={item}
-        titleAction={
-          <TrackSpotifyMatchAction
-            track={item}
-            allowShadow
-            hasAlternate={Boolean(item.spotifyAlternate)}
-            onMatched={(targetId, automatic) => {
-              if (targetId !== item.id)
-                openResolvedTrack(targetId, automatic ? 'sources' : undefined)
-            }}
-          />
-        }
+        titleAction={spotifyMatch?.icon}
         artistHref={(value) => filterHref({ field: 'artist', value })}
         album={
           albumAddition.name &&
@@ -941,6 +940,7 @@ function TrackDetailContent({
                 ...(item.listedInLibrary || library.addition
                   ? addToPlaylist.menuItems
                   : []),
+                ...(spotifyMatch ? [spotifyMatch.menuItem] : []),
                 ...(canMergeLastfmTrack(item)
                   ? [
                       {
@@ -954,6 +954,7 @@ function TrackDetailContent({
           </>
         }
       />
+      {spotifyMatch?.dialog}
       {merging && canMergeLastfmTrack(item) && (
         <TrackMergePanel
           key={item.id}

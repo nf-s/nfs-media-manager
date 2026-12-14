@@ -105,7 +105,7 @@ import { rowSelectionWidth } from './merge-bar'
 import { DestinationDialog } from './browse-add-to-playlist'
 import { useReportResult } from './result-line'
 import {
-  trackRowMatch,
+  useTrackSpotifyMatch,
   type TrackMatchTarget,
 } from './track-spotify-match-action'
 import type { SpotifySearchSuggestion } from './spotify-track-search'
@@ -1019,6 +1019,16 @@ export function SimilarTrack({
       external: true,
     })
   }
+  const manualMatch = useTrackSpotifyMatch(match)
+  const phoneRow = usePhoneWidth() && view !== 'grid'
+  // Explore's Match on Spotify queues a lookup. Keep its separate manual
+  // search beside the title, or under its original name in the phone sheet.
+  if (manualMatch && (!lookup || phoneRow))
+    menuItems.push(
+      lookup
+        ? { ...manualMatch.menuItem, label: 'Find on Spotify' }
+        : manualMatch.menuItem,
+    )
   const more =
     addition || ((inLibrary || playlistEntry) && detailId) || nativeEntryKey ? (
       <ItemMore
@@ -1038,15 +1048,13 @@ export function SimilarTrack({
     ) : (
       <RowMoreMenu title={title} items={menuItems} />
     )
-  const { icon: matchAction, play } = trackRowMatch(
-    match,
-    usePhoneWidth() && view !== 'grid',
+  const play = (
     <LibraryTrackPlayButton
       track={playbackTrack}
       place={view === 'grid' ? 'tile' : 'row'}
       source={playbackSource}
       more={more}
-    />,
+    />
   )
   const titleActions = (
     <>
@@ -1057,7 +1065,8 @@ export function SimilarTrack({
           playbackSource={createPlaybackSource}
         />
       )}
-      {matchAction}
+      {!phoneRow && manualMatch?.icon}
+      {manualMatch?.dialog}
       {choosing && detailId && (
         <DestinationDialog
           selection={{

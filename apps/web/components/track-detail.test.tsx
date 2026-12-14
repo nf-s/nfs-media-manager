@@ -299,6 +299,10 @@ test('unmatched Last.fm tracks show recorded metadata, listening and an actionab
   assert.doesNotMatch(html, /aria-label="Find album in library/)
   assert.match(
     html,
+    /role="menuitem"[^>]*><svg[^>]*lucide-search[^>]*>.*?<\/svg>Match to Spotify<\/button>/,
+  )
+  assert.match(
+    html,
     /data-workspace-label="Match to Spotify"[^>]*>Match to Spotify<\/button>/,
   )
   assert.match(
@@ -365,7 +369,7 @@ test('tracks with a Spotify match keep album metadata, playback and every source
   )
   for (const source of ['Last.fm', 'Spotify playlists', 'Liked Songs'])
     assert.ok(pillHref(html, source).length)
-  assert.doesNotMatch(html, /no Spotify match/)
+  assert.doesNotMatch(html, /no Spotify match|Match to Spotify/)
   // The Spotify logo, on the line under the facts.
   assert.match(
     html,
@@ -474,7 +478,7 @@ test('Sources offers Spotify search on uncovered tracks and opens a verified alt
   )
   assert.match(alternate, /Other Spotify version/)
   assert.match(alternate, /href="\/tracks\/alternate-recording\?tab=sources"/)
-  assert.doesNotMatch(alternate, />Search Spotify<\/button>/)
+  assert.doesNotMatch(alternate, />Search Spotify<\/button>|Match to Spotify/)
 })
 
 test('Spotify Sources opens the exact playback recording and its saved match evidence', () => {
@@ -630,7 +634,7 @@ test('unmatched Sources opens Spotify search when there are no saved candidates'
   })
   assert.match(empty, />No matches</)
   assert.match(empty, /aria-haspopup="dialog"[^>]*>Search Spotify<\/button>/)
-  assert.doesNotMatch(empty, /Match to Spotify/)
+  assert.doesNotMatch(empty, /aria-expanded="[^"]*">Match to Spotify<\/button>/)
 })
 
 test('unmatched Sources can open the search panel while a lookup runs', () => {
@@ -641,7 +645,10 @@ test('unmatched Sources can open the search panel while a lookup runs', () => {
   })
   assert.match(running, />Running</)
   assert.match(running, /aria-haspopup="dialog"[^>]*>Search Spotify<\/button>/)
-  assert.doesNotMatch(running, /Match to Spotify/)
+  assert.doesNotMatch(
+    running,
+    /aria-expanded="[^"]*">Match to Spotify<\/button>/,
+  )
 })
 
 test('album-derived Spotify IDs identify the stored track list that supplied them', () => {

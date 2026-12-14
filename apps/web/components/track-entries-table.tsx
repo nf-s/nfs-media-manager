@@ -69,7 +69,6 @@ import {
 } from './track-browse-items'
 import { TrackListHead } from './track-browse-views'
 import { ScrobbleShare, shareColumn } from './listening-meters'
-import { TrackSpotifyMatchAction } from './track-spotify-match-action'
 import {
   SecondaryCell,
   SecondaryColumnFilter,
@@ -391,12 +390,7 @@ function TrackEntryItem({
           entry.pendingState === 'not-sent' ? entry.pendingError : undefined
         }
         compact={compact}
-        titleActions={
-          <>
-            <TrackSpotifyMatchAction track={track} />
-            {trackTitleActions(track)}
-          </>
-        }
+        titleActions={trackTitleActions(track)}
         play={play}
         position={position}
         durationInByline={compact}

@@ -225,6 +225,50 @@ async function mockDirectResponseEvidence(page: Page, albumId: string) {
   }
 }
 
+test('Match to Spotify opens a prefilled search from the track menu in Table, List, Grid and details', async ({
+  page,
+  isMobile,
+}) => {
+  const searches = await blockTextSearch(page)
+  await page.route(`${searchPath}/${unmatchedTrackId}`, async (route) => {
+    if (route.request().method() === 'GET') return route.continue()
+    searches.push(route.request().url())
+    await route.abort()
+  })
+  const dialog = page.getByRole('dialog', { name: 'Spotify track search' })
+  async function openMatch() {
+    await page
+      .getByRole('menuitem', { name: 'Match to Spotify', exact: true })
+      .click()
+    await expect(page.getByRole('menu')).toBeHidden()
+    await expect(
+      dialog.getByRole('searchbox', { name: 'Search Spotify' }),
+    ).toHaveValue(/^Faraway Light /)
+    await dialog
+      .getByRole('button', { name: 'Close Spotify track search' })
+      .click()
+    await expect(dialog).toBeHidden()
+  }
+  const row = page.locator('[data-item-index]').filter({
+    has: page.locator(`[data-workspace-href="/tracks/${unmatchedTrackId}"]`),
+  })
+  for (const view of ['table', 'list', 'grid']) {
+    await page.goto(`/tracks?view=${view}&q=Faraway%20Light`)
+    if (!isMobile) await row.hover()
+    await row
+      .getByRole('button', { name: `More actions for ${trackTitle}` })
+      .click()
+    await openMatch()
+  }
+  await row.getByRole('link', { name: trackTitle, exact: true }).click()
+  const detail = page.getByRole('complementary', { name: 'Track details' })
+  await detail
+    .getByRole('button', { name: 'More actions', exact: true })
+    .click()
+  await openMatch()
+  expect(searches).toEqual([])
+})
+
 test('an interactive Spotify search shows candidates in the same request and confirms the selected recording', async ({
   page,
   isMobile,
@@ -437,7 +481,11 @@ test('a saved track offers manual Spotify matching in its row and opens the exac
     .click()
   await dialog.getByRole('button', { name: 'Confirm Spotify match' }).click()
   await expect(dialog).toBeHidden()
-  await expect(trackLink).toBeVisible()
+  // Closing the dialog precedes the Browse refresh that replaces the row.
+  await expect(trackLink).toHaveAttribute(
+    'data-workspace-href',
+    `/tracks/${matchedTrackId}`,
+  )
   await expectNoRowSearch(matchScope, trackTitle)
 
   const albumLink = page.getByRole('link', { name: albumTitle, exact: true })

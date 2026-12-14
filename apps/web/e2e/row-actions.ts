@@ -40,7 +40,7 @@ export async function rowSearch(row: Locator, title: string) {
   await expect(direct).toHaveCount(0)
   const menu = await openRowMore(row)
   await expect(menu).toHaveAccessibleName(`More actions for ${title}`)
-  return menu.getByRole('menuitem', { name: 'Find on Spotify', exact: true })
+  return menu.getByRole('menuitem', { name: 'Match to Spotify', exact: true })
 }
 
 export async function expectNoRowSearch(row: Locator, title: string) {

@@ -1974,6 +1974,28 @@ test('the Match on Spotify line reports the request beside a plain button', () =
   )
 })
 
+test('Explore keeps manual search beside the title when More already offers a lookup', () => {
+  const html = render(
+    <components.ExploreSimilarBody
+      tidal={neverReadTidal}
+      lastfm={lastfmSimilar()}
+      lookup={{
+        requesting: [],
+        failed: new Map(),
+        done: null,
+        onLookup: () => assert.fail('Rendering must not match'),
+      }}
+      readTidal={noRead}
+      readLastfm={noRead}
+      onShowTidal={() => assert.fail('Rendering must not switch')}
+      choice={null}
+    />,
+  )
+  assert.match(html, /aria-label="Match Other song to Spotify"/)
+  assert.match(html, /role="menuitem"[^>]*>Match on Spotify</)
+  assert.doesNotMatch(html, />Match to Spotify</)
+})
+
 test('an Explore row a click found nothing to look up for says so', () => {
   const idle: ExploreLookup = {
     requesting: [],

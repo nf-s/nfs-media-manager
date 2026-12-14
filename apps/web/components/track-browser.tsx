@@ -165,10 +165,7 @@ import {
   TrackBrowseTags,
   TrackBrowseValue,
 } from './track-browse-cells'
-import {
-  TrackSpotifyMatchAction,
-  trackRowMatch,
-} from './track-spotify-match-action'
+import { useTrackRowMatch } from './track-spotify-match-action'
 import {
   TrackBrowseFilterChips,
   TrackBrowseSearch,
@@ -333,7 +330,7 @@ export function TrackVersionTitle({
   providers?: readonly string[]
 }) {
   const phone = usePhoneWidth()
-  const match = trackRowMatch(
+  const match = useTrackRowMatch(
     { track },
     phone,
     <LibraryTrackPlayButton
@@ -1491,22 +1488,16 @@ function TrackBrowse({
     )
   }
 
-  function titleActions(
-    item: TrackListItem,
-    index: number | undefined,
-    grid = false,
-  ) {
+  function titleActions(item: TrackListItem, index: number | undefined) {
     return (
-      <>
-        {grid && <TrackSpotifyMatchAction track={item} />}
-        {item.recordingGroup && index !== undefined && (
-          <RecordingVersionsToggle
-            track={item}
-            index={index}
-            versions={versions}
-          />
-        )}
-      </>
+      item.recordingGroup &&
+      index !== undefined && (
+        <RecordingVersionsToggle
+          track={item}
+          index={index}
+          versions={versions}
+        />
+      )
     )
   }
 
@@ -2156,7 +2147,7 @@ function TrackBrowse({
                           index={index}
                           selected={item.id === selectedId}
                           compact={compactCards}
-                          titleActions={titleActions(item, index, true)}
+                          titleActions={titleActions(item, index)}
                           play={playPair(item, index, 'tile')}
                           sortedValue={gridSortValue(item)}
                           meter={gridMeter(item)}
