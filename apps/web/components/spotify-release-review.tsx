@@ -254,7 +254,7 @@ function ReleaseCandidate({
   )
 }
 
-function ReleaseReviewDialog({
+export function SpotifyReleaseReviewDialog({
   spotifyAlbumId,
   trackId,
   onSaved,
@@ -409,36 +409,51 @@ function ReleaseReviewDialog({
   )
 }
 
+export function SpotifyReleaseReviewButton({
+  label = 'Review matches',
+  accessibleLabel,
+  onReview,
+}: {
+  label?: string
+  accessibleLabel?: string
+  onReview: () => void
+}) {
+  return (
+    <Button
+      type="button"
+      size="xs"
+      aria-haspopup="dialog"
+      aria-label={accessibleLabel}
+      onClick={(event) => {
+        event.currentTarget.focus({ preventScroll: true })
+        onReview()
+      }}
+    >
+      {label}
+    </Button>
+  )
+}
+
 export function SpotifyReleaseReviewAction({
   spotifyAlbumId,
   trackId,
-  label = 'Review matches',
-  accessibleLabel,
+  label,
   onSaved,
 }: {
   spotifyAlbumId: string
   trackId?: string
   label?: string
-  accessibleLabel?: string
   onSaved?: (change: LibraryChange) => void
 }) {
   const [open, setOpen] = useState(false)
   return (
     <>
-      <Button
-        type="button"
-        size="xs"
-        aria-haspopup="dialog"
-        aria-label={accessibleLabel}
-        onClick={(event) => {
-          event.currentTarget.focus({ preventScroll: true })
-          setOpen(true)
-        }}
-      >
-        {label}
-      </Button>
+      <SpotifyReleaseReviewButton
+        label={label}
+        onReview={() => setOpen(true)}
+      />
       {open && (
-        <ReleaseReviewDialog
+        <SpotifyReleaseReviewDialog
           spotifyAlbumId={spotifyAlbumId}
           trackId={trackId}
           onSaved={(change) => onSaved?.(change)}

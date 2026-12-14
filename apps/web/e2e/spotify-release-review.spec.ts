@@ -212,7 +212,25 @@ test('reviews offline, requires a fresh explicit choice and shares Undo across t
               inLibrary: false,
             },
           ],
-          candidates: [chosen, protectedCandidate],
+          candidates: expectedTrackId
+            ? [chosen, protectedCandidate]
+            : [
+                {
+                  ...chosen,
+                  title: 'Catalog edition of the winter festival concert',
+                  artists: ['North Coast Chamber Orchestra', 'Festival Chorus'],
+                  sharedBarcode: undefined,
+                  strongerEvidence: true,
+                },
+                {
+                  ...protectedCandidate,
+                  title: 'Another edition',
+                  sharedBarcode: undefined,
+                  spotifyReference: false,
+                  musicBrainzRule: 'only',
+                  blocked: null,
+                },
+              ],
           blocked: null,
         }),
       )
@@ -337,9 +355,31 @@ test('reviews offline, requires a fresh explicit choice and shares Undo across t
   await expect(table.getByRole('row', { name: /Example release/ })).toHaveCount(
     1,
   )
-  await table
-    .getByRole('button', { name: 'Review matches for Example release' })
-    .click()
+  const review = table.getByRole('button', {
+    name: 'Review matches for Example release',
+  })
+  await review.click()
+  await expect(dialog.getByText(/Stronger evidence/)).toBeVisible()
+  await expect(
+    dialog.getByRole('link', { name: 'Sources' }).first(),
+  ).toHaveAttribute('href', `/albums/${chosen.id}?tab=sources`)
+  await expect(
+    dialog.getByRole('link', { name: 'Open album' }).first(),
+  ).toHaveAttribute('href', `/albums/${chosen.id}`)
+  // A dialog inside the table inherits nowrap and clips long credits on phones.
+  expect(
+    await dialog.evaluate((element) =>
+      [
+        element,
+        ...element.querySelectorAll('.dtl-dialog-body, .dtl-identity'),
+      ].every((node) => node.scrollWidth <= node.clientWidth),
+    ),
+  ).toBe(true)
+  await choice.check()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(review).toBeFocused()
+  await review.click()
+  await expect(choice).not.toBeChecked()
   await choice.check()
   await confirm.click()
   await expect(table.getByText('No Spotify releases to review.')).toBeVisible()

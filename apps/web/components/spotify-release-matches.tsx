@@ -30,7 +30,8 @@ import {
 } from './secondary-table'
 import {
   SpotifyReleaseChangeNotice,
-  SpotifyReleaseReviewAction,
+  SpotifyReleaseReviewButton,
+  SpotifyReleaseReviewDialog,
 } from './spotify-release-review'
 import { SystemLibrarySelect } from './system-workspace'
 
@@ -46,6 +47,7 @@ const columns = [
 export function SpotifyReleaseMatches() {
   const { apiBaseUrl } = useConfig()
   const [change, setChange] = useState<LibraryChange>()
+  const [reviewId, setReviewId] = useState<string>()
   const result = useRef<HTMLDivElement>(null)
   const widths = useTableWidths('spotify-release-matches', columns)
   const layout = widths.layout(columns.map(({ key }) => key))
@@ -164,11 +166,10 @@ export function SpotifyReleaseMatches() {
                           </span>
                         </span>
                         <span className="ds-cell-actions">
-                          <SpotifyReleaseReviewAction
-                            spotifyAlbumId={item.spotifyAlbumId}
+                          <SpotifyReleaseReviewButton
                             label={label}
                             accessibleLabel={`${label} for ${item.title}`}
-                            onSaved={setChange}
+                            onReview={() => setReviewId(item.spotifyAlbumId)}
                           />
                         </span>
                       </span>
@@ -186,6 +187,13 @@ export function SpotifyReleaseMatches() {
           </TableBody>
         </table>
       </SecondaryTableScroll>
+      {reviewId && (
+        <SpotifyReleaseReviewDialog
+          spotifyAlbumId={reviewId}
+          onSaved={setChange}
+          onClose={() => setReviewId(undefined)}
+        />
+      )}
     </ResultSection>
   )
 }
