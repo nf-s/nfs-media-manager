@@ -11,6 +11,10 @@ import type {
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import {
+  activeSpotifyReleaseDecisions,
+  rawSpotifyAlbumReleaseIds,
+} from './spotify-release-claims'
+import {
   heldKey,
   musicBrainzLocalMarker,
   readHeldIdentities,
@@ -142,7 +146,33 @@ async function workingIds(kind: 'album' | 'track', id: string) {
       workingId: MusicBrainzLocalWorkingId
     }
   >()
-  for (const [key, value] of held.get(id)?.identities ?? []) {
+  const identities = held.get(id)?.identities
+  const releases = [...(identities?.values() ?? [])].flatMap((identity) =>
+    identity.service === 'spotify' && identity.kind === 'album'
+      ? [identity.value]
+      : [],
+  )
+  const displaced = new Set(
+    releases.length
+      ? z
+          .array(z.object({ spotify_album_id: z.string() }))
+          .parse(
+            (
+              await db.execute(sql`
+      select spotify_album_id from (${activeSpotifyReleaseDecisions(sql`=any(${sql.param(releases)}::text[])`)}) d
+      where ${id}=any(d.other_ids)`)
+            ).rows,
+          )
+          .map((row) => row.spotify_album_id)
+      : [],
+  )
+  for (const [key, value] of identities ?? []) {
+    if (
+      value.service === 'spotify' &&
+      value.kind === 'album' &&
+      displaced.has(value.value)
+    )
+      continue
     const pass = value.origin === 'pass' ? decided.get(key) : undefined
     working.set(key, {
       service: value.service,
@@ -159,6 +189,25 @@ async function workingIds(kind: 'album' | 'track', id: string) {
 }
 
 const mbidPreference = ['release-group', 'release'] as const
+
+/** A skipped pass proposal remains inspectable without becoming an exact claim. */
+async function competingSpotifyAlbums(id: string, releases: string[]) {
+  if (!releases.length) return new Map<string, string>()
+  const scope = sql`=any(${sql.param(releases)}::text[])`
+  const { rows } = await db.execute(sql`
+    select distinct on (spotify_id) spotify_id,album_id from (
+      select spotify_id,album_id,0 as priority from (${rawSpotifyAlbumReleaseIds(undefined, scope)}) owners
+      union all
+      select value,media_item_id,1 from musicbrainz_local_identity
+      where service='spotify' and kind='album' and value ${scope}
+    ) evidence join media_item m on m.id=evidence.album_id and m.media_type='album'
+    where album_id<>${id}
+    order by spotify_id,priority,album_id`)
+  const matches = z
+    .array(z.object({ spotify_id: z.string(), album_id: z.string() }))
+    .parse(rows)
+  return new Map(matches.map((row) => [row.spotify_id, row.album_id]))
+}
 
 function albumMbid(
   candidates: readonly { kind: string; value: string }[],
@@ -185,6 +234,18 @@ export async function getMusicBrainzLocalIdentities(
     kind === 'album' ? readCoreMatchMbids(scope.id) : [],
   ])
   const ids = new Map<string, MusicBrainzLocalIdentityValue>()
+  const competing = await competingSpotifyAlbums(scope.id, [
+    ...new Set(
+      evidence.flatMap((row) =>
+        kind === 'album' &&
+        row.service === 'spotify' &&
+        row.kind === 'album' &&
+        !working?.has(heldKey(row))
+          ? [row.value]
+          : [],
+      ),
+    ),
+  ])
   for (const row of evidence) {
     const key = heldKey(row)
     const source = {
@@ -204,6 +265,11 @@ export async function getMusicBrainzLocalIdentities(
         url: externalIdUrl(row) ?? null,
         sources: [source],
         workingId: working?.get(key)?.workingId ?? null,
+        ...(row.service === 'spotify' &&
+        row.kind === 'album' &&
+        competing.has(row.value)
+          ? { competingAlbumId: competing.get(row.value) }
+          : {}),
       })
   }
   const [first] = evidence

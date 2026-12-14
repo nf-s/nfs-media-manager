@@ -91,6 +91,19 @@ export const CatalogMembershipResultSchema = z.object({
       externalId: z.string(),
       mediaItemId: z.string().nullable(),
       ambiguous: z.boolean(),
+      releaseConflict: z
+        .object({
+          candidateCount: z.number().int().positive(),
+          hidden: z.boolean(),
+        })
+        .optional(),
+      releaseDecision: z
+        .object({
+          changeId: z.string(),
+          targetId: z.string(),
+          targetTitle: z.string(),
+        })
+        .optional(),
     }),
   ),
 })

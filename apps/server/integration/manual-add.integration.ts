@@ -190,6 +190,19 @@ import {
   searchManualMedia,
 } from '@/services/manual-add'
 import { observePlaybackCatalog } from '@/services/playback-catalog'
+import {
+  listSpotifyReleaseReviews,
+  readSpotifyReleaseReview,
+  chooseSpotifyRelease,
+} from '@/services/spotify-release-review'
+import {
+  addCatalogItem,
+  resolveSpotifyAlbumReference,
+} from '@/services/spotify-album-reference'
+import {
+  undoLibraryChange,
+  redoLibraryChange,
+} from '@/services/library-changes'
 import { removeOrphanTracks } from '@/services/album-library-tracks'
 import { refreshTrackAddedDates } from '@/services/spotify-playlists'
 import { trackSourcesExpression } from '@/services/track-values'
@@ -208,6 +221,8 @@ beforeAll(async () => {
   await migrate(databaseClient, { migrationsFolder: './drizzle' })
 })
 beforeEach(async () => {
+  // A cancelled admission still retains the mocked response after its album is deleted.
+  await databaseClient.delete(schema.providerSnapshot)
   await databaseClient.delete(schema.mediaItem)
   request.mockClear()
 })
@@ -217,6 +232,342 @@ afterAll(async () => {
   await pool.end()
   if (created) await admin.query(`drop database ${database}`)
   await admin.end()
+})
+
+async function releaseConflict() {
+  for (const id of ['original', 'alternative']) {
+    await databaseClient
+      .insert(schema.mediaItem)
+      .values({ id, slug: id, title: id, mediaType: 'album', inLibrary: false })
+    await databaseClient.insert(schema.album).values({
+      mediaItemId: id,
+      spotifyUrl: 'spotify:album:' + spotifyAlbumId,
+    })
+  }
+  await databaseClient.insert(schema.providerReference).values([
+    {
+      id: 'spotify-original',
+      mediaItemId: 'original',
+      provider: 'spotify',
+      referenceType: 'spotify',
+      externalId: spotifyAlbumId,
+    },
+    {
+      id: 'spotify-alternative',
+      mediaItemId: 'alternative',
+      provider: 'spotify',
+      referenceType: 'album',
+      externalId: spotifyAlbumId,
+      metadata: {
+        musicBrainzLocal: {
+          decidedBy: 'only',
+          columns: ['album.spotify_url'],
+          source: {
+            entityType: 'release',
+            mbid: '00000000-0000-4000-8000-000000000001',
+          },
+        },
+      },
+    },
+  ])
+  for (const id of ['first-track', 'second-track', 'outside-track']) {
+    await databaseClient.insert(schema.mediaItem).values({
+      id,
+      slug: id,
+      title: id,
+      mediaType: 'track',
+      inLibrary: id !== 'outside-track',
+    })
+    await databaseClient.insert(schema.libraryTrack).values({
+      mediaItemId: id,
+      spotifyAlbumId:
+        id === 'first-track'
+          ? spotifyAlbumId
+          : 'https://open.spotify.com/album/' + spotifyAlbumId,
+    })
+  }
+  const membership = () =>
+    readCatalogMembership({
+      items: [{ mediaType: 'album', externalId: spotifyAlbumId }],
+    })
+  const review = () => readSpotifyReleaseReview(spotifyAlbumId, 'first-track')
+  const choose = (revision: string, targetId = 'original') =>
+    chooseSpotifyRelease(
+      spotifyAlbumId,
+      { trackId: 'first-track', revision, targetId },
+      null,
+    )
+  return { membership, review, choose }
+}
+
+it('blocks Undo after the source of a competing claim changes', async () => {
+  const { review, choose } = await releaseConflict()
+  const change = await choose((await review()).revision)
+  await databaseClient
+    .update(schema.providerReference)
+    .set({ metadata: { musicBrainzLocal: { decidedBy: 'edition' } } })
+    .where(eq(schema.providerReference.id, 'spotify-alternative'))
+  await expect(undoLibraryChange(change.id)).rejects.toMatchObject({
+    response: { statusCode: 409 },
+  })
+})
+
+it('labels stronger evidence only for a single supported Spotify claim against copied alternatives', async () => {
+  const { review } = await releaseConflict()
+  const highlighted = async () =>
+    (await review()).candidates
+      .filter((c) => c.strongerEvidence)
+      .map((c) => c.id)
+  expect(await highlighted()).toEqual([])
+  const observe = (id: string) =>
+    databaseClient.insert(schema.catalogObservation).values({
+      id: 'observed-' + id,
+      mediaItemId: id,
+      targetKind: 'album',
+      targetId: id,
+      provider: 'spotify',
+      operation: 'catalog-search',
+    })
+  await observe('original')
+  expect(await highlighted()).toEqual(['original'])
+  await observe('alternative')
+  await databaseClient
+    .update(schema.providerReference)
+    .set({ metadata: {} })
+    .where(eq(schema.providerReference.id, 'spotify-alternative'))
+  expect(await highlighted()).toEqual([])
+})
+
+it('checks release ownership again before admitting a Spotify album', async () => {
+  const { review, choose, membership } = await releaseConflict()
+  await expect(
+    addCatalogItem('original', 'fixture-owner'),
+  ).rejects.toMatchObject({ response: { statusCode: 409 } })
+  expect(request).not.toHaveBeenCalled()
+  const change = await choose((await review()).revision)
+  const respond = request.getMockImplementation()
+  if (!respond) throw new Error('Missing offline provider')
+  request.mockImplementationOnce(async (input) => {
+    await undoLibraryChange(change.id)
+    return respond(input)
+  })
+  await expect(
+    addCatalogItem('original', 'fixture-owner'),
+  ).rejects.toMatchObject({ response: { statusCode: 409 } })
+  expect(request).toHaveBeenCalled()
+  expect((await membership()).items[0]?.ambiguous).toBe(true)
+  expect(
+    await databaseClient.$count(
+      schema.mediaItem,
+      eq(schema.mediaItem.inLibrary, true),
+    ),
+  ).toBe(2)
+})
+
+it('reviews one Spotify release across tracks and restores the same claims through History', async () => {
+  const { membership, review, choose } = await releaseConflict()
+  const page = () => listSpotifyReleaseReviews({ page: 1, size: 10 })
+  expect(await page()).toMatchObject({
+    totalCount: 1,
+    items: [
+      { spotifyAlbumId, candidateCount: 2, libraryTracks: 2, outsideTracks: 1 },
+    ],
+  })
+  const plan = await review()
+  expect(plan).toMatchObject({
+    blocked: null,
+    libraryTracks: 2,
+    outsideTracks: 1,
+    candidates: [
+      { id: 'original', spotifyReference: true, listsTrack: null },
+      {
+        id: 'alternative',
+        musicBrainzRule: 'only',
+        copiedUrl: true,
+        spotifyReference: false,
+      },
+    ],
+  })
+  await expect(choose(plan.revision, 'not-reviewed')).rejects.toMatchObject({
+    response: { statusCode: 409 },
+  })
+  const results = await Promise.allSettled([
+    choose(plan.revision),
+    choose(plan.revision),
+  ])
+  expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1)
+  const success = results.find((r) => r.status === 'fulfilled')
+  if (!success) throw new Error('Neither release choice succeeded')
+  const change = success.value
+  expect(change).toMatchObject({
+    canUndo: true,
+    action: 'spotify-release',
+    kind: 'album',
+  })
+  expect(await membership()).toMatchObject({
+    items: [
+      {
+        ambiguous: false,
+        mediaItemId: null,
+        releaseDecision: { changeId: change.id, targetId: 'original' },
+      },
+    ],
+  })
+  expect(await page()).toMatchObject({ totalCount: 0, items: [] })
+  expect(await databaseClient.$count(schema.providerReference)).toBe(2)
+  expect(
+    await databaseClient.$count(
+      schema.mediaItem,
+      eq(schema.mediaItem.inLibrary, true),
+    ),
+  ).toBe(2)
+  expect(await undoLibraryChange(change.id)).toMatchObject({ canRedo: true })
+  expect(await membership()).toMatchObject({ items: [{ ambiguous: true }] })
+  await redoLibraryChange(change.id)
+  expect(await membership()).toMatchObject({ items: [{ ambiguous: false }] })
+  await expect(
+    addCatalogItem('alternative', 'fixture-owner'),
+  ).rejects.toMatchObject({ response: { statusCode: 409 } })
+  expect(
+    await resolveSpotifyAlbumReference(
+      { trackId: 'second-track', spotifyAlbumId },
+      'fixture-owner',
+    ),
+  ).toEqual({ mediaItemId: 'original' })
+  expect(request).not.toHaveBeenCalled()
+  await databaseClient.insert(schema.mediaItem).values({
+    id: 'late',
+    slug: 'late',
+    title: 'Late',
+    mediaType: 'album',
+    inLibrary: false,
+  })
+  await databaseClient
+    .insert(schema.album)
+    .values({ mediaItemId: 'late', spotifyUrl: spotifyAlbumId })
+  expect(await membership()).toMatchObject({
+    items: [{ ambiguous: true, releaseConflict: { candidateCount: 3 } }],
+  })
+  const fresh = await review()
+  expect(fresh.previousTargetId).toBe('original')
+  await expect(choose(plan.revision)).rejects.toMatchObject({
+    response: { statusCode: 409 },
+  })
+  const latest = await choose(fresh.revision, 'late')
+  await expect(undoLibraryChange(change.id)).rejects.toMatchObject({
+    response: { statusCode: 409 },
+  })
+  await undoLibraryChange(latest.id)
+  expect((await review()).previousTargetId).toBe('original')
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('reopens a reviewed release after an addition gets a new competitor and blocks stale undo', async () => {
+  const { review, choose, membership } = await releaseConflict()
+  const change = await choose((await review()).revision)
+  await databaseClient
+    .update(schema.mediaItem)
+    .set({ inLibrary: true })
+    .where(eq(schema.mediaItem.id, 'original'))
+  expect(await membership()).toMatchObject({
+    items: [{ ambiguous: false, mediaItemId: 'original' }],
+  })
+  await databaseClient.insert(schema.mediaItem).values({
+    id: 'new-album',
+    slug: 'new-album',
+    title: 'New',
+    mediaType: 'album',
+    inLibrary: false,
+  })
+  await databaseClient
+    .insert(schema.album)
+    .values({ mediaItemId: 'new-album', spotifyUrl: spotifyAlbumId })
+  expect.soft((await membership()).items[0]?.ambiguous).toBe(true)
+  await expect(undoLibraryChange(change.id)).rejects.toMatchObject({
+    response: { statusCode: 409 },
+  })
+  expect((await review()).candidates).toHaveLength(3)
+})
+
+it('protects changed tracks, hidden albums, rejected matches and manual release decisions', async () => {
+  const { review, choose, membership } = await releaseConflict()
+  const plan = await review()
+  await databaseClient
+    .update(schema.libraryTrack)
+    .set({ spotifyAlbumId: null })
+    .where(eq(schema.libraryTrack.mediaItemId, 'first-track'))
+  await expect(choose(plan.revision)).rejects.toMatchObject({
+    response: { statusCode: 409 },
+  })
+  await databaseClient
+    .update(schema.libraryTrack)
+    .set({ spotifyAlbumId })
+    .where(eq(schema.libraryTrack.mediaItemId, 'first-track'))
+  const alternative = eq(schema.mediaItem.id, 'alternative')
+  await databaseClient
+    .update(schema.mediaItem)
+    .set({ metadata: { legacyHidden: true } })
+    .where(alternative)
+  expect((await review()).blocked).toMatch(/hidden/)
+  await expect(choose(plan.revision)).rejects.toMatchObject({
+    response: { statusCode: 409 },
+  })
+  await databaseClient
+    .update(schema.mediaItem)
+    .set({ metadata: {} })
+    .where(alternative)
+  await databaseClient.insert(schema.providerReferenceOverride).values({
+    id: 'override',
+    mediaItemId: 'alternative',
+    provider: 'spotify',
+    referenceType: 'album',
+    externalId: spotifyAlbumId,
+  })
+  const manual = await review()
+  expect(manual.blocked).toMatch(/manual/)
+  await expect(choose(manual.revision)).rejects.toMatchObject({
+    response: { statusCode: 409 },
+  })
+  await databaseClient.delete(schema.providerReferenceOverride)
+  await databaseClient.insert(schema.mediaOverride).values({
+    id: 'manual-spotify-url',
+    mediaItemId: 'alternative',
+    field: 'spotifyUrl',
+    value: spotifyAlbumId,
+  })
+  expect((await review()).blocked).toMatch(/manual/)
+  await databaseClient.delete(schema.mediaOverride)
+  await databaseClient
+    .update(schema.album)
+    .set({ spotifyUrl: extendedAlbumId })
+    .where(eq(schema.album.mediaItemId, 'alternative'))
+  expect((await review()).blocked).toMatch(/different Spotify URL/)
+  await databaseClient
+    .update(schema.album)
+    .set({ spotifyUrl: spotifyAlbumId })
+    .where(eq(schema.album.mediaItemId, 'alternative'))
+  await databaseClient
+    .update(schema.providerReference)
+    .set({ metadata: { rejected: true } })
+    .where(eq(schema.providerReference.id, 'spotify-alternative'))
+  expect((await review()).blocked).toMatch(/rejected/)
+  expect(await membership()).toMatchObject({ items: [{ ambiguous: true }] })
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('folds a duplicate address without merging records or adding the album', async () => {
+  const { membership } = await releaseConflict()
+  await databaseClient
+    .insert(schema.catalogMediaAlias)
+    .values({ aliasId: 'alternative', mediaItemId: 'original' })
+  expect(await membership()).toMatchObject({
+    items: [{ ambiguous: false, mediaItemId: null }],
+  })
+  expect(
+    (await listSpotifyReleaseReviews({ page: 1, size: 10 })).totalCount,
+  ).toBe(0)
+  expect(await databaseClient.$count(schema.album)).toBe(2)
+  expect(request).not.toHaveBeenCalled()
 })
 
 describe('manual additions through the canonical persistence path', () => {
@@ -263,7 +614,14 @@ describe('manual additions through the canonical persistence path', () => {
       .set({ metadata: { legacyHidden: true } })
       .where(eq(schema.mediaItem.id, outsideId))
     expect(await read()).toEqual({
-      items: [{ ...identity, mediaItemId: null, ambiguous: true }],
+      items: [
+        {
+          ...identity,
+          mediaItemId: null,
+          ambiguous: true,
+          releaseConflict: { candidateCount: 1, hidden: true },
+        },
+      ],
     })
     expect((await search()).items[0]).toMatchObject({
       mediaItemId: null,
@@ -276,7 +634,14 @@ describe('manual additions through the canonical persistence path', () => {
       .where(eq(schema.mediaItem.id, outsideId))
     await insertOutside(duplicateId)
     expect(await read()).toEqual({
-      items: [{ ...identity, mediaItemId: null, ambiguous: true }],
+      items: [
+        {
+          ...identity,
+          mediaItemId: null,
+          ambiguous: true,
+          releaseConflict: { candidateCount: 2, hidden: false },
+        },
+      ],
     })
     expect((await search()).items[0]).toMatchObject({
       mediaItemId: null,

@@ -22,6 +22,8 @@
 
 - DETAIL-15: An item outside the library uses the same header, tabs, controls and related lists as a library item of the same kind. The first fact reads **Outside library**. Omit actions that need an identity or membership the item lacks. Keep missing values empty and link to stored evidence in Sources. Opening or scrolling an outside item never requests a new provider lookup. Related lists on an outside artist, person, channel or show start in **All known** and respect a scope chosen in the detail URL. An unlinked series album shows Overview and Sources with the series details and retained evidence.
 
+- DETAIL-16: A stored Spotify release with ambiguous album membership offers **Review matches** in Track Overview and Sources and one entry per affected release under **System → Matches → Tracks → Spotify releases**. Compare stored evidence and affected tracks before confirming a choice. The server checks the release, candidates, protected choices and evidence again when saving. Do not guess the album, merge editions or admit an item. Respect the same local choice on subsequent exact lookups and expose Undo in the notice and Album History. Review, choice and Undo use stored data only. See [Spotify releases](../match-diagnostics.md#spotify-releases).
+
 ## Acceptance
 
 Open, edit, inspect history, return to the same scroll location, then deep-link and reload. Test errors and empty history. Mock job execution for corrected identifiers. Verify important content is visible without expanding JSON and raw credentials never appear in history or browser responses.

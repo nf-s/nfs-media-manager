@@ -36,6 +36,7 @@ import {
 import { TrackListItemSchema } from '@repo/schemas/tracks'
 import { DuplicateReviewPageSchema } from '@repo/schemas/track-duplicates'
 import { libraryMatchesHref, type LibraryView } from '@/utils/media-scope'
+import { spotifyReleasePagesKey } from '@/utils/spotify-release-review'
 import type { RowSelection } from './merge-bar'
 import { describeRowSelection, emptyRowSelection } from '@/utils/row-selection'
 import { ConfigContext } from './providers'
@@ -221,6 +222,40 @@ test('diagnostics request a bounded page from the selected library with server-s
         ? { longRym: '1' }
         : {}),
     })
+})
+
+test('Tracks Matches has one review action per affected Spotify release and shows its impact', async () => {
+  const html = await render(
+    'track',
+    emptyPage,
+    new URLSearchParams({ matchView: 'spotify-releases' }),
+    (client) => {
+      client.setQueryData([...spotifyReleasePagesKey, 1], {
+        page: 1,
+        size: 25,
+        totalCount: 1,
+        pageCount: 1,
+        items: [
+          {
+            spotifyAlbumId: '1234567890ABCDEFGHIJKL',
+            title: 'Example release',
+            artists: ['Example artist'],
+            candidateCount: 2,
+            libraryTracks: 7,
+            outsideTracks: 3,
+            hidden: false,
+          },
+        ],
+      })
+    },
+  )
+  assert.match(html, /aria-label="Spotify releases"/)
+  assert.match(html, />Library tracks</)
+  assert.match(html, />Outside tracks</)
+  assert.match(html, />Example artist · 2 albums</)
+  assert.match(html, /aria-label="Review matches for Example release"/)
+  assert.equal(html.match(/>Review matches<\/button>/g)?.length, 1)
+  assert.match(html, />7<\/td>.*>3<\/td>/)
 })
 
 test('match presets apply beside regular required, any and exclude filters', () => {

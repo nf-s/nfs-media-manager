@@ -2952,6 +2952,18 @@ export const libraryChange = pgTable(
   ],
 )
 
+/** Only the competing claims actually reviewed are displaced by this choice. */
+export const spotifyReleaseDecision = pgTable('spotify_release_decision', {
+  spotifyAlbumId: text('spotify_album_id').primaryKey(),
+  targetId: text('target_id')
+    .notNull()
+    .references(() => album.mediaItemId, { onDelete: 'cascade' }),
+  otherIds: text('other_ids').array().notNull(),
+  changeId: text('change_id')
+    .notNull()
+    .references(() => libraryChange.id, { onDelete: 'cascade' }),
+})
+
 /** The latest review of one stored recommendation in one track's Similar tab. */
 export const similarMatchDecision = pgTable(
   'similar_match_decision',

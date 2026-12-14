@@ -1,7 +1,5 @@
-import {
-  spotifyAlbumIdSql,
-  spotifyAlbumReferenceSql,
-} from '@/lib/spotify-album-id-sql'
+import { spotifyAlbumReleaseIds } from './spotify-release-claims'
+export { spotifyAlbumReleaseIds } from './spotify-release-claims'
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm'
 import type { PluginNormalizedResult } from '@repo/media-plugin-sdk'
 import { TidalIdSchema } from '@repo/schemas/tidal'
@@ -622,22 +620,6 @@ export async function mergeAlbumTrackHistory(
     effects: (toId) => effects.get(toId) ?? [],
     details: (toId) => membershipDetails(effects.get(toId) ?? []),
   })
-}
-
-export function spotifyAlbumReleaseIds(albumId?: string | SQL) {
-  const albumScope =
-    albumId === undefined ? sql`` : sql`and release.media_item_id = ${albumId}`
-  return sql`
-    select release.media_item_id as album_id, ${spotifyAlbumIdSql(sql`release.external_id`)} as spotify_id
-    from provider_reference release join album a on a.media_item_id = release.media_item_id
-    where ${spotifyAlbumReferenceSql(sql`release.provider`, sql`release.reference_type`, true)}
-      and ${spotifyAlbumIdSql(sql`release.external_id`)} is not null
-      and release.metadata->>'rejected' is distinct from 'true' and release.metadata->>'verified' is distinct from 'false'
-      and release.metadata->>'superseded' is distinct from 'true'
-      ${albumScope}
-    union
-    select release.media_item_id, ${spotifyAlbumIdSql(sql`release.spotify_url`)}
-    from album release where release.spotify_url is not null ${albumScope}`
 }
 
 /** Data owned by the recording that cannot be moved with its release and listening memberships. */

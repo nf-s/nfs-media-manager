@@ -38,6 +38,8 @@ export const MusicBrainzLocalIdentityValueSchema = z.object({
   url: z.string().nullable(),
   sources: z.array(MusicBrainzLocalIdentitySourceSchema).min(1),
   workingId: MusicBrainzLocalWorkingIdSchema.nullable(),
+  /** An album with the same Spotify claim or retained release evidence. */
+  competingAlbumId: z.string().optional(),
 })
 export type MusicBrainzLocalIdentityValue = z.infer<
   typeof MusicBrainzLocalIdentityValueSchema

@@ -1,4 +1,18 @@
 import { createRoute, type OpenAPIHono } from '@hono/zod-openapi'
+import { PaginationQuerySchema } from '@repo/schemas/common'
+import { LibraryChangeSchema } from '@repo/schemas/library-changes'
+import {
+  SpotifyReleaseChoiceSchema,
+  SpotifyReleasePageSchema,
+  SpotifyReleaseParamsSchema,
+  SpotifyReleaseQuerySchema,
+  SpotifyReleaseReviewSchema,
+} from '@repo/schemas/spotify-release-review'
+import {
+  chooseSpotifyRelease,
+  listSpotifyReleaseReviews,
+  readSpotifyReleaseReview,
+} from '@/services/spotify-release-review'
 import {
   CatalogMembershipInputSchema,
   CatalogMembershipResultSchema,
@@ -29,6 +43,106 @@ import {
 
 const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
 app.use('*', mutationOriginMiddleware())
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/spotify-releases',
+    middleware: [authMiddleware()],
+    request: { query: PaginationQuerySchema },
+    responses: {
+      200: {
+        description: 'Unresolved Spotify releases on visible tracks',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(SpotifyReleasePageSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) => {
+    requireOwnerUser(c)
+    return generateJsonResponse(
+      c,
+      await listSpotifyReleaseReviews(c.req.valid('query')),
+      200,
+    )
+  },
+)
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/spotify-releases/{spotifyAlbumId}',
+    middleware: [authMiddleware()],
+    request: {
+      params: SpotifyReleaseParamsSchema,
+      query: SpotifyReleaseQuerySchema,
+    },
+    responses: {
+      200: {
+        description: 'Stored Spotify release evidence and affected tracks',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(SpotifyReleaseReviewSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      409: jsonErrorResponse('Matches changed'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) => {
+    requireOwnerUser(c)
+    return generateJsonResponse(
+      c,
+      await readSpotifyReleaseReview(
+        c.req.valid('param').spotifyAlbumId,
+        c.req.valid('query').trackId,
+      ),
+      200,
+    )
+  },
+)
+app.openapi(
+  createRoute({
+    method: 'post',
+    path: '/spotify-releases/{spotifyAlbumId}',
+    middleware: [authMiddleware()],
+    request: {
+      params: SpotifyReleaseParamsSchema,
+      body: {
+        required: true,
+        content: { 'application/json': { schema: SpotifyReleaseChoiceSchema } },
+      },
+    },
+    responses: {
+      200: {
+        description: 'Recorded Spotify release choice',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(LibraryChangeSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      409: jsonErrorResponse('Matches changed or protected'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await chooseSpotifyRelease(
+        c.req.valid('param').spotifyAlbumId,
+        c.req.valid('json'),
+        requireOwnerUser(c).id,
+      ),
+      200,
+    ),
+)
 app.openapi(
   createRoute({
     method: 'post',

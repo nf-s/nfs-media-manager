@@ -460,8 +460,10 @@ function selection(
   )
 }
 
-async function references(itemId: string) {
-  return databaseClient
+type ItemReader = Pick<typeof databaseClient, 'select'>
+
+async function references(itemId: string, reader: ItemReader = databaseClient) {
+  return reader
     .select({
       provider: schema.providerReference.provider,
       referenceType: schema.providerReference.referenceType,
@@ -493,8 +495,11 @@ async function passReferences(runId?: string) {
     )
 }
 
-async function evidence(where: { itemId?: string; runId?: string }) {
-  return databaseClient
+async function evidence(
+  where: { itemId?: string; runId?: string },
+  reader: ItemReader = databaseClient,
+) {
+  return reader
     .select()
     .from(schema.musicBrainzLocalIdentity)
     .where(
@@ -509,8 +514,11 @@ async function evidence(where: { itemId?: string; runId?: string }) {
     )
 }
 
-async function albumSpotifyUrl(id: string) {
-  const [row] = await databaseClient
+async function albumSpotifyUrl(
+  id: string,
+  reader: ItemReader = databaseClient,
+) {
+  const [row] = await reader
     .select({ spotifyUrl: schema.album.spotifyUrl })
     .from(schema.album)
     .where(eq(schema.album.mediaItemId, id))
@@ -650,6 +658,137 @@ describe('MusicBrainz ID pass', () => {
     } finally {
       await session.end()
     }
+  })
+
+  it('holds competing Spotify album claims as evidence', async () => {
+    const rollback = new Error('Rolled back')
+    const saltRival = 'album-salt-rival'
+    const lanternRival = 'album-lantern-rival'
+    const copperOwner = 'album-copper-owner'
+    const fieldOwner = 'album-field-owner'
+    const oldCopper = spotify(98)
+    await expect(
+      databaseClient.transaction(async (tx) => {
+        const fixtureIds = [saltRival, lanternRival, copperOwner, fieldOwner]
+        await tx.insert(schema.mediaItem).values(
+          fixtureIds.map((id) => ({
+            id,
+            mediaType: 'album',
+            slug: id,
+            title: id,
+            inLibrary: false,
+            metadata: id === fieldOwner ? { legacyHidden: true } : {},
+          })),
+        )
+        await tx
+          .insert(schema.album)
+          .values(fixtureIds.map((mediaItemId) => ({ mediaItemId })))
+        await tx.insert(schema.providerReference).values([
+          {
+            id: `${saltRival}-group`,
+            mediaItemId: saltRival,
+            provider: 'musicbrainz',
+            referenceType: 'release-group',
+            externalId: ids.group.saltmarsh,
+          },
+          {
+            id: `${lanternRival}-group`,
+            mediaItemId: lanternRival,
+            provider: 'musicbrainz',
+            referenceType: 'release-group',
+            externalId: ids.group.lantern,
+          },
+          {
+            id: 'earlier-copper-pass-reference',
+            mediaItemId: albums.copper,
+            provider: 'spotify',
+            referenceType: 'album',
+            externalId: oldCopper,
+            metadata: {
+              musicBrainzLocal: {
+                runId: 'earlier-window',
+                columns: ['album.spotify_url'],
+              },
+            },
+          },
+        ])
+        await tx
+          .update(schema.album)
+          .set({ spotifyUrl: spotifyUrl(oldCopper) })
+          .where(eq(schema.album.mediaItemId, albums.copper))
+        const planned = await plan(tx, 'album')
+        expect(
+          selection(planned, albums.copper, 'spotify', 'album'),
+        ).toMatchObject({
+          state: 'replaced',
+          value: ids.spotify.copper,
+        })
+        const apply = (runId: string, itemIds: string[]) =>
+          persistMusicBrainzIdPassDecisions(
+            tx,
+            itemIds.map((id) => decision(planned, id)),
+            { runId, jobId: null, exportName: planned.exportName },
+          )
+
+        // The existing owners were recorded after the plan, under different
+        // accepted spellings. Neither owner is in the pass's window.
+        await tx.insert(schema.providerReference).values({
+          id: `${copperOwner}-legacy`,
+          mediaItemId: copperOwner,
+          provider: 'lastfm',
+          referenceType: 'spotify',
+          externalId: `spotify:album:${ids.spotify.copper}`,
+        })
+        await tx
+          .update(schema.album)
+          .set({ spotifyUrl: spotifyUrl(ids.spotify.fieldCore) })
+          .where(eq(schema.album.mediaItemId, fieldOwner))
+
+        expect(
+          await apply('conflicting-window', [
+            albums.saltmarsh,
+            saltRival,
+            albums.copper,
+            albums.field,
+            albums.lantern,
+          ]),
+        ).toMatchObject({ blocked: 4, columns: 1, superseded: 0 })
+        expect(await apply('later-window', [lanternRival])).toMatchObject({
+          blocked: 1,
+          columns: 0,
+          references: 0,
+        })
+
+        const blocked = [
+          [albums.saltmarsh, ids.spotify.salt],
+          [saltRival, ids.spotify.salt],
+          [albums.copper, ids.spotify.copper],
+          [albums.field, ids.spotify.fieldCore],
+          [lanternRival, ids.spotify.lanternTwice],
+        ]
+        for (const [mediaItemId, value] of blocked) {
+          const expectedIds = mediaItemId === albums.copper ? [oldCopper] : []
+          expect(
+            (await references(mediaItemId, tx))
+              .filter((reference) => reference.provider === 'spotify')
+              .map((reference) => reference.externalId),
+          ).toEqual(expectedIds)
+          expect(await albumSpotifyUrl(mediaItemId, tx)).toBe(
+            mediaItemId === albums.copper ? spotifyUrl(oldCopper) : null,
+          )
+          expect(await evidence({ itemId: mediaItemId }, tx)).toContainEqual(
+            expect.objectContaining({ service: 'spotify', value }),
+          )
+        }
+        expect(await references(albums.saltmarsh, tx)).toContainEqual(
+          expect.objectContaining({
+            provider: 'deezer',
+            externalId: ids.deezer.salt,
+          }),
+        )
+        throw rollback
+      }),
+    ).rejects.toBe(rollback)
   })
 
   it('writes working IDs from the release that holds them, in the selection order', async () => {

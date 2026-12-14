@@ -46,7 +46,7 @@ import { spotifyClientToken } from '@/plugins/builtin/spotify'
 import { searchTmdbMovies, tmdbPosterUrl } from '@/plugins/builtin/tmdb'
 import { getScrapePlugin } from '@/plugins/registry'
 import { mediaItem, providerSecret } from '@/schemas/db'
-import { spotifyAlbumReleaseIds } from './album-library-tracks'
+import { spotifyReleaseMembers } from './spotify-release-claims'
 import { commitAlbumImportRecord, matchAlbumCandidates } from './album-imports'
 import { observeFilmCandidate } from './film-catalog-observations'
 import {
@@ -963,6 +963,9 @@ export async function readCatalogMembership({
             ? match.id
             : (recording ?? null),
         ambiguous,
+        ...(item.mediaType === 'album'
+          ? albums.get(item.externalId)?.review
+          : undefined),
       }
     }),
   }
@@ -974,31 +977,26 @@ export async function findCatalogAlbumMembership(
 ) {
   const matches = new Map<
     string,
-    { id: string | null; hidden: boolean; inLibrary: boolean }
+    {
+      id: string | null
+      hidden: boolean
+      inLibrary: boolean
+      review: Pick<
+        CatalogMembershipResult['items'][number],
+        'releaseConflict' | 'releaseDecision'
+      >
+    }
   >()
   if (!albumIds.length) return matches
-  // A library member takes precedence over observations when reading membership.
-  // The write guard checks the full set before promoting an outside record.
-  const result = await db.execute(sql`
-    select spotify_id,
-      case when count(*) = 1 then min(album_id) end as library_id,
-      bool_or(hidden) as hidden, bool_or(in_library) as in_library
-    from (
-      select release.spotify_id, release.album_id, mi.in_library,
-        mi.metadata->>'legacyHidden' is not distinct from 'true' as hidden,
-        bool_or(mi.in_library) over (partition by release.spotify_id) as has_member
-      from (${spotifyAlbumReleaseIds()}) release
-      join media_item mi on mi.id = release.album_id
-      where release.spotify_id = any(${sql.param(albumIds)}::text[])
-    ) release_matches
-    ${forAddition ? sql`` : sql`where in_library = has_member`}
-    group by spotify_id
-  `)
+  const result = await db.execute(spotifyReleaseMembers(albumIds, forAddition))
   const rows = z
     .array(
       z.object({
         spotify_id: z.string(),
         library_id: z.string().nullable(),
+        candidate_count: z.number(),
+        change_id: z.string().nullable(),
+        target_title: z.string().nullable(),
         hidden: z.boolean(),
         in_library: z.boolean(),
       }),
@@ -1009,6 +1007,23 @@ export async function findCatalogAlbumMembership(
       id: row.library_id,
       hidden: row.hidden,
       inLibrary: row.in_library,
+      review:
+        row.hidden || row.library_id === null
+          ? {
+              releaseConflict: {
+                candidateCount: row.candidate_count,
+                hidden: row.hidden,
+              },
+            }
+          : row.change_id && row.target_title !== null
+            ? {
+                releaseDecision: {
+                  targetId: row.library_id,
+                  targetTitle: row.target_title,
+                  changeId: row.change_id,
+                },
+              }
+            : {},
     })
   return matches
 }

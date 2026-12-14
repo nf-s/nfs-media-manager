@@ -18,6 +18,10 @@ import {
 } from '@repo/schemas/appearances'
 import type { CatalogMembershipResult } from '@repo/schemas/manual-add'
 import {
+  LibraryChangeSchema,
+  type LibraryChange,
+} from '@repo/schemas/library-changes'
+import {
   SpotifyTrackSearchCandidateSchema,
   SpotifyTrackSearchJobSchema,
   type SpotifyTrackSearch,
@@ -35,6 +39,8 @@ import {
 import { DETAIL_REQUEST_TIMEOUT_MS } from '@/utils/detail-request'
 import { trackDetailOptions } from '@/utils/detail-queries'
 import { beginLibraryWrite, libraryWriteState } from '@/utils/library-writes'
+import { libraryChangesKey } from '@/utils/library-changes'
+import { spotifyReleaseChangeQuery } from '@/utils/spotify-release-review'
 
 // The detail page imports a CSS module, which Node cannot load; class names are not under test.
 require.extensions['.css'] = (module) => {
@@ -124,6 +130,7 @@ function render(
   resultJob?: SpotifyTrackSearchJob | null,
   earlierResults?: SpotifyTrackSearch['earlierResults'],
   albumMembership?: CatalogMembershipResult['items'][number],
+  albumChange?: LibraryChange,
 ) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -133,6 +140,17 @@ function render(
     client.setQueryData(
       ['catalog-membership', [`album:${albumMembership.externalId}`]],
       { items: [albumMembership] },
+    )
+  if (albumChange)
+    client.setQueryData(
+      libraryChangesKey(spotifyReleaseChangeQuery(albumChange.id)),
+      {
+        page: 1,
+        size: 1,
+        totalCount: 1,
+        pageCount: 1,
+        items: [albumChange],
+      },
     )
   client.setQueryData(['tracks', 'spotify-track-search', item.id], {
     job: searchJob,
@@ -894,6 +912,115 @@ test('Sources keeps the Spotify link and withholds add while release membership 
     html.includes(`href="https://open.spotify.com/album/${externalId}"`),
   )
   assert.doesNotMatch(html, />Add to library<|lucide-book-plus/)
+})
+
+test('Overview and Sources can review a Spotify release without offering Add during a conflict', () => {
+  const externalId = '1234567890ABCDEFGHIJKL'
+  const track = { ...scrobbled, spotifyAlbumId: externalId }
+  const conflict = {
+    mediaType: 'album',
+    externalId,
+    mediaItemId: null,
+    ambiguous: true,
+  } satisfies CatalogMembershipResult['items'][number]
+  const tabs: Array<'detail' | 'sources'> = ['detail', 'sources']
+  for (const tab of tabs) {
+    const cases = [
+      {
+        metadata: { candidateCount: 2, hidden: false },
+        text: '2 albums match this Spotify release.',
+        button: 'Review matches',
+      },
+      {
+        metadata: { candidateCount: 1, hidden: true },
+        text: 'The matching album is hidden.',
+        button: 'Review hidden album',
+      },
+      {
+        metadata: undefined,
+        text: 'More than one catalog record matches this Spotify release.',
+        button: 'Review matches',
+      },
+    ]
+    for (const { metadata, text, button } of cases) {
+      const html = render(track, '', tab, null, [], undefined, undefined, {
+        ...conflict,
+        releaseConflict: metadata,
+      })
+      assert.ok(html.includes(text))
+      assert.ok(html.includes(`>${button}</button>`))
+      assert.doesNotMatch(html, />Add to library</)
+    }
+  }
+})
+
+test('a stored release choice names the selected album and offers Undo and separate Add on both tabs', () => {
+  const externalId = '1234567890ABCDEFGHIJKL'
+  const target = {
+    id: 'fixture-edition',
+    title: 'Selected edition',
+    by: '',
+    exists: true,
+  }
+  const change = LibraryChangeSchema.parse({
+    id: 'release-choice-fixture',
+    kind: 'album',
+    action: 'spotify-release',
+    actor: 'owner',
+    rule: null,
+    batchId: null,
+    target,
+    sources: [],
+    names: [],
+    nameCount: 0,
+    scrobbles: 0,
+    details: null,
+    createdAt: '2026-10-02T00:00:00.000Z',
+    undoneAt: null,
+    reversible: true,
+    canUndo: true,
+    canRedo: false,
+    blocked: null,
+  })
+  const track = {
+    ...scrobbled,
+    spotifyAlbumId: externalId,
+    album: { id: 'independent-album', title: 'Other album', inLibrary: true },
+    albumLinkStrategy: 'spotify-album',
+  } satisfies TrackDetail
+  const tabs: Array<'detail' | 'sources'> = ['detail', 'sources']
+  for (const tab of tabs) {
+    const html = render(
+      track,
+      '',
+      tab,
+      null,
+      [],
+      undefined,
+      undefined,
+      {
+        mediaType: 'album',
+        externalId,
+        mediaItemId: null,
+        ambiguous: false,
+        releaseDecision: {
+          changeId: change.id,
+          targetId: target.id,
+          targetTitle: target.title,
+        },
+      },
+      change,
+    )
+    assert.match(
+      html,
+      /Spotify release matched to <a[^>]+href="\/albums\/fixture-edition"[^>]*>Selected edition/,
+    )
+    assert.match(html, />Undo<\/button>/)
+    assert.match(html, /\/albums\/changes\?changeId=release-choice-fixture/)
+    assert.match(html, /More actions for Selected edition/)
+    assert.match(html, />Add to library</)
+    assert.doesNotMatch(html, />Review matches</)
+  }
 })
 
 test('shows the recorded name in Sources without offering an album search', () => {

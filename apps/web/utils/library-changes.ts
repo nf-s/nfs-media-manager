@@ -221,6 +221,10 @@ export function describeLibraryChange(change: LibraryChange): string {
         : `Changed the ${shownNouns[change.kind]} shown`
     case 'rematch':
       return `Returned ${movedNames(change)} to automatic matching`
+    case 'spotify-release':
+      return target
+        ? `Matched Spotify release to ${target}`
+        : 'Matched Spotify release'
     case 'remove':
       return `Removed ${
         change.sources.length === 1 && source
@@ -332,6 +336,8 @@ export function libraryChangeBlock(change: LibraryChange): string | null {
     return null
   if (change.blocked) return change.blocked
   if (!change.reversible) return 'This change cannot be undone.'
+  if (change.action === 'spotify-release')
+    return 'The release evidence or choice has changed.'
   return 'A later change moved these names. Undo that change first.'
 }
 

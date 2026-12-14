@@ -47,6 +47,10 @@ import {
   libraryChangeBlock,
   toggleLibraryChange,
 } from '@/utils/library-changes'
+import {
+  invalidateSpotifyReleaseReviews,
+  spotifyReleaseEvidenceChanged,
+} from '@/utils/spotify-release-review'
 import { errorMessage, invalidateScrobbleLinks } from './lastfm-sync'
 import {
   BrowseSelectionDialog,
@@ -210,6 +214,10 @@ export function LibraryChangeUndo({
       toggleLibraryChange(apiBaseUrl, current),
     onSuccess: (next) => {
       onChanged?.(next)
+      if (next.action === 'spotify-release') {
+        void invalidateSpotifyReleaseReviews(client)
+        return
+      }
       const removed = [...next.sources, ...(next.target ? [next.target] : [])]
         .filter((record) => !record.exists)
         .map((record) => record.id)
@@ -217,8 +225,14 @@ export function LibraryChangeUndo({
         ? invalidateScrobbleLinks(client, removed)
         : invalidateLibraryRecords(client, next.kind, removed))
     },
-    onError: (failure) =>
-      onError?.(errorMessage(failure, 'The change could not be undone.')),
+    onError: (failure, current) => {
+      onError?.(errorMessage(failure, 'The change could not be undone.'))
+      if (
+        current.action === 'spotify-release' &&
+        spotifyReleaseEvidenceChanged(failure)
+      )
+        void invalidateSpotifyReleaseReviews(client)
+    },
   })
   const block = libraryChangeBlock(change)
   return (

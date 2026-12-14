@@ -20,6 +20,7 @@ export const LibraryChangeActionSchema = z.enum([
   'rematch',
   'show',
   'keep-separate',
+  'spotify-release',
   'remove',
 ])
 export type LibraryChangeAction = z.infer<typeof LibraryChangeActionSchema>

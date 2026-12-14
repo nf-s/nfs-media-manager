@@ -9,6 +9,7 @@ import { db } from '@/lib/db'
 import { albumNameKey } from '@/lib/album-import-candidates'
 import { artistKeys, baseTitleKey, plainKey } from '@/lib/lastfm-album-matching'
 import { spotifyAlbumIdSql } from '@/lib/spotify-album-id-sql'
+import { availableSpotifyClaim } from './spotify-release-claims'
 import { refreshArtistListeningTotals } from './artist-listening'
 import { importLastfmLibraryTracks } from './lastfm-library-tracks'
 import {
@@ -274,7 +275,7 @@ export async function writeTrackAlbumLinks(
       await tx.execute(sql`
         select mi.id, mi.title,
           to_char(mi.release_date, 'YYYY-MM-DD') as release_date,
-          al.spotify_url,
+          case when ${availableSpotifyClaim(sql`mi.id`, spotifyAlbumIdSql(sql`al.spotify_url`))} then al.spotify_url end as spotify_url,
           coalesce((
             select array_agg(a.name order by c.billing_order)
             from media_credit c join artist a on a.id = c.artist_id
@@ -282,7 +283,8 @@ export async function writeTrackAlbumLinks(
           coalesce((
             select array_agg(r.external_id) from provider_reference r
             where r.media_item_id = mi.id and (r.reference_type = 'spotify'
-              or (r.provider = 'spotify' and r.reference_type = 'album'))), '{}') as spotify_album_ids,
+              or (r.provider = 'spotify' and r.reference_type = 'album'))
+              and ${availableSpotifyClaim(sql`r.media_item_id`, spotifyAlbumIdSql(sql`r.external_id`))}), '{}') as spotify_album_ids,
           coalesce((
             select jsonb_agg(jsonb_build_object(
               'title', t.title, 'externalId', t.external_id))

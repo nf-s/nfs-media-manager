@@ -1,4 +1,5 @@
 import { spotifyAlbumIdSql } from '@/lib/spotify-album-id-sql'
+import { availableSpotifyClaim } from './spotify-release-claims'
 import { nanoid } from 'nanoid'
 import { and, eq, gt, inArray, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
@@ -155,6 +156,7 @@ async function findAlbumCandidates(
           sql`${providerReference.metadata}->>'rejected' is distinct from 'true'`,
           sql`${providerReference.metadata}->>'verified' is distinct from 'false'`,
           sql`${providerReference.metadata}->>'superseded' is distinct from 'true'`,
+          sql`(${providerReference.referenceType} in ('upc','ean') or ${availableSpotifyClaim(providerReference.mediaItemId, spotifyAlbumIdSql(providerReference.externalId))})`,
           sql`(
         case when ${providerReference.referenceType} = 'spotify' or (${providerReference.provider} = 'spotify' and ${providerReference.referenceType} in ('album','spotify_album')) then 'spotify:' ||
           ${spotifyAlbumIdSql(providerReference.externalId)}

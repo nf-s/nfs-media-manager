@@ -1,4 +1,5 @@
 import { lockLibraryTrackWrites } from '@/services/library-write-coordination'
+import { availableSpotifyClaim } from './spotify-release-claims'
 import {
   spotifyAlbumIdSql,
   spotifyAlbumReferenceSql,
@@ -338,6 +339,9 @@ export async function resolveCatalogReferences(
       and(
         sql`${nativeId} = any(${sql.param([...requestedIds.keys()])}::text[])`,
         spotifyAlbum
+          ? availableSpotifyClaim(mediaItem.id, nativeId)
+          : undefined,
+        spotifyAlbum
           ? spotifyAlbumReferenceSql(
               providerReference.provider,
               providerReference.referenceType,
@@ -390,6 +394,7 @@ export async function resolveCatalogReferences(
           and(
             sql`${album.spotifyUrl} is not null`,
             inArray(externalId, albumUrls),
+            availableSpotifyClaim(album.mediaItemId, externalId),
             spotifyAlbumUrlAgreesWithReferences(
               album.mediaItemId,
               externalId,

@@ -75,7 +75,8 @@ import {
 } from './secondary-table'
 import { SystemLibrarySelect } from './system-workspace'
 
-type View = 'diagnostics' | 'needs' | 'decisions'
+type ReviewView = 'needs' | 'decisions'
+type View = 'diagnostics' | 'spotify-releases' | ReviewView
 type Kind = NeedsMatchQuery['kind']
 type Row = NeedsMatchPage['items'][number] | MatchDecision
 function identityText(identity: MatchDecisionIdentity | null | undefined) {
@@ -94,16 +95,19 @@ export function MatchViews({
   const params = useSearchParams()
   const inspector = useDetailInspector()
   if (library === 'subscription') return null
+  const options: { value: View; label: string }[] = [
+    { value: 'diagnostics', label: 'Matches' },
+    { value: 'needs', label: 'Needs match' },
+    { value: 'decisions', label: 'Decisions' },
+  ]
+  if (library === 'track')
+    options.push({ value: 'spotify-releases', label: 'Spotify releases' })
   return (
     <Segmented<View>
       label="Matches view"
       value={view}
       wrap
-      options={[
-        { value: 'diagnostics', label: 'Matches' },
-        { value: 'needs', label: 'Needs match' },
-        { value: 'decisions', label: 'Decisions' },
-      ]}
+      options={options}
       onChange={(next) => {
         const current = new URLSearchParams(params)
         if (next === 'diagnostics') current.delete('matchView')
@@ -250,7 +254,7 @@ export function MatchReview({
   view,
 }: {
   kind: Kind | 'track'
-  view: 'needs' | 'decisions'
+  view: ReviewView
 }) {
   const { apiBaseUrl } = useConfig()
   const decisions = view === 'decisions'

@@ -4,6 +4,20 @@ Open **System → Matches** and choose Tracks, Albums, Artists, Films or Subscri
 
 ## Tracks
 
+### Spotify releases
+
+Open **Review matches** in a track’s **Overview → Albums** or **Sources → Album**. To work through unresolved releases, open **System → Matches** with Tracks selected and choose **Spotify releases**. The list shows each release once, with the releases affecting the most library tracks first.
+
+Expand the track counts to see which tracks use the release. Compare the albums, their dates, track lists and library status. **Sources** opens the stored evidence. A Spotify URL copied by the MusicBrainz ID pass comes from the same selection as the ID. A catalog observation alone does not establish the correct edition.
+
+**Stronger evidence** identifies a single album with a direct Spotify reference and a Spotify observation or snapshot when the other matches rely on copied MusicBrainz IDs alone. No album is preselected.
+
+Select the album and choose **Use this album**. The choice applies to that exact Spotify release across tracks. It leaves albums, editions, track lists, listening history and library membership intact. **Add to library** remains a separate step. You can **Undo** the choice in the notice or in Album History.
+
+If the evidence is insufficient, **Cancel** leaves the issue open. **Review hidden album** shows the hidden record without restoring it. A protected choice, rejection or conflicting identifier blocks the change. Check the indicated Sources or History before trying again. A new competing record requires another review.
+
+### Track matches
+
 Use **Playability → No playable version** to find recordings you cannot play from Spotify in your library. **Any playable version** includes both direct matches and other confirmed versions of the same recording. Choose **Playable on this entry** or **Playable via another version** to see each separately. An album or playlist filter narrows the entries you see. A confirmed Spotify version on a different release still counts.
 
 **Match status** checks the entry's own provider evidence. **Missing Spotify on this entry** includes releases without their own Spotify ID. When another version is playable, the Spotify cell links to it, and Play and Add to queue use that version. Both library entries keep their identities. Existing Missing Spotify bookmarks open with **No playable version** selected. Choose **Any playability** to include every entry missing a direct match.

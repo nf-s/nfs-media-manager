@@ -14,6 +14,7 @@ import { AlbumReferencePlayButton } from './play-controls'
 import { useConfig } from './providers'
 import {
   TrackAlbumReferenceLink,
+  TrackSpotifyReleaseNotice,
   type useTrackAlbumAddition,
 } from './track-album-notices'
 
@@ -47,18 +48,27 @@ export default function TrackAlbums({
   const primary = albums.find(
     (row) =>
       row.id === albumAddition.catalogId ||
-      (albumAddition.exactId && row.spotifyAlbumId === albumAddition.exactId),
+      (!albumAddition.releaseDecision &&
+        albumAddition.exactId &&
+        row.spotifyAlbumId === albumAddition.exactId),
   )
   const ordered = primary
     ? [primary, ...albums.filter((row) => row !== primary)]
     : albums
   // The recorded album outside the catalogue, opened through Spotify.
   const recordedRelease =
-    !primary && albumAddition.openBySpotify ? albumAddition.name : null
-  if (query.isSuccess && !ordered.length && !recordedRelease)
-    return albumAddition.error ? (
-      <Notice tone="danger">{albumAddition.error}</Notice>
-    ) : null
+    !primary && (albumAddition.openBySpotify || albumAddition.releaseDecision)
+      ? albumAddition.name
+      : null
+  if (
+    query.isSuccess &&
+    !ordered.length &&
+    !recordedRelease &&
+    !albumAddition.error &&
+    !albumAddition.releaseConflict &&
+    !albumAddition.releaseDecision
+  )
+    return null
   return (
     <Section title="Albums" aside={more}>
       {(ordered.length > 0 || recordedRelease) && (
@@ -108,6 +118,11 @@ export default function TrackAlbums({
           Could not load the track&apos;s albums.
         </Notice>
       )}
+      <TrackSpotifyReleaseNotice
+        key={albumAddition.exactId}
+        item={item}
+        addition={albumAddition}
+      />
       {albumAddition.error && (
         <Notice tone="danger">{albumAddition.error}</Notice>
       )}

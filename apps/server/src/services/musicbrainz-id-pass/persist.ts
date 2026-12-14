@@ -12,6 +12,8 @@ import { createStableId } from '@/lib/media-utils'
 import { spotifyAlbumIdSql } from '@/lib/spotify-album-id-sql'
 import { musicBrainzLocalIdentity, providerReference } from '@/schemas/db'
 import { readAlbumMatchRejectionsForItems } from '@/services/album-match-rejections'
+import { lockLibraryTrackWrites } from '@/services/library-write-coordination'
+import { rawSpotifyAlbumReleaseIds } from '@/services/spotify-release-claims'
 import { recordTrackIsrcs } from '@/services/track-isrcs'
 import { retainIdPassReviews } from '../match-review-items'
 import {
@@ -455,6 +457,84 @@ type Write = {
   replaces: boolean
 }
 
+function isSpotifyAlbumSelection({
+  service,
+  kind,
+}: Pick<MusicBrainzIdPassSelection, 'service' | 'kind'>) {
+  return service === 'spotify' && kind === 'album'
+}
+
+const IdRowsSchema = z.array(z.object({ id: z.string() }))
+
+/** Lock in catalogue order, then fence edits to each proposed album before rechecking. */
+async function lockSpotifyAlbumTargets(
+  tx: Transaction,
+  decisions: readonly MusicBrainzIdPassDecided[],
+) {
+  const ids = decisions.flatMap((decision) =>
+    decision.kind === 'album' &&
+    decision.identity !== null &&
+    decision.selections.some(
+      (selection) =>
+        isSpotifyAlbumSelection(selection) &&
+        writesWorkingId('album', selection),
+    )
+      ? [decision.id]
+      : [],
+  )
+  if (!ids.length) return new Set<string>()
+  await lockLibraryTrackWrites(tx)
+  const { rows } = await tx.execute(sql`
+    select m.id from media_item m join album a on a.media_item_id = m.id
+    where m.id = any(${sql.param(ids)}::text[]) and m.media_type = 'album'
+      and m.metadata->>'legacyHidden' is distinct from 'true'
+    order by m.id for no key update of m`)
+  return new Set(IdRowsSchema.parse(rows).map(({ id }) => id))
+}
+
+const SpotifyAlbumClaimsSchema = z.array(
+  z.object({ album_id: z.string(), spotify_id: z.string() }),
+)
+
+/** Count stored and proposed owners together before any working IDs are replaced. */
+async function filterSpotifyAlbumWrites(
+  tx: Transaction,
+  writes: readonly Write[],
+  targets: ReadonlySet<string>,
+  counts: MusicBrainzIdPassWriteCounts,
+) {
+  const owners = new Map<string, Set<string>>()
+  const eligible = writes.filter(({ decision, selection }) => {
+    if (!isSpotifyAlbumSelection(selection)) return true
+    if (!targets.has(decision.id)) {
+      counts.stale += 1
+      return false
+    }
+    const ids = owners.get(selection.value) ?? new Set<string>()
+    ids.add(decision.id)
+    owners.set(selection.value, ids)
+    return true
+  })
+  if (!owners.size) return eligible
+  const claims = rawSpotifyAlbumReleaseIds(
+    undefined,
+    sql`= any(${sql.param([...owners.keys()])}::text[])`,
+  )
+  const { rows } = await tx.execute(sql`select * from (${claims}) held`)
+  for (const { album_id, spotify_id } of SpotifyAlbumClaimsSchema.parse(rows))
+    owners.get(spotify_id)?.add(album_id)
+
+  return eligible.filter(({ selection }) => {
+    if (
+      !isSpotifyAlbumSelection(selection) ||
+      (owners.get(selection.value)?.size ?? 0) <= 1
+    )
+      return true
+    counts.blocked += 1
+    return false
+  })
+}
+
 /** The writes still valid against what the library holds now, inside the job's transaction. */
 async function currentWrites(
   tx: Transaction,
@@ -516,8 +596,6 @@ async function currentWrites(
   )
 }
 
-const FilledSchema = z.array(z.object({ id: z.string() }))
-
 /** Fills the empty native Spotify column of each item whose new reference row was inserted. */
 async function fillNativeColumns(
   tx: Transaction,
@@ -544,7 +622,7 @@ async function fillNativeColumns(
           from v where t.media_item_id = v."mediaItemId" and t.spotify_track_id is null
             and not exists (select from library_track other where other.spotify_track_id = v.value)
           returning v.id`
-  const rows = FilledSchema.parse(
+  const rows = IdRowsSchema.parse(
     (
       await tx.execute(sql`
         with v as (
@@ -572,6 +650,7 @@ export async function persistMusicBrainzIdPassDecisions(
   run: MusicBrainzIdPassRun,
 ): Promise<MusicBrainzIdPassWriteCounts> {
   const counts = emptyCounts()
+  const spotifyAlbumTargets = await lockSpotifyAlbumTargets(tx, decisions)
   await retainIdPassReviews(tx, decisions, run.jobId)
   const evidence = evidenceRows(decisions, run)
   for (let start = 0; start < evidence.length; start += 500) {
@@ -593,13 +672,22 @@ export async function persistMusicBrainzIdPassDecisions(
     )
     if (!candidates.length) continue
     const staleReplaced: Omit<Write, 'replaces'>[] = []
-    const planned = await currentWrites(
+    const current = await currentWrites(
       tx,
       kind,
       candidates,
       counts,
       staleReplaced,
     )
+    const planned =
+      kind === 'album'
+        ? await filterSpotifyAlbumWrites(
+            tx,
+            current,
+            spotifyAlbumTargets,
+            counts,
+          )
+        : current
     for (const { decision, selection } of staleReplaced) {
       const target = referenceTarget(selection)
       const { independent } = await splitIndependent(

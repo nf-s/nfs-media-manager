@@ -925,6 +925,7 @@ const redoDecisionActions: Record<
   show: 'choose-candidate',
   separate: 'reject-match',
   'keep-separate': 'reject-match',
+  'spotify-release': 'choose-candidate',
   rematch: 'restore-automatic',
   remove: null,
 }

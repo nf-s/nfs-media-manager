@@ -1,7 +1,10 @@
 'use client'
 
 import { useQuery } from '@tanstack/react-query'
-import type { MusicBrainzIdPassStep } from '@repo/schemas/musicbrainz-id-pass'
+import {
+  MusicBrainzIdPassStepSchema,
+  type MusicBrainzIdPassStep,
+} from '@repo/schemas/musicbrainz-id-pass'
 import {
   MusicBrainzLocalIdentitiesSchema,
   type MusicBrainzLocalIdentityValue,
@@ -17,6 +20,7 @@ import {
   TableRow,
 } from '@repo/ui/components/ui/table'
 import { fetchApiData } from '@/utils/api'
+import { DetailLink } from './detail-link'
 import { useConfig } from './providers'
 import { useTableWidths } from './secondary-table'
 
@@ -55,6 +59,11 @@ const stepLabels: Record<MusicBrainzIdPassStep, string> = {
   original: 'Earliest release',
 }
 
+export function musicBrainzIdPassStepLabel(rule: string) {
+  const parsed = MusicBrainzIdPassStepSchema.safeParse(rule)
+  return parsed.success ? stepLabels[parsed.data] : rule
+}
+
 const entityLabels: Record<string, string> = {
   'release-group': 'Release group',
   release: 'Release',
@@ -73,6 +82,12 @@ const columns = [
 
 function WorkingId({ id }: { id: MusicBrainzLocalIdentityValue }) {
   const working = id.workingId
+  if (!working && id.competingAlbumId)
+    return (
+      <DetailLink kind="album" id={id.competingAlbumId} tab="sources">
+        Also on another album
+      </DetailLink>
+    )
   if (!working) return <EmptyValue />
   return (
     <Pill tone="outline">

@@ -73,6 +73,10 @@ import { createProviderRequest } from './provider-requests'
 import { saveProviderResponseCapture } from './provider-response-history'
 import { recordSpotifyCatalogCodes } from './spotify-catalog-codes'
 import { lockInteractiveCatalogWrites } from './catalog-write-lock'
+import {
+  activeSpotifyReleaseDecisions,
+  spotifyReleaseMembers,
+} from './spotify-release-claims'
 import { spotifySearchRecordingId } from './track-match-diagnostics'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
@@ -1069,6 +1073,22 @@ async function hasCompleteStoredSpotifyTrackList(
   )
 }
 
+/** The choice may have changed while Spotify was returning the album. */
+async function requireSingleReleaseOwner(
+  tx: Transaction,
+  mediaItemId: string,
+  releaseId: string,
+) {
+  const { rows } =
+    await tx.execute(sql`select 1 from (${spotifyReleaseMembers([releaseId], true)}) owners
+    where library_id=${mediaItemId} and not hidden`)
+  if (!rows.length)
+    throw new ServerError({
+      statusCode: 409,
+      message: 'The Spotify release matches changed. Review them again.',
+    })
+}
+
 /** Add the chosen release and its complete track list in one library transaction. */
 export async function addStoredSpotifyAlbum(
   mediaItemId: string,
@@ -1081,6 +1101,8 @@ export async function addStoredSpotifyAlbum(
       await lockInteractiveCatalogWrites(writer)
       const album = await readLinkedAlbum(writer, mediaItemId)
       if (!album?.spotifyIds.includes(releaseId)) throw releaseUnavailable()
+      if (!album.inLibrary)
+        await requireSingleReleaseOwner(writer, mediaItemId, releaseId)
       const complete = await hasCompleteStoredSpotifyTrackList(
         writer,
         mediaItemId,
@@ -1104,6 +1126,7 @@ export async function addStoredSpotifyAlbum(
     })
     const current = await readLinkedAlbum(tx, mediaItemId)
     if (!current?.spotifyIds.includes(releaseId)) throw releaseUnavailable()
+    await requireSingleReleaseOwner(tx, mediaItemId, releaseId)
     const result = await promoteCatalogMediaInTransaction(
       tx,
       mediaItemId,
@@ -1121,6 +1144,17 @@ export async function addStoredSpotifyAlbum(
 export async function addCatalogItem(mediaItemId: string, ownerId: string) {
   const canonicalId = await resolveCatalogMediaId(db, mediaItemId)
   const album = await readLinkedAlbum(db, canonicalId)
+  if (album && !album.inLibrary && !album.spotifyIds.length) {
+    const displaced =
+      await db.execute(sql`select 1 from (${activeSpotifyReleaseDecisions()}) d
+      where ${canonicalId}=any(d.other_ids) limit 1`)
+    if (displaced.rows.length)
+      throw new ServerError({
+        statusCode: 409,
+        message:
+          'Another album was chosen for this Spotify release. Review the choice in History.',
+      })
+  }
   if (
     !album ||
     !album.spotifyIds.length ||

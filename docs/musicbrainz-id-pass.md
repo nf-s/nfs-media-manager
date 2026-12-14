@@ -207,7 +207,11 @@ An ISRC row also has `source: "musicbrainz-local-id-pass"` and `recordedAt`.
 
 When a new Spotify album or track row is inserted, the pass also fills the native column if it is empty: `album.spotify_url` (as the Spotify album address) or `library_track.spotify_track_id`. A track column is filled only when no other track holds that ID and no other track in the window takes it. `columns` lists what was filled.
 
+The album write checks the exact Spotify release after taking the shared catalogue write lock. An accepted Spotify reference or native URL on a different album blocks the new reference and URL, including claims from earlier windows, outside the library, on hidden records or set aside in a release review. When multiple albums in one window would claim the same release, the pass leaves every proposed claim in evidence. The `blocked` count includes each skipped write. A blocked replacement preserves the earlier Spotify reference, and the proposed ID appears in Sources under **From MusicBrainz** without a working ID.
+
 A release-level ID can reach an album identified only at the release-group level: the selection order picks it from the group's releases, and `source` records the release that supplied it.
+
+In Sources under **From MusicBrainz**, **Also on another album** opens the competing record’s Sources when an unused Spotify ID also appears in that album’s stored claims or evidence.
 
 ### Evidence only
 
@@ -238,7 +242,7 @@ Only allow-listed pairs record a selection, so an evidence-only service with sev
 
 - The pass never updates or deletes a row without its marker and never overwrites a native column that holds a value. An ID the library holds with [independent evidence](#independent-evidence) is never replaced or removed; see [what a revert cannot see](#what-a-revert-cannot-see) for the exception.
 - It never writes an ID the library refused: a blocked reference ID (above) or an album match rejection for that provider.
-- Writes are checked again in the job's transaction. If the library gained its own ID for the pair since the plan, or another run wrote one, the write is skipped and counted as `stale`; a refused ID is counted as `blocked`.
+- Writes are checked again in the job's transaction. If the library gained its own ID for the pair since the plan, or another run wrote one, the write is skipped and counted as `stale`. The same applies to a proposed Spotify write when its album has since been hidden. A refused ID or a competing Spotify album write is counted as `blocked`.
 - A second run, with the same or a new run ID, writes nothing: evidence and reference rows have stable IDs and are inserted with `on conflict do nothing`, and a value already held is not written again.
 
 ### A later provider scrape

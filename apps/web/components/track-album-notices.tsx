@@ -1,12 +1,14 @@
 'use client'
 
-import type { ReactNode } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { LibraryChange } from '@repo/schemas/library-changes'
 import type { CatalogMembershipInput } from '@repo/schemas/manual-add'
 import type { TrackDetail } from '@repo/schemas/tracks'
 import { SpotifyAlbumReferenceResultSchema } from '@repo/schemas/spotify-album-reference'
 import { Section } from '@repo/ui/components/ds/facts'
 import { Notice } from '@repo/ui/components/ds/feedback'
+import { formatCount } from '@repo/ui/lib/format'
 import { useCatalogMembership } from '@/hooks/use-catalog-membership'
 import {
   existingLibraryAddition,
@@ -14,10 +16,12 @@ import {
   useLibraryAddition,
 } from '@/hooks/use-library-addition'
 import { fetchApiData } from '@/utils/api'
+import { libraryChangesKey, loadLibraryChanges } from '@/utils/library-changes'
 import {
   invalidateManualMediaAddition,
   rememberManualMediaAddition,
 } from '@/utils/manual-media-add'
+import { spotifyReleaseChangeQuery } from '@/utils/spotify-release-review'
 import {
   describeScrobbledAlbum,
   describeUnlistedAlbum,
@@ -30,6 +34,10 @@ import { errorMessage } from './lastfm-sync'
 import { useAnnounceLibraryAddition, useConfig } from './providers'
 import ServiceIconLinks from './service-icon-links'
 import { SpotifyAlbumReferenceLink } from './spotify-album-reference-link'
+import {
+  SpotifyReleaseChangeNotice,
+  SpotifyReleaseReviewAction,
+} from './spotify-release-review'
 
 /** Overview and Sources share the add result while the track detail stays open. */
 export function useTrackAlbumAddition(item: TrackDetail) {
@@ -38,17 +46,26 @@ export function useTrackAlbumAddition(item: TrackDetail) {
   const client = useQueryClient()
   const reference = trackAlbumReference(item)
   const { exactId, album, openBySpotify } = reference
-  const target = { kind: 'album', catalogId: album?.id, externalId: exactId }
-  const receipt = useLibraryAddition(target, album?.inLibrary)
-  const feedback = receipt?.feedback
   const identities: CatalogMembershipInput['items'] = exactId
     ? [{ mediaType: 'album', externalId: exactId }]
     : []
   const membership = useCatalogMembership(identities)
-  const exact = membership.data?.items.find(
+  const matched = membership.data?.items.find(
     (entry) => entry.mediaType === 'album' && entry.externalId === exactId,
   )
-  const name = trackAlbumName(item, reference)
+  const exact = matched?.mediaType === 'album' ? matched : undefined
+  const releaseDecision = exact?.releaseDecision
+  const target = {
+    kind: 'album',
+    catalogId: releaseDecision?.targetId ?? album?.id,
+    externalId: releaseDecision ? null : exactId,
+  }
+  const receipt = useLibraryAddition(
+    target,
+    releaseDecision ? Boolean(exact?.mediaItemId) : album?.inLibrary,
+  )
+  const feedback = receipt?.feedback
+  const name = releaseDecision?.targetTitle ?? trackAlbumName(item, reference)
   const add = useMutation({
     retry: false,
     mutationFn: (spotifyAlbumId: string) =>
@@ -78,19 +95,23 @@ export function useTrackAlbumAddition(item: TrackDetail) {
       void invalidateManualMediaAddition(client, 'album')
     },
   })
-  const addedId = add.isSuccess && add.variables === exactId ? add.data : null
+  const addedId =
+    add.isSuccess &&
+    add.variables === exactId &&
+    (!releaseDecision || releaseDecision.targetId === add.data)
+      ? add.data
+      : null
   const savedId =
     addedId ??
     receipt?.committedId ??
     exact?.mediaItemId ??
-    (album?.inLibrary === false ? null : (album?.id ?? null))
-  const unlisted = album?.id === savedId ? null : savedId
-  const catalogId = savedId ?? album?.id ?? null
+    (releaseDecision || album?.inLibrary === false ? null : (album?.id ?? null))
+  const unlisted = releaseDecision || album?.id === savedId ? null : savedId
+  const catalogId = releaseDecision?.targetId ?? savedId ?? album?.id ?? null
   const saved = Boolean(savedId)
-  const error = add.isError
-    ? errorMessage(add.error, 'Could not add album.')
-    : exact?.ambiguous
-      ? 'More than one catalog record matches this Spotify release.'
+  const error =
+    add.isError && add.variables === exactId
+      ? errorMessage(add.error, 'Could not add album.')
       : null
   const canAdd =
     membership.isSuccess &&
@@ -119,7 +140,9 @@ export function useTrackAlbumAddition(item: TrackDetail) {
       />
     ) : undefined
   const action =
-    exactId && name && (!album || album.inLibrary === false) ? (
+    exactId &&
+    name &&
+    (!album || album.inLibrary === false || releaseDecision) ? (
       <span className="ds-actions">
         <ServiceIconLinks
           itemTitle={name}
@@ -147,6 +170,14 @@ export function useTrackAlbumAddition(item: TrackDetail) {
     action,
     showingReceipt: feedback?.phase === 'done',
     error,
+    releaseConflict: exact?.ambiguous
+      ? {
+          candidateCount: exact.releaseConflict?.candidateCount,
+          hidden: exact.releaseConflict?.hidden ?? false,
+        }
+      : null,
+    releaseDecision,
+    membershipUpdatedAt: membership.dataUpdatedAt,
   }
 }
 
@@ -159,7 +190,7 @@ export function TrackAlbumReferenceLink({
   addition: ReturnType<typeof useTrackAlbumAddition>
   children: ReactNode
 }) {
-  if (addition.openBySpotify)
+  if (addition.openBySpotify && !addition.releaseDecision)
     return (
       <SpotifyAlbumReferenceLink
         trackId={item.id}
@@ -175,6 +206,89 @@ export function TrackAlbumReferenceLink({
     </DetailLink>
   ) : (
     children
+  )
+}
+
+/** The exact Spotify release warning, decision and Undo shared by Overview and Sources. */
+export function TrackSpotifyReleaseNotice({
+  item,
+  addition,
+}: {
+  item: TrackDetail
+  addition: ReturnType<typeof useTrackAlbumAddition>
+}) {
+  const { apiBaseUrl } = useConfig()
+  const [saved, setSaved] = useState<{
+    change: LibraryChange
+    membershipAt: number
+  }>()
+  const justSaved =
+    saved?.membershipAt === addition.membershipUpdatedAt
+      ? saved.change
+      : undefined
+  const { releaseConflict, releaseDecision, exactId } = addition
+  const localReceipt =
+    justSaved ?? (saved?.change.undoneAt ? saved.change : undefined)
+  const changeId = releaseDecision?.changeId ?? localReceipt?.id
+  const changeQuery = spotifyReleaseChangeQuery(changeId ?? '')
+  const history = useQuery({
+    queryKey: libraryChangesKey(changeQuery),
+    enabled: Boolean(changeId),
+    queryFn: ({ signal }) =>
+      loadLibraryChanges(apiBaseUrl, changeQuery, signal),
+  })
+  const change =
+    (justSaved?.id === changeId ? justSaved : undefined) ??
+    history.data?.items.find(({ id }) => id === changeId) ??
+    (localReceipt?.id === changeId ? localReceipt : undefined)
+  const target = releaseDecision
+    ? { id: releaseDecision.targetId, title: releaseDecision.targetTitle }
+    : localReceipt?.target
+  const result = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (justSaved) result.current?.focus({ preventScroll: true })
+  }, [justSaved])
+  function remember(change: LibraryChange) {
+    setSaved({ change, membershipAt: addition.membershipUpdatedAt })
+  }
+  const count = releaseConflict?.candidateCount
+  const hidden = releaseConflict?.hidden && count === 1
+  return (
+    <>
+      {target && (
+        <div ref={result} tabIndex={-1}>
+          <SpotifyReleaseChangeNotice
+            change={change}
+            changeId={changeId}
+            target={target}
+            onChanged={remember}
+          />
+          {history.isError && (
+            <Notice tone="attention">Could not load Undo.</Notice>
+          )}
+        </div>
+      )}
+      {releaseConflict && exactId && (!target || change?.undoneAt) && (
+        <Notice
+          tone="attention"
+          action={
+            <SpotifyReleaseReviewAction
+              key={exactId}
+              spotifyAlbumId={exactId}
+              trackId={item.id}
+              label={hidden ? 'Review hidden album' : undefined}
+              onSaved={remember}
+            />
+          }
+        >
+          {hidden
+            ? 'The matching album is hidden.'
+            : count !== undefined && count > 1
+              ? `${formatCount(count)} albums match this Spotify release.`
+              : 'More than one catalog record matches this Spotify release.'}
+        </Notice>
+      )}
+    </>
   )
 }
 
@@ -200,7 +314,14 @@ export function TrackAlbumNotices({
   const unlistedText = describeUnlistedAlbum(name)
   const showRelease =
     Boolean(name) && (showingReceipt || !album || album.id !== savedId)
-  if (!showRelease && !error && item.scrobbledAlbums.length === 0) return null
+  if (
+    !showRelease &&
+    !error &&
+    !addition.releaseConflict &&
+    !addition.releaseDecision &&
+    item.scrobbledAlbums.length === 0
+  )
+    return null
   return (
     <Section title="Album">
       {showRelease && (
@@ -222,6 +343,11 @@ export function TrackAlbumNotices({
           )}
         </Notice>
       )}
+      <TrackSpotifyReleaseNotice
+        key={addition.exactId}
+        item={item}
+        addition={addition}
+      />
       {error && <Notice tone="danger">{error}</Notice>}
       {item.scrobbledAlbums.map((album) => {
         const text = describeScrobbledAlbum(album.scrobbles)

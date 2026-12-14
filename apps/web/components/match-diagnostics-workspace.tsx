@@ -87,6 +87,7 @@ import {
   trackDuplicateRows,
 } from '@/utils/track-duplicates'
 import { AlbumMatchHistory } from './album-match-history'
+import { SpotifyReleaseMatches } from './spotify-release-matches'
 import { BrowseItemsHead, ItemThumb } from './browse-items'
 import { ConfirmAction } from './confirm-action'
 import { DetailInspector } from './detail-inspector'
@@ -614,6 +615,13 @@ export default function MatchDiagnosticsWorkspace({
   library: LibraryView
 }) {
   const view = useSearchParams().get('matchView')
+  if (library === 'track' && view === 'spotify-releases')
+    return (
+      <>
+        <SpotifyReleaseMatches />
+        <DetailInspector />
+      </>
+    )
   if (library !== 'subscription' && (view === 'decisions' || view === 'needs'))
     return (
       <>
