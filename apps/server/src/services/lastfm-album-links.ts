@@ -79,6 +79,16 @@ export async function writeAlbumLinks(
   account: string,
   keys?: AlbumNameKey[],
 ) {
+  await writeAutomaticAlbumLinks(tx, account, keys)
+  await applyAlbumLinks(tx, account, keys)
+}
+
+/** The sync compares these decisions with the previous links before applying them. */
+export async function writeAutomaticAlbumLinks(
+  tx: Transaction,
+  account: string,
+  keys?: AlbumNameKey[],
+) {
   if (keys?.length === 0) return
   const albums = AlbumRowsSchema.parse(
     (
@@ -146,7 +156,6 @@ export async function writeAlbumLinks(
         select 1 from album a where a.media_item_id = r.album_id)
       on conflict do nothing`)
   }
-  await applyAlbumLinks(tx, account, keys)
 }
 
 /**

@@ -3202,6 +3202,8 @@ export const lastfmSync = pgTable('lastfm_sync', {
   totalPages: integer('total_pages'),
   newScrobbles: integer('new_scrobbles').notNull().default(0),
   syncedThrough: bigint('synced_through', { mode: 'number' }),
+  // Set after album linking, until the last track and artist totals commit.
+  linkBatchId: text('link_batch_id'),
   errorMessage: text('error_message'),
   leaseToken: text('lease_token'),
   leaseUntil: timestamp('lease_until'),
@@ -3212,6 +3214,21 @@ export const lastfmSync = pgTable('lastfm_sync', {
   }),
   ...timestampColumns,
 })
+
+// A sync removes each affected name in the transaction that links it.
+export const lastfmSyncTrack = pgTable(
+  'lastfm_sync_track',
+  {
+    username: text('username')
+      .notNull()
+      .references(() => lastfmSync.username, { onDelete: 'cascade' }),
+    artistKey: text('artist_key').notNull(),
+    trackKey: text('track_key').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.username, table.artistKey, table.trackKey] }),
+  ],
+)
 
 // Tracks the player played on Sonos rooms, kept to scrobble them to the
 // user's Last.fm account. Rows only de-duplicate reports and hold plays until

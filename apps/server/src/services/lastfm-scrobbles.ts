@@ -38,10 +38,12 @@ import {
   scrapeJob,
 } from '@/schemas/db'
 import { changeAlbumNameLink } from './album-names'
+import type { TaskJobContext, TaskJobResult } from './jobs'
 import {
   linkScrobblesToAlbums,
   refreshAlbumListening,
 } from './lastfm-album-links'
+import { advanceLastfmSyncLinks } from './lastfm-sync-links'
 import { refreshTrackLinks } from './track-links'
 import {
   getLastfmSpotifySearchJobs,
@@ -501,35 +503,6 @@ async function storePage(
   })
 }
 
-async function completeRun(
-  account: string,
-  token: string,
-  run: SyncRow,
-  activity?: LastfmSyncJobContext['activity'],
-) {
-  await activity?.('Linking scrobbles to albums')
-  await linkScrobblesToAlbums(account)
-  await activity?.('Updating album listening totals')
-  await refreshAlbumListeningFields()
-  await refreshTrackLinks(account, 'lastfm-sync', activity)
-  await activity?.('Saving the Last.fm sync checkpoint')
-  await db
-    .update(lastfmSync)
-    .set({
-      status: 'complete',
-      syncedThrough: run.windowTo,
-      completedAt: new Date(),
-      leaseToken: null,
-    })
-    .where(
-      and(
-        eq(lastfmSync.username, account),
-        eq(lastfmSync.status, 'running'),
-        eq(lastfmSync.leaseToken, token),
-      ),
-    )
-}
-
 /** Recomputes links and browse fields from stored scrobbles; no Last.fm requests. */
 export async function relinkLastfmScrobbles() {
   const configured = await credentials()
@@ -570,6 +543,7 @@ export type LastfmSyncJobResult =
 
 type ChunkOptions = {
   maxPages?: number
+  maxLinkPasses?: number
   budgetMs?: number
   spacingMs?: number
   retryDelaysMs?: number[]
@@ -582,9 +556,9 @@ type ChunkOptions = {
  * other failure, or one that persists, ends the job.
  */
 export async function runLastfmSyncJob(
-  context: LastfmSyncJobContext & { jobId?: string },
+  context: TaskJobContext,
   options: ChunkOptions = {},
-): Promise<LastfmSyncJobResult> {
+): Promise<TaskJobResult> {
   const maxPages = options.maxPages ?? CHUNK_PAGES
   const spacingMs = options.spacingMs ?? PAGE_SPACING_MS
   const retryDelaysMs = options.retryDelaysMs ?? RETRY_DELAYS_MS
@@ -592,6 +566,7 @@ export async function runLastfmSyncJob(
   const token = randomUUID()
   let account: string | null = null
   let pages = 0
+  let linking = false
   try {
     await context.activity?.('Checking for an open scrobble sync')
     const configured = await requireCredentials()
@@ -650,18 +625,34 @@ export async function runLastfmSyncJob(
           continue
         }
       }
-      await completeRun(configured.account, token, run, context.activity)
       if (pages > 0) await recordProviderSuccess('lastfm')
+      linking = true
+      const outcome = await advanceLastfmSyncLinks(
+        context,
+        run,
+        token,
+        deadline,
+        options.maxLinkPasses ?? 8,
+      )
+      if (outcome === 'stopped') return { outcome }
+      if (outcome === 'continue')
+        return {
+          outcome,
+          noProviderRequests: pages === 0,
+          message:
+            'Scrobble pages saved. The next job continues matching tracks.',
+        }
       const status = await getLastfmSyncStatus()
       return {
         outcome: 'complete',
+        noProviderRequests: pages === 0,
         message: `Sync complete. ${status.newScrobbles} new scrobbles; ${status.matchedScrobbles} of ${status.storedScrobbles} stored scrobbles are linked to albums.`,
       }
     }
   } catch (error) {
     // A cancelled job's request rejects before it is sent; that is not a provider failure.
     if (!(await context.isActive())) return { outcome: 'stopped' }
-    if (!(error instanceof ProviderResponseStorageError))
+    if (!linking && !(error instanceof ProviderResponseStorageError))
       await recordProviderFailure(lastfmPlugin, error)
     if (account)
       await db
@@ -681,6 +672,7 @@ export async function runLastfmSyncJob(
             eq(lastfmSync.leaseToken, token),
           ),
         )
+    if (linking) throw error
     return { outcome: 'failed', error }
   }
 }

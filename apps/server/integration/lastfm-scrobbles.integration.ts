@@ -17,7 +17,7 @@ import { env } from '@/env'
 import { replaceAlbumTracks } from '@/services/album-library-tracks'
 import { lastfmPlugin } from '@/plugins/builtin/lastfm'
 import * as schema from '@/schemas/db'
-import type { LastfmSyncJobContext } from '@/services/lastfm-scrobbles'
+import type { TaskJobContext } from '@/services/jobs'
 
 const database = `lastfm_scrobbles_${randomUUID().replaceAll('-', '')}`
 const connection = {
@@ -60,9 +60,10 @@ vi.mock('@/services/lastfm-scrobbles', async (importOriginal) => {
     await importOriginal<typeof import('@/services/lastfm-scrobbles')>()
   return {
     ...actual,
-    runLastfmSyncJob: (context: LastfmSyncJobContext) =>
+    runLastfmSyncJob: (context: TaskJobContext) =>
       actual.runLastfmSyncJob(context, {
         maxPages: 1,
+        maxLinkPasses: 1,
         spacingMs: 0,
         retryDelaysMs: [0, 0],
       }),
@@ -426,6 +427,168 @@ describe('Last.fm scrobble sync jobs with offline HTTP and a temporary database'
     respond(page(1, 0, [nowPlaying]))
     const status = await syncToEnd()
     expect(status).toMatchObject({ state: 'complete', storedScrobbles: 0 })
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('matches new plays against their full history without rewriting unrelated tracks', async () => {
+    respond(
+      page(1, 1, [
+        scrobble(old, 'First track'),
+        scrobble(old, 'Other', 'Other album'),
+      ]),
+    )
+    await syncToEnd()
+    const otherVersion = async () =>
+      (
+        await pool.query(
+          "select xmin::text from lastfm_track_source where track_key = 'other'",
+        )
+      ).rows
+    const before = await otherVersion()
+    expect(before).toHaveLength(1)
+    respond(page(1, 1, [scrobble(recent, 'First track')]))
+    expect(await syncToEnd()).toMatchObject({
+      state: 'complete',
+      newScrobbles: 1,
+    })
+    expect(await otherVersion()).toEqual(before)
+    const { rows } = await pool.query(`
+      select scrobble_count from lastfm_track_source s
+      join library_track t on t.media_item_id = s.track_media_item_id
+      where s.track_key = 'first track'`)
+    expect(rows).toEqual([{ scrobble_count: 2 }])
+  })
+
+  it('revisits earlier guest credits when a later title supplies or contradicts the guest', async () => {
+    const owners = async () =>
+      (await databaseClient.select().from(schema.lastfmTrackSource)).map(
+        (row) => row.trackMediaItemId,
+      )
+    const [position] = await databaseClient.select().from(schema.track)
+    const recording = position?.trackMediaItemId
+    if (!recording) throw new Error('Expected a recording')
+    respond(
+      page(1, 1, [
+        scrobble(old, 'First Track', 'Album fixture', 'Artist fixture, Guest'),
+      ]),
+    )
+    expect(await syncToEnd()).toMatchObject({
+      state: 'complete',
+      matchedScrobbles: 1,
+    })
+    expect(await owners()).not.toContain(recording)
+    respond(page(1, 1, [scrobble(recent, 'First Track (feat. Guest)')]))
+    expect(await syncToEnd()).toMatchObject({
+      state: 'complete',
+      matchedScrobbles: 2,
+    })
+    expect(await owners()).toEqual([recording, recording])
+    respond(page(1, 1, [scrobble(recent + 60, 'First Track (feat. Another)')]))
+    expect(await syncToEnd()).toMatchObject({
+      state: 'complete',
+      matchedScrobbles: 3,
+    })
+    expect(await owners()).not.toContain(recording)
+  })
+
+  it('resumes a cloud interruption after the final page without fetching it again', async () => {
+    const { queueLastfmSync } = await import('@/services/lastfm-sync-jobs')
+    const { getLastfmSyncStatus } = await import('@/services/lastfm-scrobbles')
+    const { recoverCloudJobById } = await import('@/services/cloud-job-store')
+    const { job } = await queueLastfmSync(null)
+    if (!job) throw new Error('Expected a queued sync')
+    await databaseClient
+      .update(schema.scrapeJob)
+      .set({ status: 'running', startedAt: new Date() })
+      .where(eq(schema.scrapeJob.id, job.id))
+    const [open] = await databaseClient
+      .update(schema.lastfmSync)
+      .set({
+        nextPage: 2,
+        totalPages: 1,
+        newScrobbles: 1,
+        leaseToken: 'interrupted',
+      })
+      .returning()
+    if (!open) throw new Error('Expected an open sync')
+    await databaseClient.insert(schema.lastfmScrobble).values({
+      id: 'stored-play',
+      username: open.username,
+      listenedAt: new Date(old * 1000),
+      artistName: 'Artist fixture',
+      artistKey: 'artist fixture',
+      trackName: 'First track',
+      trackKey: 'first track',
+      albumName: 'Album fixture',
+      albumKey: 'album fixture',
+    })
+    await recoverCloudJobById(job.id, 'lastfm')
+    expect(await getLastfmSyncStatus()).toMatchObject({
+      state: 'failed',
+      pagesFetched: 1,
+      totalPages: 1,
+      nextScheduledAt: null,
+    })
+    const resumed = await syncToEnd()
+    expect(resumed).toMatchObject({
+      state: 'complete',
+      pagesFetched: 1,
+      totalPages: 1,
+      storedScrobbles: 1,
+      matchedScrobbles: 1,
+    })
+    expect(resumed.nextScheduledAt).toBeTruthy()
+    const [saved] = await databaseClient.select().from(schema.lastfmSync)
+    expect(saved).toMatchObject({
+      syncedThrough: open.windowTo,
+      leaseToken: null,
+      linkBatchId: null,
+    })
+    expect(await databaseClient.$count(schema.lastfmTrackLink)).toBe(1)
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('rolls back an interrupted matching pass and resumes only its pending names', async () => {
+    const tracks = Array.from({ length: 26 }, (_, i) =>
+      scrobble(old + i, `Track ${String(i).padStart(2, '0')}`),
+    )
+    respond(page(1, 1, tracks))
+    // Fail the second pass after the sources have been written, before their links commit.
+    await pool.query(`alter table lastfm_track_link add constraint fixture_stop
+      check (track_key <> 'track 25')`)
+    try {
+      const failed = await syncToEnd()
+      expect(failed).toMatchObject({
+        state: 'failed',
+        storedScrobbles: 26,
+        nextScheduledAt: null,
+      })
+      expect((await syncJobs()).map((job) => job.status)).toEqual([
+        'succeeded',
+        'failed',
+      ])
+      expect(await databaseClient.$count(schema.lastfmTrackSource)).toBe(25)
+      expect(await databaseClient.$count(schema.lastfmTrackLink)).toBe(25)
+      expect(
+        await databaseClient.select().from(schema.lastfmSyncTrack),
+      ).toMatchObject([{ trackKey: 'track 25' }])
+    } finally {
+      await pool.query(
+        'alter table lastfm_track_link drop constraint fixture_stop',
+      )
+    }
+    queries.length = 0
+    expect(await syncToEnd()).toMatchObject({
+      state: 'complete',
+      storedScrobbles: 26,
+      newScrobbles: 26,
+    })
+    expect(
+      queries.some((query) => query.includes('delete from lastfm_album_link')),
+    ).toBe(false)
+    expect(await databaseClient.$count(schema.lastfmSyncTrack)).toBe(0)
+    expect(await databaseClient.$count(schema.lastfmTrackSource)).toBe(26)
+    expect(await databaseClient.$count(schema.lastfmTrackLink)).toBe(26)
     expect(request).toHaveBeenCalledTimes(1)
   })
 

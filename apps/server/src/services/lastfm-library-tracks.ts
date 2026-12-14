@@ -5,7 +5,9 @@ import type { TrackScrobbleNameKey } from '@repo/schemas/tracks'
 import { db } from '@/lib/db'
 import {
   createAlbumTrackAliasMatcher,
+  parseTrackNumberPrefix,
   splitScrobbleCredit,
+  titleCredit,
 } from '@/lib/album-track-aliases'
 import { albumNameKey } from '@/lib/album-import-candidates'
 import { standaloneLastfmTrackId } from '@/lib/track-matching'
@@ -476,9 +478,13 @@ export async function importLastfmTrackSources(
   const relatedArtist =
     scope &&
     (splitScrobbleCredit(scope.name.artistKey)?.primary ?? scope.name.artistKey)
-  const relatedArtists = names?.flatMap(({ artistKey }) => {
+  const relatedArtists = names?.flatMap(({ artistKey, trackKey }) => {
     const split = splitScrobbleCredit(artistKey)
-    return split ? [split.primary] : []
+    const title = parseTrackNumberPrefix(trackKey)?.title ?? trackKey
+    return [
+      ...(split ? [split.primary] : []),
+      ...(titleCredit(title).guest ? [artistKey] : []),
+    ]
   })
   const relatedNames = selectedNames
     ? sql`and (${nameSelection} or artist_key = any(${sql.param([...new Set(relatedArtists)])}::text[]))`
