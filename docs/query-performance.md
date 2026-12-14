@@ -42,6 +42,10 @@ The suite builds a synthetic library, refreshes planner statistics, runs the ser
 
 The Spotify search fixture stores ten catalog results with their albums, credits and provider evidence. Batching reduced the first save from 228 database statements to 20. Replaying the same results took 19. The regression test also covers an unavailable recording that appears again with a release identifier. [Spotify search persistence test](../apps/server/integration/spotify-search-persistence.performance.ts)
 
+The TIDAL Similar Tracks fixture saves 20 recommendations, including repeated releases and a rejected reference. Batching the catalogue writes reduced the first save from 284 statements to 91. A repeat used 92. The fixture allows 110 statements and 250 shared blocks on the explained reads per pass. It also checks that track positions, artist credits, release links and the rejected reference survive replay.
+
+For the 100-track integration fixture with mocked providers, counting Drizzle statements during `refreshTidalSimilar` gave 1,164 before batching and 626 after. This measures the complete local request including the inline checkpoints. The hosted app delivers the same checkpoints through the queue and reads progress separately.
+
 ### Album release-date filters
 
 Ordinary Albums Browse reads its toolbar totals independently of the page. A release-date range, alone or with Tags or Album Tags chips, uses one aggregate for the matching and scope totals. Both totals use the same database snapshot. Scope filters, archived visibility and edition visibility apply to both. A repeat on the same snapshot reuses the cached totals even if the page or order changes. The combined Albums list uses its cached exact matching total, with the date bounds in the matching count's predicate.

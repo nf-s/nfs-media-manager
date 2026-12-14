@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, gt, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import type { JsonValue } from '@repo/schemas/common'
+import { getJobActivityStage } from '@repo/schemas/job'
 import { isProviderItemNotFoundError } from '@repo/media-plugin-sdk'
 import {
   SPOTIFY_SIMILAR_LOOKUP_TASK,
@@ -32,6 +33,7 @@ import {
   SonovaultReferenceMetadataSchema,
 } from '@repo/schemas/sonovault'
 import { db } from '@/lib/db'
+import { cloudQueue, type TidalSaveMessage } from '@/lib/runtime'
 import { ServerError } from '@/lib/error'
 import { validIsrc } from '@/lib/isrc'
 import { createStableId } from '@/lib/media-utils'
@@ -56,8 +58,12 @@ import {
   tidalSimilar,
 } from '@/schemas/db'
 import {
+  completeTaskJobCheckpoint,
   createJob,
   createTaskJob,
+  failSimilarRead,
+  withRunningJob,
+  type JobTransaction,
   type TaskJobContext,
   type TaskJobResult,
 } from './jobs'
@@ -105,6 +111,7 @@ import {
 } from './sonovault-similar-lookup'
 import {
   lookupTidalSimilar,
+  similarSuggestions,
   similarSuggestionPages,
   similarTrackResponseUrl,
 } from './tidal-similar-lookup'
@@ -112,6 +119,7 @@ import { reconcileSimilarArtistCredits } from './catalog-artist-reconciliation'
 import { reconcileTidalJobArtists } from './tidal-artist-reconciliation'
 import { matchTarget } from './tidal-track-match'
 import { tryLockLibraryTrackWrites } from './album-library-tracks'
+import { lockLibraryTrackWritesInTransaction } from './library-write-coordination'
 
 type Reader = Pick<typeof db, 'select' | 'execute'>
 
@@ -785,16 +793,16 @@ export async function runTidalSimilar(
       })),
     )
     const suggestions = listed.map(({ suggestion }) => suggestion)
+    // Only these positions can use a paid lookup. The save resolves catalogue
+    // identities for the whole list one batch at a time.
+    const candidates = suggestions.slice(0, TIDAL_SIMILAR_LIMIT)
     const [items, coreOwners, pending] = await Promise.all([
-      mapSuggestions(db, options.kind, suggestions),
-      similarCoreOwners(options.kind, suggestions),
-      eligibleSpotifyLookups(db, options.kind, suggestions),
+      mapSuggestions(db, options.kind, candidates),
+      similarCoreOwners(options.kind, candidates),
+      eligibleSpotifyLookups(db, options.kind, candidates),
     ])
-    // Paid lookups cover the first page's positions, as before tracks were
-    // paged; later rows keep what the library and Core already know.
-    const unfamiliar = items.filter(
-      (item, index) =>
-        index < TIDAL_SIMILAR_LIMIT && unfamiliarSuggestion(item, coreOwners),
+    const unfamiliar = items.filter((item) =>
+      unfamiliarSuggestion(item, coreOwners),
     )
     const unfamiliarIds = new Set(unfamiliar.map((item) => item.tidalId))
     const codes = uniqueSpotifyCodes(
@@ -825,23 +833,41 @@ export async function runTidalSimilar(
       read.laterPageError === null
         ? null
         : `Page ${read.pagesRead + 1} failed (${read.laterPageError instanceof Error ? read.laterPageError.message : 'unknown error'}); kept the ${read.pagesRead === 1 ? 'first page' : `first ${read.pagesRead} pages`}.`
+    const message = [
+      `Read ${suggestions.length} similar ${noun} from TIDAL${fromSonovault ? ' with the TIDAL ID from Sonovault' : ''}${options.kind === 'track' ? ` over ${read.pagesRead} ${read.pagesRead === 1 ? 'page' : 'pages'}` : ''}.`,
+      pageNote,
+      spotify.message,
+      albums?.message,
+    ]
+      .filter(Boolean)
+      .join(' ')
+    const resultOptions = {
+      count: suggestions.length,
+      pages: read.pagesRead,
+      ...(pageNote ? { laterPageError: pageNote } : {}),
+      ...spotify.options,
+      ...albums?.options,
+    }
+    if (options.kind === 'track' && suggestions.length > TIDAL_SIMILAR_LIMIT)
+      return startTrackSave(
+        context,
+        {
+          readAt: readAt.toISOString(),
+          previousJobId: target.savedJobId,
+          rows: listed.map(({ suggestion, page }, index) => ({
+            id: suggestion.tidalId,
+            page,
+            position: suggestion.catalogPosition ?? index + 1,
+          })),
+          catalogIds: [],
+          message,
+        },
+        resultOptions,
+      )
     return {
       outcome: 'complete',
-      message: [
-        `Read ${suggestions.length} similar ${noun} from TIDAL${fromSonovault ? ' with the TIDAL ID from Sonovault' : ''}${options.kind === 'track' ? ` over ${read.pagesRead} ${read.pagesRead === 1 ? 'page' : 'pages'}` : ''}.`,
-        pageNote,
-        spotify.message,
-        albums?.message,
-      ]
-        .filter(Boolean)
-        .join(' '),
-      options: {
-        count: suggestions.length,
-        pages: read.pagesRead,
-        ...(pageNote ? { laterPageError: pageNote } : {}),
-        ...spotify.options,
-        ...albums?.options,
-      },
+      message,
+      options: resultOptions,
       persist: async (tx) => {
         const [item] = await tx
           .select({ id: mediaItem.id })
@@ -856,19 +882,7 @@ export async function runTidalSimilar(
           suggestions,
           pages: listed.map(({ page }) => page),
         })
-        const values = {
-          kind: options.kind,
-          items: StoredItemsSchema.parse(observed),
-          scrapeJobId: context.jobId,
-          readAt,
-        }
-        await tx
-          .insert(tidalSimilar)
-          .values({ mediaItemId: options.itemId, ...values })
-          .onConflictDoUpdate({
-            target: [tidalSimilar.mediaItemId, tidalSimilar.provider],
-            set: { ...values, updatedAt: readAt },
-          })
+        await storeSimilarList(tx, options, context.jobId, readAt, observed)
       },
     }
   } catch (error) {
@@ -881,7 +895,7 @@ export async function runTidalSimilar(
 async function similarPageResponses(
   database: Pick<typeof db, 'select'>,
   jobId: string,
-  options: { tidalId?: string; captured?: boolean } = {},
+  options: { tidalId?: string; captured?: boolean; ids?: string[] } = {},
 ) {
   const rows = await database
     .select({
@@ -898,6 +912,7 @@ async function similarPageResponses(
         eq(providerResponse.provider, PROVIDER),
         eq(providerResponse.phase, 'task'),
         eq(providerResponse.status, 200),
+        options.ids ? inArray(providerResponse.id, options.ids) : undefined,
         options.tidalId
           ? eq(
               providerResponse.requestUrl,
@@ -960,17 +975,21 @@ async function withoutSeed<T extends { suggestion: TidalSuggestion }>(
   )
 }
 
-async function observeStoredTidalSuggestions(
-  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
-  input: {
-    kind: TidalSimilarKind
-    itemId: string
-    jobId: string | null
-    observedAt?: Date
-    suggestions: TidalSuggestion[]
-    /** The page, counted from 1, each suggestion came from. */
-    pages?: readonly number[]
-  },
+type StoredObservation = {
+  kind: TidalSimilarKind
+  itemId: string
+  jobId: string | null
+  observedAt?: Date
+  suggestions: TidalSuggestion[]
+  /** The page, counted from 1, each suggestion came from. */
+  pages?: readonly number[]
+}
+
+async function observeTidalBatch(
+  tx: JobTransaction,
+  input: StoredObservation,
+  pageResponses: readonly string[],
+  responseId?: string,
 ) {
   if (!input.suggestions.length) return []
   // A stored list keeps no page, but pages before the last hold 20 each.
@@ -979,12 +998,6 @@ async function observeStoredTidalSuggestions(
     (item.catalogPosition
       ? Math.ceil(item.catalogPosition / TIDAL_SIMILAR_LIMIT)
       : 1)
-  const pageResponses = input.jobId
-    ? await similarPageResponseIds(tx, input.jobId)
-    : []
-  const responseId = input.jobId
-    ? await latestCatalogResponseId(tx, input.jobId, PROVIDER)
-    : undefined
   const ids = await observeTidalSuggestions(
     tx,
     input.kind,
@@ -1003,11 +1016,34 @@ async function observeStoredTidalSuggestions(
       },
     })),
   )
-  const items = input.suggestions.map((item, index) => {
+  return input.suggestions.map((item, index) => {
     const id = ids[index]
     if (!id) throw new Error('Missing observed TIDAL suggestion')
     return { ...item, catalogCoreMatched: undefined, catalogMediaItemId: id }
   })
+}
+
+async function observeStoredTidalSuggestions(
+  tx: JobTransaction,
+  input: StoredObservation,
+) {
+  if (!input.suggestions.length) return []
+  const pageResponses = input.jobId
+    ? await similarPageResponseIds(tx, input.jobId)
+    : []
+  const responseId = input.jobId
+    ? await latestCatalogResponseId(tx, input.jobId, PROVIDER)
+    : undefined
+  const items = await observeTidalBatch(tx, input, pageResponses, responseId)
+  return linkTidalList(tx, input, items, responseId)
+}
+
+async function linkTidalList(
+  tx: JobTransaction,
+  input: Pick<StoredObservation, 'kind' | 'jobId' | 'itemId' | 'observedAt'>,
+  items: TidalSuggestion[],
+  responseId?: string,
+) {
   const mapped = await observeTidalSimilarLibraryMatches(
     tx,
     items,
@@ -1028,6 +1064,232 @@ async function observeStoredTidalSuggestions(
       ? { ...item, catalogCoreMatched: true }
       : item,
   )
+}
+
+async function storeSimilarList(
+  tx: JobTransaction,
+  target: { kind: TidalSimilarKind; itemId: string },
+  jobId: string,
+  readAt: Date,
+  items: TidalSuggestion[],
+) {
+  const values = {
+    kind: target.kind,
+    items: StoredItemsSchema.parse(items),
+    scrapeJobId: jobId,
+    readAt,
+  }
+  await tx
+    .insert(tidalSimilar)
+    .values({ mediaItemId: target.itemId, ...values })
+    .onConflictDoUpdate({
+      target: [tidalSimilar.mediaItemId, tidalSimilar.provider],
+      set: { ...values, updatedAt: readAt },
+    })
+}
+
+// Rebuild the ordered selection from its original receipts.
+// The completed prefix and its catalogue evidence commit together.
+const TrackSaveSchema = z.object({
+  readAt: z.string().datetime(),
+  previousJobId: z.string().nullable(),
+  rows: z
+    .array(
+      z.object({
+        id: TidalIdSchema,
+        page: z.number().int().min(1).max(TIDAL_SIMILAR_TRACK_PAGES),
+        position: z.number().int().positive(),
+      }),
+    )
+    .min(1)
+    .max(TIDAL_SIMILAR_TRACK_LIMIT),
+  receipts: z.array(itemId).min(1).max(TIDAL_SIMILAR_TRACK_PAGES),
+  catalogIds: z.array(itemId).max(TIDAL_SIMILAR_TRACK_LIMIT),
+  message: z.string(),
+})
+type TrackSave = z.infer<typeof TrackSaveSchema>
+
+async function startTrackSave(
+  context: TaskJobContext,
+  save: Omit<TrackSave, 'receipts'>,
+  options: Record<string, JsonValue>,
+): Promise<TaskJobResult> {
+  const { jobId } = context
+  const queue = cloudQueue()
+  const first: TidalSaveMessage = {
+    type: 'tidal-similar-save',
+    jobId,
+    offset: 0,
+  }
+  await context.activity('Saving job results', {
+    done: 0,
+    total: save.rows.length,
+    unit: 'tracks',
+  })
+  await context.checkpoint(async (tx) => {
+    const receipts = await similarPageResponseIds(tx, jobId)
+    if (receipts.length < Math.max(...save.rows.map((row) => row.page)))
+      throw new Error('Missing TIDAL response for a saved page')
+    const value = JSON.stringify({
+      ...options,
+      tidalSave: TrackSaveSchema.parse({ ...save, receipts }),
+    })
+    await tx
+      .update(scrapeJob)
+      .set({
+        options: sql`${scrapeJob.options} || ${value}::jsonb`,
+        updatedAt: new Date(),
+      })
+      .where(eq(scrapeJob.id, jobId))
+    // Send under the same row lock the consumer takes. A delivery from a
+    // rolled-back transaction cannot advance a missing checkpoint.
+    if (queue) await queue.send(first)
+  })
+  if (queue) return { outcome: 'saving' }
+  await executeTidalSimilarSave(first, 1)
+  return { outcome: 'checkpoint-complete' }
+}
+
+function currentSave(job: typeof scrapeJob.$inferSelect, offset: number) {
+  if (
+    job.provider !== PROVIDER ||
+    job.options.task !== TIDAL_SIMILAR_TASK ||
+    job.options.kind !== 'track' ||
+    !job.options.tidalSave
+  )
+    return
+  const save = TrackSaveSchema.parse(job.options.tidalSave)
+  if (save.catalogIds.length === offset) return save
+}
+
+/** One locked slice per hosted delivery. Local jobs use the same commits inline. */
+export async function executeTidalSimilarSave(
+  message: TidalSaveMessage,
+  attempts: number,
+) {
+  const queue = cloudQueue()
+  const { jobId } = message
+  let offset = message.offset
+  for (;;) {
+    let next: TidalSaveMessage | undefined
+    try {
+      await withRunningJob(jobId, async (tx, job) => {
+        const save = currentSave(job, offset)
+        if (!save) return
+        // A redelivery with the same cursor lost the previous transaction.
+        // A duplicate after commit has an older cursor and was ignored above.
+        if (attempts > 1) {
+          await failSimilarRead(tx, job, 'worker_interrupted')
+          return
+        }
+        const pending = await saveTrackBatch(tx, job, save)
+        if (pending === undefined) return
+        next = { ...message, offset: pending }
+        if (queue) await queue.send(next)
+      })
+    } catch {
+      await withRunningJob(jobId, async (tx, job) => {
+        if (currentSave(job, offset))
+          await failSimilarRead(tx, job, 'save_failed')
+      })
+      return
+    }
+    if (queue || !next) return
+    offset = next.offset
+  }
+}
+
+async function saveTrackBatch(
+  tx: JobTransaction,
+  job: typeof scrapeJob.$inferSelect,
+  save: TrackSave,
+) {
+  const options = SimilarOptionsSchema.parse(job.options)
+  const activity = getJobActivityStage(job.options)
+  if (!activity) throw new Error('Missing TIDAL save activity')
+  const { itemId, tidalId } = options
+  const jobId = job.id
+  const readAt = new Date(save.readAt)
+  const offset = save.catalogIds.length
+  const finished = offset === save.rows.length
+  const rows = finished
+    ? save.rows
+    : save.rows.slice(offset, offset + TIDAL_SIMILAR_LIMIT)
+  const receiptFor = (page: number) => {
+    const id = save.receipts[page - 1]
+    if (!id) throw new Error('Missing TIDAL response for a saved page')
+    return id
+  }
+  const pageIds = [...new Set(rows.map(({ page }) => receiptFor(page)))]
+  const receipts = await similarPageResponses(tx, jobId, {
+    tidalId,
+    captured: true,
+    ids: pageIds,
+  })
+  const pages = new Map(
+    receipts.map(({ id, text }) => {
+      const document = TidalSimilarDocumentSchema.parse(JSON.parse(text ?? ''))
+      return [id, similarSuggestions('track', tidalId, document)]
+    }),
+  )
+  const suggestions = rows.map(({ id, page, position }) => {
+    const item = pages.get(receiptFor(page))?.find((row) => row.tidalId === id)
+    if (!item) throw new Error('Missing saved TIDAL page')
+    return { ...item, catalogPosition: position }
+  })
+  await lockLibraryTrackWritesInTransaction(tx, 'tidal-observation')
+  const target = await similarTarget(tx, 'track', itemId)
+  if (
+    target?.tidalId !== tidalId ||
+    target.savedJobId !== save.previousJobId ||
+    target.source?.kind !== options.tidalIdSource
+  )
+    throw new Error('TIDAL match or saved list changed during the read')
+  const origin = { kind: options.kind, itemId, jobId, observedAt: readAt }
+  if (!finished) {
+    const observed = await observeTidalBatch(
+      tx,
+      {
+        ...origin,
+        suggestions,
+        pages: rows.map(({ page }) => page),
+      },
+      save.receipts,
+    )
+    const catalogIds = [
+      ...save.catalogIds,
+      ...observed.map((item) => item.catalogMediaItemId),
+    ]
+    const value = JSON.stringify({
+      tidalSave: { ...save, catalogIds },
+      activity: { ...activity, done: catalogIds.length },
+    })
+    await tx
+      .update(scrapeJob)
+      .set({
+        options: sql`${scrapeJob.options} || ${value}::jsonb`,
+        updatedAt: new Date(),
+      })
+      .where(eq(scrapeJob.id, jobId))
+    return catalogIds.length
+  }
+
+  // The matching rules compare credits across pages. Run them once with the
+  // full list, in a fresh invocation, and publish only the finished list.
+  const items = suggestions.map((item, index) => {
+    const id = save.catalogIds[index]
+    if (!id) throw new Error('Missing observed TIDAL suggestion')
+    return { ...item, catalogMediaItemId: id }
+  })
+  await tx
+    .update(scrapeJob)
+    .set({
+      options: sql`${scrapeJob.options} - 'tidalSave'`,
+    })
+    .where(eq(scrapeJob.id, jobId))
+  await completeTaskJobCheckpoint(tx, jobId, save.message, {})
+  const linked = await linkTidalList(tx, origin, items, save.receipts.at(-1))
+  await storeSimilarList(tx, options, jobId, readAt, linked)
 }
 
 /** Projects a bounded batch of the Similar pages still cached by the app. */
@@ -1668,11 +1930,13 @@ async function readTidalSimilar(
   id: string,
   browse = false,
 ): Promise<TidalSimilar> {
+  // A terminal status stops polling. Read it before the list so publication
+  // between these queries cannot pair success with the previous result.
+  const job = await latestSimilarRead(db, id)
   const target = await similarTarget(db, kind, id)
   if (!target) notFound(kind)
-  const [matchJob, job, { lookupJob, lookupJobs }, items] = await Promise.all([
+  const [matchJob, { lookupJob, lookupJobs }, items] = await Promise.all([
     latestMatchJob(db, kind, id),
-    latestSimilarRead(db, id),
     similarLookupJobs(db, id, PROVIDER),
     target.items.length ? presentSimilarItems(db, kind, target, browse) : [],
   ])

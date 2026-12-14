@@ -382,7 +382,7 @@ app.openapi(
     responses: {
       200: {
         description:
-          'Match an unmatched item on TIDAL, or else read its similar items, in this request',
+          'Match an unmatched item on TIDAL or read its similar items. Larger track lists finish saving in the background.',
         content: {
           'application/json': {
             schema: createResponseSchema(TidalSimilarSchema),

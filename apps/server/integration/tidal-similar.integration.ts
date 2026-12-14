@@ -26,6 +26,11 @@ import {
 } from '@repo/schemas/tidal'
 import { env } from '@/env'
 import {
+  withCloudQueue,
+  type RuntimeQueue,
+  type TidalSaveMessage,
+} from '@/lib/runtime'
+import {
   clearTidalTokenCache,
   TidalSimilarDocumentSchema,
 } from '@/lib/tidal-api'
@@ -44,10 +49,17 @@ const connection = {
 const admin = new pg.Client({ ...connection, database: env.DATABASE_NAME })
 const pool = new pg.Pool({ ...connection, database })
 let catalogLockStatements: number | undefined
+let orderedRead: string[] | undefined
 const databaseClient = drizzle(pool, {
   schema,
   logger: {
     logQuery(statement: string) {
+      if (orderedRead) {
+        if (statement.includes("->>'task' in ('tidal-similar')"))
+          orderedRead.push('status')
+        if (statement.includes('left join "tidal_similar"'))
+          orderedRead.push('list')
+      }
       if (
         catalogLockStatements !== undefined &&
         statement.includes('pg_advisory_xact_lock(614106)')
@@ -83,11 +95,13 @@ vi.mock('@/lib/provider-secrets', () => ({
 }))
 
 import {
+  bulkCancelJobs,
   getJob,
   processQueuedJobs,
   recoverInterruptedSimilarReads,
 } from '@/services/jobs'
 import * as albumCatalogue from '@/services/album-catalogue'
+import { getCloudProviderDispatchPolicy } from '@/services/cloud-job-store'
 import {
   dismissCoreMatch,
   readMusicBrainzCoreStates,
@@ -105,6 +119,7 @@ import {
 } from '@/services/provider-task-replay'
 import {
   backfillTidalSimilarDiscoveries,
+  executeTidalSimilarSave,
   getTidalSimilar,
   refreshTidalSimilar,
   suggestionsNeedingSpotify,
@@ -2284,6 +2299,187 @@ describe('similar tracks over several TIDAL pages', () => {
   const input = { kind: 'tracks', id: trackId } satisfies Parameters<
     typeof getTidalSimilar
   >[0]
+
+  function hostedSave() {
+    const messages: TidalSaveMessage[] = []
+    const send: RuntimeQueue['send'] = async (message) => {
+      if (message.type === 'tidal-similar-save') messages.push(message)
+    }
+    const deliver = (message: TidalSaveMessage, attempts = 1) =>
+      withCloudQueue({ send }, () => executeTidalSimilarSave(message, attempts))
+    function take() {
+      const message = messages.shift()
+      if (!message) throw new Error('Expected a TIDAL save message')
+      return message
+    }
+    return {
+      messages,
+      take,
+      deliver,
+      start: () =>
+        withCloudQueue({ send }, () => refreshTidalSimilar(input, userId)),
+    }
+  }
+
+  it('checkpoints 20 tracks per delivery and publishes the ordered list only when complete', async () => {
+    serveTrackPages([2])
+    const prior = await refreshTidalSimilar(input, userId)
+    serveTrackPages([20, 20, 20, 20, 20])
+    const save = hostedSave()
+    const result = await save.start()
+    if (!result.job) throw new Error('Missing job')
+    const jobId = result.job.jobId
+    expect(result.job.status).toBe('running')
+    expect(result.readAt).toBe(prior.readAt)
+    const fetches = request.mock.calls.length
+    for (const offset of [0, 20, 40, 60, 80]) {
+      const part = save.take()
+      expect(part).toEqual({ type: 'tidal-similar-save', jobId, offset })
+      await save.deliver(part)
+      // A lost acknowledgement after commit cannot advance or fail the next batch.
+      await save.deliver(part, 2)
+      const job = await getJob(jobId)
+      expect(job).toMatchObject({
+        status: 'running',
+        options: {
+          activity: { done: offset + 20, total: 100, unit: 'tracks' },
+        },
+      })
+      const [saved] = await databaseClient
+        .select()
+        .from(schema.tidalSimilar)
+        .where(eq(schema.tidalSimilar.mediaItemId, trackId))
+      expect(saved?.scrapeJobId).toBe(prior.job?.jobId)
+      expect(saved?.items).toHaveLength(2)
+      const evidence = await databaseClient
+        .select({ position: schema.catalogObservation.position })
+        .from(schema.catalogObservation)
+        .where(
+          and(
+            eq(schema.catalogObservation.jobId, jobId),
+            eq(schema.catalogObservation.operation, 'similar'),
+            eq(schema.catalogObservation.targetKind, 'track'),
+          ),
+        )
+        .orderBy(schema.catalogObservation.position)
+      expect(evidence.map((row) => row.position)).toEqual(
+        numbered(1, offset + 20),
+      )
+      expect(save.messages).toHaveLength(1)
+    }
+    const final = save.take()
+    await save.deliver(final)
+    await save.deliver(final, 2)
+    // Once a poll sees success it stops. A commit between the two SELECTs
+    // must only be able to pair a running job with the newly published list.
+    orderedRead = []
+    const complete = await getTidalSimilar(input)
+    const reads = orderedRead
+    orderedRead = undefined
+    expect(reads.slice(0, 2)).toEqual(['status', 'list'])
+    expect(complete.job).toMatchObject({ jobId, status: 'succeeded' })
+    expect(complete.items.map((row) => row.catalogPosition)).toEqual(
+      numbered(1, 100),
+    )
+    expect((await getJob(jobId))?.options.tidalSave).toBeUndefined()
+    expect(save.messages).toHaveLength(0)
+    expect(request.mock.calls).toHaveLength(fetches)
+  }, 60000)
+
+  it('fails a redelivered interrupted save once and preserves the last list and all receipts', async () => {
+    serveTrackPages([2])
+    const prior = await refreshTidalSimilar(input, userId)
+    serveTrackPages([20, 7])
+    const save = hostedSave()
+    await save.start()
+    await save.deliver(save.take())
+    const lost = save.take()
+    const fetches = request.mock.calls.length
+    await save.deliver(lost, 2)
+    await save.deliver(lost, 3)
+    const job = await getJob(lost.jobId)
+    expect(job?.status).toBe('failed')
+    expect(job?.finishedAt).toBeTruthy()
+    expect(job?.logs.filter((log) => log.level === 'error')).toHaveLength(1)
+    expect(job?.logs.at(-1)?.metadata).toMatchObject({
+      reason: 'worker_interrupted',
+      previousActivity: { done: 20, total: 27 },
+    })
+    const after = await getTidalSimilar(input)
+    expect(after.readAt).toBe(prior.readAt)
+    expect(after.items.map((i) => i.tidalId)).toEqual(
+      prior.items.map((i) => i.tidalId),
+    )
+    expect((await pagedRead(lost.jobId)).responses).toHaveLength(2)
+    expect(save.messages).toHaveLength(0)
+    expect(request.mock.calls).toHaveLength(fetches)
+  })
+
+  it('finishes saved pages while a later 429 blocks TIDAL dispatch', async () => {
+    serveTrackPages([20, 8, 20], { failing: { page: 3, status: 429 } })
+    const save = hostedSave()
+    const result = await save.start()
+    expect(result.job?.status).toBe('running')
+    const [gate] = await databaseClient
+      .select({ cooldownUntil: schema.providerRequestState.cooldownUntil })
+      .from(schema.providerRequestState)
+      .where(eq(schema.providerRequestState.provider, 'tidal'))
+    const cooldown = gate?.cooldownUntil?.getTime()
+    expect(cooldown).toBeGreaterThan(Date.now())
+    expect(await getCloudProviderDispatchPolicy('tidal')).toMatchObject({
+      blocked: true,
+      wakeAt: cooldown,
+    })
+    const calls = request.mock.calls.length
+    for (const offset of [0, 20, 28]) {
+      const part = save.take()
+      expect(part.offset).toBe(offset)
+      await save.deliver(part)
+    }
+    const saved = await getTidalSimilar(input)
+    expect(saved.job?.status).toBe('succeeded')
+    expect(saved.items.map((item) => item.catalogPosition)).toEqual(
+      numbered(1, 28),
+    )
+    expect(request.mock.calls).toHaveLength(calls)
+    expect(save.messages).toHaveLength(0)
+  })
+
+  it('does not publish or dispatch another batch after cancellation', async () => {
+    serveTrackPages([20, 7])
+    const save = hostedSave()
+    await save.start()
+    await save.deliver(save.take())
+    const next = save.take()
+    await bulkCancelJobs({ jobIds: [next.jobId], confirmRunning: true }, userId)
+    await save.deliver(next)
+    expect((await getJob(next.jobId))?.status).toBe('cancelled')
+    expect((await getTidalSimilar(input)).items).toEqual([])
+    expect(save.messages).toHaveLength(0)
+  })
+
+  it('fails the save if a retained page disappears, without another provider request', async () => {
+    serveTrackPages([20, 7])
+    const save = hostedSave()
+    await save.start()
+    await save.deliver(save.take())
+    const next = save.take()
+    const fetches = request.mock.calls.length
+    await databaseClient
+      .delete(schema.providerResponse)
+      .where(
+        and(
+          eq(schema.providerResponse.jobId, next.jobId),
+          eq(schema.providerResponse.ordinal, 2),
+        ),
+      )
+    await save.deliver(next)
+    const job = await getJob(next.jobId)
+    expect(job?.status).toBe('failed')
+    expect(job?.logs.at(-1)?.metadata).toMatchObject({ reason: 'save_failed' })
+    expect(save.messages).toHaveLength(0)
+    expect(request.mock.calls).toHaveLength(fetches)
+  })
 
   it('follows next cursors to the last page, keeps TIDAL order and stores every page with the job', async () => {
     serveTrackPages([20, 20, 7])

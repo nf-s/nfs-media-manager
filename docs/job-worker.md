@@ -49,7 +49,7 @@ Catalogue writers share one exclusive lock and record their transaction ID in `l
 
 ## Jobs run in the request
 
-A provider whose manifest sets `runsInRequest` (TIDAL) has no queue. `createJob` and `createTaskJob` insert its job already `running`, so no dispatcher can claim it, and run it in the same request through the same code a dispatcher uses (`runClaimedJob`, then the task or album handler). The request returns the finished job; the job row is the run's record, and its requests and responses are stored on it like any job's. A job of that provider still `queued` from before is claimed and run in the request instead of creating a new one; one `running` in another request is returned as it is. No queue is woken and Providers shows no dispatch controls for it. A task of a queued provider runs in the request the same way when its task definition sets `runsInRequest`, as Spotify's track album lookup and Last.fm's similar-tracks read (`lastfm-similar`) do; that provider's other work stays queued. A task definition can also set `runsInRequest: false` to keep a task queued when its provider runs its other jobs in the request; `tidal-playlist-explore` does this, as TIDAL's browse track matches already queue (`queueForBrowse`). A task that reads in chunks sets `continueSameJob`: both playlist Explore tasks (`tidal-playlist-explore`, `lastfm-playlist-explore`) return to the queue under the same job ID after each chunk until no list is missing.
+A provider whose manifest sets `runsInRequest` (TIDAL) normally reads in the request. `createJob` and `createTaskJob` insert its job already `running`, so no dispatcher can claim it, and run it in the same request through the same code a dispatcher uses (`runClaimedJob`, then the task or album handler). The job records the requests and responses. The request normally returns the finished job. A job of that provider still `queued` from before is claimed and run in the request instead of creating a new one; one `running` in another request is returned as it is. A task of a queued provider runs in the request the same way when its task definition sets `runsInRequest`, as Spotify's track album lookup and Last.fm's similar-tracks read (`lastfm-similar`) do; that provider's other work stays queued. A task definition can also set `runsInRequest: false` to keep a task queued when its provider runs its other jobs in the request; `tidal-playlist-explore` does this, as TIDAL's browse track matches already queue (`queueForBrowse`). A task that reads in chunks sets `continueSameJob`: both playlist Explore tasks (`tidal-playlist-explore`, `lastfm-playlist-explore`) return to the queue under the same job ID after each chunk until no list is missing.
 
 Every request still goes through the provider's request gate (`createProviderRequest`), which queued jobs, local workers and other in-request calls share, so together they never exceed its concurrency and spacing, and a 429 cooldown stops them all. A job run in the request waits at most `IN_REQUEST_SLOT_WAIT_MS` (10 seconds) for a slot (`maxSlotWaitMs`); then nothing is sent, nothing is recorded as a provider failure, and the job fails. A cooldown or halt before the run refuses it without a job; a cooldown, busy slot or 429 during it finishes the job as failed. Both answer 429 with "<Provider> is rate limited. Try again in N seconds."
 
@@ -122,7 +122,25 @@ the [Spotify batch integration tests](../apps/server/integration/spotify-batches
 
 ### Interrupted Similar Tracks reads
 
-Direct and Two hops reads from TIDAL and Last.fm run within the request.
+Direct and Two hops reads from TIDAL and Last.fm fetch pages in the request.
+For a direct TIDAL list with more than 20 recommendations the hosted
+request returns the running job after matching. The existing import queue
+delivers its ID and the next offset. Each delivery records at most 20
+tracks and advances the job's progress under the same row lock. Local
+reads run those transactions inline. Neither path repeats provider requests.
+
+These database-only deliveries use the import queue directly. The provider
+dispatcher can be cooling down after a later page returned 429 while earlier
+pages are ready to save. The [multi-page integration tests](../apps/server/integration/tidal-similar.integration.ts)
+check the dispatch deadline and the saved partial result together.
+
+The final delivery compares matches and artist credits across pages, then
+publishes the ordered list and completes the job in one transaction. The
+previous list remains available until then. An interrupted save can leave
+catalogue evidence for completed batches, with links to the original pages.
+If a delivery is retried while its offset is still current, the job is marked
+failed. Deliveries for earlier offsets and closed jobs have no effect.
+
 If the request ends unexpectedly, the five-minute maintenance check marks a
 running track read failed after 15 minutes without a job update or a provider
 response. It skips jobs locked by a writer and checks them again on the next

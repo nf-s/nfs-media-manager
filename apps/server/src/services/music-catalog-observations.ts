@@ -2,6 +2,7 @@ import { and, desc, eq, gte, lt, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import type { SpotifyTrackSearchCandidate } from '@repo/schemas/spotify-track-search'
 import {
+  TIDAL_SIMILAR_LIMIT,
   tidalSuggestionTitle,
   type LastfmSimilarItem,
   type TidalSimilarKind,
@@ -21,7 +22,9 @@ import {
 import {
   observeCatalogMedia,
   observeCatalogOccurrences,
+  observeTidalCatalogBatch,
   resolveDiscoveryReferences,
+  resolveTidalCatalogObservation,
   type CatalogMedia,
   type CatalogOrigin,
 } from './catalog-discoveries'
@@ -312,6 +315,30 @@ export async function observeTidalSuggestions(
   const albumMatches = await resolveDiscoveryReferences(tx, [
     ...albums.values(),
   ])
+  const batch: ReturnType<typeof resolveTidalCatalogObservation>[] | undefined =
+    kind === 'track' &&
+    !requireCoreDecision &&
+    entries.length > 1 &&
+    entries.length <= TIDAL_SIMILAR_LIMIT &&
+    entries.every(
+      ({ item, origin }) =>
+        origin.operation === 'similar' &&
+        item.tidalId &&
+        item.linkedAlbums?.every(({ id }) => id) !== false,
+    )
+      ? []
+      : undefined
+  const observe = async (
+    media: CatalogMedia,
+    origin: CatalogOrigin,
+    matches: typeof suggestionMatches,
+  ) => {
+    if (!batch)
+      return observeCatalogMedia(tx, media, origin, undefined, matches)
+    const entry = resolveTidalCatalogObservation(media, origin, matches)
+    batch.push(entry)
+    return entry.id
+  }
   const ids: (string | undefined)[] = []
   for (const { item, origin } of entries) {
     const media =
@@ -347,17 +374,10 @@ export async function observeTidalSuggestions(
         libraryMatch: { basis: 'musicbrainz-core', value: corroboratingId },
       }
     const observed = occurrence('tidal', origin)
-    const trackId = await observeCatalogMedia(
-      tx,
-      media,
-      observed,
-      undefined,
-      suggestionMatches,
-    )
+    const trackId = await observe(media, observed, suggestionMatches)
     ids.push(trackId)
     for (const [index, release] of (item.linkedAlbums ?? []).entries())
-      await observeCatalogMedia(
-        tx,
+      await observe(
         albums.get(release.id) ?? tidalLinkedAlbumMedia(release),
         {
           ...observed,
@@ -371,10 +391,10 @@ export async function observeTidalSuggestions(
             index + 1,
           ]),
         },
-        undefined,
         albumMatches,
       )
   }
+  if (batch) await observeTidalCatalogBatch(tx, batch)
   return ids
 }
 

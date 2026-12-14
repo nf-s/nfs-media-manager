@@ -42,6 +42,7 @@ import { currentArtistId } from './artist-names'
 import {
   blockDiscoveryCore,
   discoveryCoreBasis,
+  discoveryCoreEvidence,
   markCoreSpotifyProjections,
   recordDiscoveryCoreMatch,
   resolveCoreDiscoveries,
@@ -458,6 +459,20 @@ function originKey(origin: CatalogOrigin) {
 type CatalogTarget = { kind: string; id: string }
 export type CatalogOccurrence = { target: CatalogTarget; origin: CatalogOrigin }
 
+function catalogMediaOccurrence(
+  id: string,
+  media: CatalogMedia,
+  origin: CatalogOrigin,
+): CatalogOccurrence {
+  const core = discoveryCoreBasis(media, id)
+  return {
+    target: { kind: media.kind, id },
+    origin: core
+      ? { ...origin, details: { ...origin.details, musicbrainzCore: core } }
+      : origin,
+  }
+}
+
 export async function observeCatalogOccurrences(
   tx: Transaction,
   occurrences: CatalogOccurrence[],
@@ -719,6 +734,7 @@ async function observeCredits(
   media: CatalogMedia,
   origin: CatalogOrigin,
   outside: boolean,
+  pendingOccurrences?: CatalogOccurrence[],
 ) {
   let credits = media.credits ?? []
   if (
@@ -807,7 +823,9 @@ async function observeCredits(
       role,
       position,
     )
-    await observeCatalogOccurrence(tx, occurrence.target, occurrence.origin)
+    if (pendingOccurrences) pendingOccurrences.push(occurrence)
+    else
+      await observeCatalogOccurrence(tx, occurrence.target, occurrence.origin)
   }
   if (
     outside &&
@@ -1094,17 +1112,114 @@ export async function observeCatalogMedia(
       .values(withCoreReferenceProvenance(reference))
       .onConflictDoNothing()
 
-  const core = discoveryCoreBasis(media, id)
-  await observeCatalogOccurrence(
-    tx,
-    { kind: media.kind, id },
-    core
-      ? { ...origin, details: { ...origin.details, musicbrainzCore: core } }
-      : origin,
-  )
+  await observeCatalogOccurrences(tx, [
+    catalogMediaOccurrence(id, media, origin),
+  ])
   if (pendingSpotifyCredits) pendingSpotifyCredits.push(...creditMatches)
   else await reconcileSpotifyRecordingCredits(tx, creditMatches)
   return id
+}
+
+export function resolveTidalCatalogObservation(
+  media: CatalogMedia,
+  origin: CatalogOrigin,
+  matches: Awaited<ReturnType<typeof resolveDiscoveryReferences>>,
+) {
+  const match = media.externalId ? matches.get(media.externalId) : undefined
+  const existingId =
+    match?.references.size === 1
+      ? match.references.values().next().value
+      : undefined
+  return {
+    id: existingId ?? newCatalogMediaId(media, origin, match?.blocked),
+    existingId,
+    media,
+    origin,
+  }
+}
+
+/** Store a Similar Tracks batch after its TIDAL identities were resolved under the catalogue lock. */
+export async function observeTidalCatalogBatch(
+  tx: Transaction,
+  entries: ReturnType<typeof resolveTidalCatalogObservation>[],
+) {
+  const existingIds = [
+    ...new Set(
+      entries.flatMap(({ existingId }) => (existingId ? [existingId] : [])),
+    ),
+  ]
+  const existingOutside = new Set(
+    existingIds.length
+      ? (
+          await tx
+            .select({ id: mediaItem.id })
+            .from(mediaItem)
+            .where(
+              and(
+                inArray(mediaItem.id, existingIds),
+                eq(mediaItem.inLibrary, false),
+              ),
+            )
+        ).map(({ id }) => id)
+      : [],
+  )
+  const outside = new Map<string, CatalogMedia>()
+  for (const { id, existingId, media } of entries) {
+    if (existingId && !existingOutside.has(id)) continue
+    const first = outside.get(id)
+    // Single-row upserts fill empty fields in this order. A release can occur
+    // on several recommendations, and several IDs can identify the same item.
+    outside.set(
+      id,
+      first
+        ? {
+            ...first,
+            releaseDate: first.releaseDate ?? media.releaseDate,
+            durationSec: first.durationSec ?? media.durationSec,
+          }
+        : media,
+    )
+  }
+  await writeOutsideCatalogMedia(
+    tx,
+    [...outside].map(([id, media]) => ({ id, media })),
+  )
+
+  const coreTargets = new Set(
+    entries.flatMap(({ id, media }) =>
+      discoveryCoreEvidence(media) ? [id] : [],
+    ),
+  )
+  const references: (typeof providerReference.$inferInsert)[] = []
+  const occurrences: CatalogOccurrence[] = []
+  for (const { id, existingId, media, origin } of entries) {
+    await recordDiscoveryCoreMatch(tx, media, id, origin.jobId)
+    await observeCredits(
+      tx,
+      id,
+      media,
+      origin,
+      !existingId || existingOutside.has(id),
+      occurrences,
+    )
+    const reference = catalogReferenceValues(id, media)
+    if (reference) {
+      // A later Core match on the same item consults the native references.
+      if (coreTargets.has(id))
+        await tx
+          .insert(providerReference)
+          .values(withCoreReferenceProvenance(reference))
+          .onConflictDoNothing()
+      else references.push(reference)
+    }
+    occurrences.push(catalogMediaOccurrence(id, media, origin))
+  }
+  if (references.length)
+    await tx
+      .insert(providerReference)
+      .values(references.map(withCoreReferenceProvenance))
+      .onConflictDoNothing()
+  await observeCatalogOccurrences(tx, occurrences)
 }
 
 export async function promoteCatalogMediaInTransaction(

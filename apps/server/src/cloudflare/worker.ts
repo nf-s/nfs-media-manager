@@ -38,7 +38,8 @@ import { queueDueSpotifyPodcastSync } from '@/services/spotify-podcast-sync-jobs
 import { queueDueMixStationSync } from '@/services/mix-station-sync-jobs'
 import { queueDueSpotifyPlaylistSyncs } from '@/services/spotify-playlist-sync'
 import { queueDueSpotifySavedAlbumSyncs } from '@/services/spotify-saved-album-job'
-import { withCloudQueue } from '@/lib/runtime'
+import { TidalSaveMessageSchema, withCloudQueue } from '@/lib/runtime'
+import { executeTidalSimilarSave } from '@/services/tidal-similar'
 import {
   AI_TEXT_MODEL,
   AI_TRANSCRIPTION_MODEL,
@@ -329,8 +330,12 @@ export default {
       try {
         await run(bindings, async () => {
           const task = ImportMessageSchema.safeParse(message.body)
+          const save = TidalSaveMessageSchema.safeParse(message.body)
           if (task.success) {
             await executeQueuedImport(task.data.importId)
+            message.ack()
+          } else if (save.success) {
+            await executeTidalSimilarSave(save.data, message.attempts)
             message.ack()
           } else {
             await consumeCloudJobMessage(

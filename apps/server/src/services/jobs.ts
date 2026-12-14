@@ -467,9 +467,27 @@ async function saveTaskJobEnd(
   return logId
 }
 
-// Direct and Two hops reads run in the HTTP request, without a dispatcher
-// lease. A lost request can leave its last stage running indefinitely.
+// In-request reads have no dispatcher lease. The same backstop covers a
+// missing delivery during a multi-page TIDAL save.
 const similarReadIdleMs = 15 * 60_000
+
+/** Only called under the running job's row lock. */
+export async function failSimilarRead(
+  tx: JobTransaction,
+  job: Pick<typeof scrapeJob.$inferSelect, 'id' | 'options'>,
+  reason: 'worker_interrupted' | 'save_failed',
+) {
+  await saveTaskJobEnd(
+    tx,
+    job,
+    'failed',
+    'error',
+    reason === 'worker_interrupted'
+      ? 'Similar Tracks read interrupted. Review any saved responses before retrying.'
+      : 'Could not save the TIDAL Similar Tracks results. The previous list is unchanged.',
+    { reason },
+  )
+}
 
 export async function recoverInterruptedSimilarReads() {
   const cutoff = new Date(Date.now() - similarReadIdleMs)
@@ -510,14 +528,7 @@ export async function recoverInterruptedSimilarReads() {
     const active = new Set(recent.map((row) => row.id))
     for (const job of interrupted) {
       if (active.has(job.id)) continue
-      await saveTaskJobEnd(
-        tx,
-        job,
-        'failed',
-        'error',
-        'Similar Tracks read interrupted. Review any saved responses before retrying.',
-        { reason: 'worker_interrupted' },
-      )
+      await failSimilarRead(tx, job, 'worker_interrupted')
     }
   })
 }
@@ -1978,6 +1989,7 @@ export type TaskJobResult = (
   | LastfmSyncJobResult
   | { outcome: 'continue'; message?: string }
   | { outcome: 'checkpoint-complete' }
+  | { outcome: 'saving' }
 ) & {
   failureClassification?: MatchClassification
   metadata?: Record<string, JsonValue>
@@ -3278,7 +3290,8 @@ async function processTaskJob(
       return { outcome: 'failed', error }
     })
 
-  if (result.outcome === 'checkpoint-complete') return
+  if (result.outcome === 'checkpoint-complete' || result.outcome === 'saving')
+    return
   if (result.outcome === 'stopped') {
     // A user cancellation has already closed the job; this covers a dispatcher stop.
     await finish('cancelled', 'warn', result.stoppedMessage ?? stoppedMessage)
