@@ -481,6 +481,106 @@ test('Sources offers Spotify search on uncovered tracks and opens a verified alt
   assert.doesNotMatch(alternate, />Search Spotify<\/button>|Match to Spotify/)
 })
 
+test('Overview links a playback match to Spotify Sources and keeps the recording artwork', () => {
+  const playback = {
+    ...scrobbled,
+    artworkUrl: 'https://example.test/playback.jpg',
+    playbackSpotifyTrackId: '1234567890ABCDEFGHIJKL',
+  }
+  const html = render(playback)
+  assert.match(html, /src="https:\/\/example.test\/playback.jpg"/)
+  assert.match(html, />Playback match</)
+  assert.match(html, /tab=sources&amp;sourceProvider=spotify/)
+  assert.doesNotMatch(
+    html,
+    />Unmatched<|data-workspace-label="Match to Spotify"/,
+  )
+  assert.match(html, /data-workspace-label="View source details"/)
+  assert.match(
+    html,
+    /role="menuitem"[^>]*><svg[^>]*lucide-search[^>]*>.*?<\/svg>Match to Spotify<\/button>/,
+  )
+  const sources = render(playback, 'sourceProvider=spotify', 'sources')
+  assert.match(sources, />Playback match</)
+  assert.match(sources, /1234567890ABCDEFGHIJKL/)
+  assert.doesNotMatch(sources, /ISRC .* matched by/)
+  const direct = render({
+    ...playback,
+    spotifyTrackId: '1234567890ABCDEFGHIJKM',
+    spotifyMatch: 'spotify-search',
+  })
+  assert.match(direct, />Spotify track search</)
+  assert.doesNotMatch(direct, />Playback match</)
+  assert.match(render(scrobbled), />Unmatched</)
+})
+
+test('saving Now Playing artwork refreshes only a blank Overview for the same recording', async (t) => {
+  const { refreshPlaybackArtwork } = await import('./player-library-actions')
+  const client = new QueryClient()
+  t.after(() => client.clear())
+  const api = 'http://localhost:4001'
+  const spotifyId = '1234567890ABCDEFGHIJKL'
+  const artworkUrl = 'https://example.test/now-playing.jpg'
+  const item = { ...scrobbled, playbackSpotifyTrackId: spotifyId }
+  const { queryKey } = trackDetailOptions(api, item.id)
+  client.setQueryData(queryKey, item)
+  const observation = {
+    originatingTrackId: item.id,
+    spotifyId,
+    title: item.title,
+    artists: [],
+    artworkUrl,
+  }
+  let reads = 0
+  const observer = new QueryObserver(client, {
+    queryKey,
+    staleTime: Infinity,
+    queryFn: async () => {
+      reads++
+      return { ...item, artworkUrl }
+    },
+  })
+  t.after(observer.subscribe(() => undefined))
+  await refreshPlaybackArtwork(client, api, {
+    ...observation,
+    kind: 'track',
+    spotifyId: '1234567890ABCDEFGHIJKM',
+  })
+  assert.equal(reads, 0)
+  await refreshPlaybackArtwork(client, api, { ...observation, kind: 'track' })
+  assert.equal(client.getQueryData(queryKey)?.artworkUrl, artworkUrl)
+  await refreshPlaybackArtwork(client, api, { ...observation, kind: 'track' })
+  assert.equal(reads, 1)
+})
+
+test('a cover saved during the first Overview read refreshes its late blank result', async (t) => {
+  const { refreshPlaybackArtwork } = await import('./player-library-actions')
+  const client = new QueryClient()
+  t.after(() => client.clear())
+  const api = 'http://localhost:4001'
+  const spotifyId = '1234567890ABCDEFGHIJKL'
+  const artworkUrl = 'https://example.test/now-playing.jpg'
+  const item = { ...scrobbled, playbackSpotifyTrackId: spotifyId }
+  const { queryKey } = trackDetailOptions(api, item.id)
+  let reads = 0
+  const observer = new QueryObserver(client, {
+    queryKey,
+    queryFn: async () => (++reads === 1 ? item : { ...item, artworkUrl }),
+  })
+  t.after(observer.subscribe(() => undefined))
+  assert.equal(client.getQueryData(queryKey), undefined)
+  await refreshPlaybackArtwork(client, api, {
+    kind: 'track',
+    originatingTrackId: item.id,
+    spotifyId,
+    title: item.title,
+    artists: [],
+    artworkUrl,
+  })
+  assert.equal(client.getQueryData(queryKey)?.artworkUrl, artworkUrl)
+  assert.equal(reads, 2)
+})
+
 test('Spotify Sources opens the exact playback recording and its saved match evidence', () => {
   const spotifyId = '1234567890ABCDEFGHIJKL'
   const isrc = 'ZZAAA2600001'
@@ -499,6 +599,7 @@ test('Spotify Sources opens the exact playback recording and its saved match evi
       playbackSpotifyTrackId: spotifyId,
       playbackMatch: evidence,
     })
+    assert.match(render(track), />Playback match</)
     const html = render(track, 'sourceProvider=spotify', 'sources')
     assert.match(html, />Playback match</)
     assert.match(html, /<h4>Playback evidence<\/h4>/)

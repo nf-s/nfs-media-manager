@@ -2,6 +2,7 @@
 
 import { createContext, useContext, type ReactNode } from 'react'
 import {
+  type QueryClient,
   useMutation,
   useQueries,
   useQuery,
@@ -119,6 +120,37 @@ export function PlayerLibraryActions({ children }: { children: ReactNode }) {
   )
 }
 
+/** The player can save a cover on a different catalog entry from the track it opens. */
+export async function refreshPlaybackArtwork(
+  client: QueryClient,
+  apiBaseUrl: string,
+  observation: PlaybackCatalogItem,
+) {
+  if (
+    observation.kind !== 'track' ||
+    !observation.originatingTrackId ||
+    !observation.artworkUrl
+  )
+    return
+  const { queryKey } = trackDetailOptions(
+    apiBaseUrl,
+    observation.originatingTrackId,
+  )
+  // Opening Now Playing can start the detail read just before the save.
+  // Let that read finish before checking whether its cover is missing.
+  const detail = client.getQueryCache().find({ queryKey, exact: true })
+  if (detail?.state.fetchStatus === 'fetching')
+    await detail.promise?.catch(() => undefined)
+  const track = client.getQueryData(queryKey)
+  if (
+    track &&
+    !track.artworkUrl &&
+    !track.spotifyTrackId &&
+    track.playbackSpotifyTrackId === observation.spotifyId
+  )
+    return client.invalidateQueries({ queryKey, exact: true })
+}
+
 export function usePlayerLibraryMembership(
   items: readonly (PlaybackLibraryItem | null)[],
   operation: PlaybackCatalogInput['operation'],
@@ -165,6 +197,8 @@ export function usePlayerLibraryMembership(
               batch.map(([, item]) => item),
               signal,
             )
+            for (const [, observation] of batch)
+              void refreshPlaybackArtwork(client, apiBaseUrl, observation)
             for (const { kind, item, album } of result.items) {
               if (!item.inLibrary)
                 void client.invalidateQueries({

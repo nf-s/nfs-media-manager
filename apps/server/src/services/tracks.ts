@@ -312,13 +312,17 @@ async function loadTrackItems(
   )
   return rows.map((row) => {
     const spotifyTrackId = row.spotify_track_id
+    const playback = shadowPlayback.get(row.id)
     const links = trackBrowseLinks(providers, row.link_targets, spotifyTrackId)
     return TrackListItemSchema.parse({
       id: row.id,
       inLibrary: row.in_library,
       mediaType: 'track',
       title: row.title,
-      artworkUrl: row.artwork_url,
+      ...playback,
+      artworkUrl:
+        row.artwork_url ??
+        (includeObservedRelease ? (playback?.artworkUrl ?? null) : null),
       releaseDate: row.release_date,
       artists: row.artist_credits.map((credit) => credit.name),
       artistCredits: row.artist_credits,
@@ -344,7 +348,6 @@ async function loadTrackItems(
       lastfmScrobbles: row.lastfm_scrobbles,
       dateAdded: row.in_library ? row.date_added : null,
       spotifyTrackId,
-      ...shadowPlayback.get(row.id),
       spotifyAlbumId: row.spotify_album_id
         ? spotifyAlbumId(row.spotify_album_id)
         : null,
@@ -494,6 +497,7 @@ export const listTrackFilterOptions = (query: Partial<BrowseFacetQuery>) =>
   listBrowseFacets('track', query)
 
 const ListeningDetailSchema = z.object({
+  playback_artwork_url: TrackListItemSchema.shape.artworkUrl,
   total: z.coerce.number(),
   first: z.number().nullable(),
   last: z.number().nullable(),
@@ -528,7 +532,17 @@ async function getTrackSpotifyAlternate(id: string) {
   return row?.alternate
 }
 
-async function getTrackListeningDetail(id: string) {
+async function getTrackListeningDetail(id: string, playbackId?: string) {
+  // An ISRC lookup can identify the Spotify recording without returning a
+  // cover. Use only that exact recording's art, never its album identity.
+  const playbackArtwork = playbackId
+    ? sql`(select ${trackArtwork(sql`mi`, sql`am`)}
+        from library_track lt join media_item mi on mi.id = lt.media_item_id
+        left join media_item am on am.id = coalesce(lt.album_media_item_id, ${observedTrackRelease()})
+          and am.metadata->>'legacyHidden' is distinct from 'true'
+        where lt.spotify_track_id = ${playbackId}
+          and mi.metadata->>'legacyHidden' is distinct from 'true')`
+    : sql`null`
   // Share one item-scoped history read across the lifetime, monthly, source
   // and album aggregates.
   const result = await db.execute(sql`
@@ -571,6 +585,7 @@ async function getTrackListeningDetail(id: string) {
       order by count desc, artist_key, track_key limit 50
     )
     select count(*) as total,
+      ${playbackArtwork} as playback_artwork_url,
       extract(epoch from min(listened_at))::float8 as first,
       extract(epoch from max(listened_at))::float8 as last,
       coalesce((select jsonb_agg(months order by month) from months), '[]'::jsonb) as months,
@@ -603,7 +618,10 @@ export async function getTrackDetail(
   const { id } = item
   const [listening, lastfmSources, spotifyAlternate] = await Promise.all([
     measureRequestPhase('trackDetailListening', () =>
-      getTrackListeningDetail(id),
+      getTrackListeningDetail(
+        id,
+        item.artworkUrl ? undefined : item.playbackSpotifyTrackId,
+      ),
     ),
     measureRequestPhase('trackDetailNames', () => getLastfmTrackNames(id)),
     item.spotifyTrackId && spotifyIdPattern.test(item.spotifyTrackId)
@@ -614,6 +632,7 @@ export async function getTrackDetail(
   ])
   return TrackDetailSchema.parse({
     ...item,
+    artworkUrl: item.artworkUrl ?? listening.playback_artwork_url,
     ...(spotifyAlternate ? { spotifyAlternate } : {}),
     lastfmSources,
     scrobbledAlbums: listening.scrobbled_albums,

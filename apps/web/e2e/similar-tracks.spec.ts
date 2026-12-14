@@ -635,6 +635,40 @@ test('playing a Similar track keeps the recommendations as the playback source',
   }).toPass()
 })
 
+test('a recommendation opens its playback cover and Spotify evidence in the inspector', async ({
+  page,
+}) => {
+  const response = await page.request.get(
+    `${webOrigin}/api/v1/tidal/similar${similarSeedPath}`,
+  )
+  const { data } = await response.json()
+  const row = TidalSimilarSchema.parse(data).items.find(
+    (item) => item.title === 'Northbound Echo',
+  )
+  if (!row?.track || !row.spotify || !row.code)
+    throw new Error('Missing preview playback match')
+  const params = new URLSearchParams({
+    tab: 'similar',
+    similarSource: 'explore',
+    inspect: JSON.stringify([{ kind: 'track', id: row.track.id }]),
+  })
+  await page.goto(`${similarSeedPath}?${params}`)
+  const detail = page.locator('article.dtl-detail').filter({
+    has: page.getByRole('heading', { name: /^Northbound Echo/ }),
+  })
+  const cover = detail.locator('.ds-detail-head img.ds-artimg')
+  await expect(cover).toBeVisible()
+  await expect(cover).toHaveJSProperty('complete', true)
+  await expect(cover).not.toHaveJSProperty('naturalWidth', 0)
+  await expect(detail.getByText('Unmatched', { exact: true })).toHaveCount(0)
+  await detail.getByRole('button', { name: 'Playback match' }).click()
+  await expect(detail.getByText('Playback evidence')).toBeVisible()
+  await expect(detail.getByText(row.code, { exact: true })).toBeVisible()
+  await expect(
+    detail.getByText(row.spotify.spotifyId, { exact: true }),
+  ).toBeVisible()
+})
+
 test('the same shadow recording plays from Similar, Tracks Browse and track detail', async ({
   page,
   isMobile,

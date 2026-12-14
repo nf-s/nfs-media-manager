@@ -59,6 +59,7 @@ import type { BrowseFilterHref } from '@/utils/browse-items'
 import { detailBrowseHref } from '@/utils/embedded-browse'
 import { CreatorDetailState } from './creator-detail-state'
 import { DetailLink } from './detail-link'
+import { useDetailView } from './detail-inspector-context'
 
 import { DetailTabs, FilterPill, useDetailTab } from './detail-frame'
 import { TrackDetailHeader } from './track-detail-header'
@@ -84,7 +85,11 @@ import {
   TrackTagEditor,
   useTrackTagEdits,
 } from './track-tag-editor'
-import { TrackSpotifySource } from './track-spotify-source'
+import {
+  playbackMatchId,
+  spotifySourceParams,
+  TrackSpotifySource,
+} from './track-spotify-source'
 import { useTrackSpotifyMatch } from './track-spotify-match-action'
 import { TrackTidalSource } from './tidal-track-match'
 import { TrackSonovaultSource } from './sonovault-track-lookup'
@@ -481,6 +486,8 @@ function TrackDetailFacts({
     | 'isrc'
     | 'sources'
     | 'spotifyMatch'
+    | 'spotifyTrackId'
+    | 'playbackSpotifyTrackId'
   >
   facts?: TrackDetail['facts']
   isrcs?: TrackDetail['isrcs']
@@ -488,6 +495,10 @@ function TrackDetailFacts({
   filterHref: BrowseFilterHref
 }) {
   const notation = useKeyNotation()
+  const view = useDetailView()
+  const playbackSource = playbackMatchId(item)
+    ? spotifySourceParams(view.params)
+    : null
   const factItems = facts.some(
     (fact) => fact.bpm !== null || fact.keyCamelot !== null,
   )
@@ -588,7 +599,14 @@ function TrackDetailFacts({
         },
         {
           label: 'Spotify match',
-          value: (
+          value: playbackSource ? (
+            <FilterPill
+              label="Playback match"
+              title="View Spotify playback evidence"
+              workspaceHref={view.workspaceHref(playbackSource)}
+              onClick={() => view.replace(playbackSource)}
+            />
+          ) : (
             <FilterValues
               field="spotifyMatch"
               values={[trackSpotifyMatchLabels[item.spotifyMatch]]}
@@ -624,7 +642,9 @@ function TrackOverview({
   appearancesHref: string
 }) {
   const sourcesLabel =
-    item.spotifyMatch === 'unmatched' && !item.spotifyAlternate
+    item.spotifyMatch === 'unmatched' &&
+    !item.spotifyAlternate &&
+    !playbackMatchId(item)
       ? 'Match to Spotify'
       : 'View source details'
   const tags = trackTagGroups(item)

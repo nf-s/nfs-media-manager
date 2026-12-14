@@ -230,6 +230,11 @@ function lookupColumns(alias: SQL) {
     'jobId', ${alias}.scrape_job_id, 'responseId', ${alias}.response_id) end`
 }
 
+type PlaybackRecording = Pick<
+  TrackListItem,
+  'playbackSpotifyTrackId' | 'playbackMatch' | 'artworkUrl'
+>
+
 /**
  * The recording each track plays through a Last.fm Similar row recorded
  * opening it, as the row plays it, in one statement that reads only the
@@ -245,10 +250,7 @@ async function lastfmPlaybackMatches(
   ids: string[],
   reader: Pick<typeof db, 'execute'>,
 ) {
-  const matches = new Map<
-    string,
-    Pick<TrackListItem, 'playbackSpotifyTrackId' | 'playbackMatch'>
-  >()
+  const matches = new Map<string, PlaybackRecording>()
   if (!ids.length) return matches
   const read = await reader.execute(sql`
     with observed as materialized (
@@ -310,6 +312,7 @@ async function lastfmPlaybackMatches(
     const lookup = isrc ? row.byIsrc : null
     matches.set(row.id, {
       playbackSpotifyTrackId: found.spotify.spotifyId,
+      artworkUrl: found.spotify.artworkUrl,
       ...(isrc &&
         lookup &&
         lookup.source !== 'manual' && {
@@ -342,10 +345,7 @@ async function tidalPlaybackMatches(
   ids: string[],
   reader: Pick<typeof db, 'execute'>,
 ) {
-  const matches = new Map<
-    string,
-    Pick<TrackListItem, 'playbackSpotifyTrackId' | 'playbackMatch'>
-  >()
+  const matches = new Map<string, PlaybackRecording>()
   if (!ids.length) return matches
   const targetIds = sql`any(${sql.param(ids)}::text[])`
   const read = await reader.execute(sql`
@@ -408,6 +408,7 @@ async function tidalPlaybackMatches(
     if (match)
       matches.set(row.id, {
         playbackSpotifyTrackId: match.spotifyId,
+        artworkUrl: match.artworkUrl,
         playbackMatch: {
           isrc: row.code,
           source: row.source,

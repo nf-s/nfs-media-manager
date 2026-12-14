@@ -35,6 +35,21 @@ import {
 } from './spotify-track-search'
 import { canMergeLastfmTrack, TrackMergePanel } from './track-merge'
 
+export function playbackMatchId(
+  item: Pick<TrackDetail, 'spotifyTrackId' | 'playbackSpotifyTrackId'>,
+) {
+  return spotifyTrackUri(item.spotifyTrackId)
+    ? undefined
+    : item.playbackSpotifyTrackId
+}
+
+export function spotifySourceParams(params: URLSearchParams) {
+  const source = new URLSearchParams(params)
+  source.set('tab', 'sources')
+  source.set('sourceProvider', 'spotify')
+  return source
+}
+
 function matchNote(
   item: TrackDetail,
   job: SpotifyTrackSearchJob | null | undefined,
@@ -75,9 +90,7 @@ export function TrackSpotifySource({
   const [open, setOpen] = useState(
     view.params.get('sourceProvider') === 'spotify',
   )
-  const sourceParams = new URLSearchParams(view.params)
-  sourceParams.set('sourceProvider', 'spotify')
-  sourceParams.set('tab', 'sources')
+  const sourceParams = spotifySourceParams(view.params)
   const [matching, setMatching] = useState<
     | { mode: 'edit-query' | 'library' }
     | { mode: 'review-results'; selection?: SpotifyTrackSearchSelection }
@@ -105,10 +118,8 @@ export function TrackSpotifySource({
   )
   const direct = Boolean(spotifyTrackUri(item.spotifyTrackId))
   const alternate = item.spotifyAlternate
-  const playback =
-    !direct && item.playbackSpotifyTrackId && item.playbackMatch
-      ? { id: item.playbackSpotifyTrackId, ...item.playbackMatch }
-      : null
+  const playbackId = playbackMatchId(item)
+  const playback = playbackId && item.playbackMatch
   const needsMatch = !direct && !alternate
   const savedResults = spotifyTrackSearchSavedResults(search.data)
   const hasCandidates = savedResults.length > 0
@@ -139,7 +150,7 @@ export function TrackSpotifySource({
       : jobTime
   const label = direct
     ? trackSpotifyMatchLabels[item.spotifyMatch]
-    : playback
+    : playbackId
       ? 'Playback match'
       : alternate
         ? 'Other Spotify version'
@@ -162,12 +173,12 @@ export function TrackSpotifySource({
           />
         }
         match={
-          <Status state={needsMatch && !playback ? 'attention' : 'done'}>
+          <Status state={needsMatch && !playbackId ? 'attention' : 'done'}>
             {label}
           </Status>
         }
         identifier={
-          direct ? item.spotifyTrackId : (playback?.id ?? alternate?.identifier)
+          direct ? item.spotifyTrackId : (playbackId ?? alternate?.identifier)
         }
         when={
           time && (
@@ -297,7 +308,7 @@ export function TrackSpotifySource({
               ),
             )}
           </SourceBlock>
-        ) : !playback ? (
+        ) : !playbackId ? (
           <SourceBlock title="Spotify match">
             {matchNote(
               item,

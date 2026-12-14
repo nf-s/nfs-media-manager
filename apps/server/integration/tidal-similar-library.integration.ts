@@ -536,6 +536,8 @@ it('plays a shadow recommendation from Browse and its detail using the same cach
   expect(similar?.spotify?.spotifyId).toBe(match.spotifyId)
   const [row] = await loadTracks([id])
   const detail = await getTrackDetail(id)
+  expect(detail?.artworkUrl).toBe(match.artworkUrl)
+  expect(row?.artworkUrl).toBeNull()
   for (const item of [row, detail]) {
     expect(item).toMatchObject({
       inLibrary: false,
@@ -583,6 +585,7 @@ it('plays a shadow recommendation from Browse and its detail using the same cach
     .set({ metadata: { code: 'QZFX22800016' } })
     .where(eq(schema.providerReference.id, alternateId))
   expect(await browsePlayable()).toBeNull()
+  expect((await getTrackDetail(id))?.artworkUrl).toBeNull()
   await db
     .delete(schema.providerReference)
     .where(eq(schema.providerReference.id, alternateId))

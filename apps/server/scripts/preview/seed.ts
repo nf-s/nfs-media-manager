@@ -2524,6 +2524,7 @@ async function main() {
           ...match,
           spotifyTrackId,
           spotifyUrl: match.url,
+          artworkUrl: artwork(title),
           isrc: code,
         },
         {

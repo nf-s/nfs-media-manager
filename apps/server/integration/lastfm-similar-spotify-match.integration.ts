@@ -998,7 +998,35 @@ describe('SIMILAR-18: manual Spotify search for a Last.fm suggestion', () => {
     expect(detail).toMatchObject({
       playbackSpotifyTrackId: spotifyId(8),
       playbackMatch: { isrc, source: 'sonovault' },
+      artworkUrl: null,
     })
+    const artworkUrl = 'https://example.test/now-playing.jpg'
+    await observePlaybackCatalog({
+      operation: 'playback',
+      items: [
+        {
+          kind: 'track',
+          spotifyId: spotifyId(8),
+          title: 'Paper Plane',
+          artists: [{ name: 'Kite Club' }],
+          artworkUrl,
+          album: { title: 'Playback album', spotifyId: spotifyId(9) },
+        },
+      ],
+    })
+    expect(await getTrackDetail(id)).toMatchObject({
+      artworkUrl,
+      spotifyTrackId: null,
+      spotifyMatch: 'unmatched',
+      album: null,
+      playbackSpotifyTrackId: spotifyId(8),
+    })
+    const ownCover = 'https://example.test/original.jpg'
+    await fixture
+      .update(schema.mediaItem)
+      .set({ artworkUrl: ownCover })
+      .where(eq(schema.mediaItem.id, id))
+    expect((await getTrackDetail(id))?.artworkUrl).toBe(ownCover)
     const playlistId = await spotifyDestination('fixture-lastfm-musicbrainz')
     expect(
       await checkSpotifyTrackPlaylistAddition(id, {
