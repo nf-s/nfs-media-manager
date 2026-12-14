@@ -21,6 +21,9 @@ import {
 import { SubmittedBatchIndicator } from './job-bulk-actions'
 import { BrowseSourceActions } from './browse-source-picker'
 import { errorMessage } from './lastfm-sync'
+import { useDetailInspector } from './detail-inspector-context'
+import { ResultLineBar } from './result-line'
+import { undoneResultText } from '@/utils/library-playlists'
 
 export { BrowseSelectionDialog, BrowseSelectionEvidence }
 
@@ -239,6 +242,8 @@ function SelectionFooter({
   records,
 }: SelectionFooterProps) {
   const { total, count, receipt } = selection
+  const inspector = useDetailInspector()
+  const playlist = receipt?.playlist
   const [dialog, setDialog] = useState<'receipt' | 'ids'>()
   const [evidence, setEvidence] = useState<
     { ids: string[] } | { error: string }
@@ -308,6 +313,33 @@ function SelectionFooter({
             </Button>
           </span>
         </TableSelectionBar>
+      ) : receipt && playlist ? (
+        <ResultLineBar
+          key={receipt.message}
+          text={receipt.message}
+          undone={false}
+          follow={
+            inspector
+              ? {
+                  label: 'Open playlist',
+                  onSelect: () =>
+                    inspector.open({
+                      kind: 'library-playlist',
+                      id: playlist.id,
+                    }),
+                }
+              : undefined
+          }
+          onDetails={() => setDialog('receipt')}
+          undo={async () => {
+            const message = await playlist.undo()
+            selection.complete({
+              ids: receipt.ids,
+              message: message ?? undoneResultText(receipt.message),
+            })
+          }}
+          onDismiss={selection.dismissReceipt}
+        />
       ) : (
         receipt && (
           <TableSelectionBar>

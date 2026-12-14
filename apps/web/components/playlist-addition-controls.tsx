@@ -12,12 +12,12 @@ import {
 } from '@tanstack/react-query'
 import { BrowseCountSchema } from '@repo/schemas/browse'
 import {
+  PendingAdditionInputSchema,
   PendingAdditionResultSchema,
   type PendingAdditionResult,
 } from '@repo/schemas/playlist-sync'
 import { SpotifyAccountStatusSchema } from '@repo/schemas/spotify'
 import {
-  PlaylistAlbumAdditionInputSchema,
   PlaylistAlbumAdditionsSchema,
   PlaylistBrowsePageSchema,
   type PlaylistDuplicates,
@@ -267,7 +267,7 @@ export function requestTrackPlaylistAddition(
 
 export function useAddToPlaylist(
   mediaType: PlaylistMediaType,
-  id: string,
+  id: string | string[],
   playlistEntryKey?: string,
   { spotifyTrackId, similar }: TrackPlayback = {},
 ): SpotifyPlaylistControl {
@@ -315,7 +315,7 @@ export function useAddToPlaylist(
       id: playlistId,
       duplicates,
     }: SpotifyDestination & { duplicates?: PlaylistDuplicates }) => {
-      if (mediaType === 'track')
+      if (mediaType === 'track' && typeof id === 'string')
         return requestTrackPlaylistAddition(
           apiBaseUrl,
           id,
@@ -334,7 +334,11 @@ export function useAddToPlaylist(
         {
           method: 'POST',
           body: JSON.stringify(
-            PlaylistAlbumAdditionInputSchema.parse({ albumId: id, duplicates }),
+            PendingAdditionInputSchema.parse(
+              typeof id === 'string'
+                ? { albumId: id, duplicates }
+                : { tracks: id.map((trackId) => ({ trackId })), duplicates },
+            ),
           ),
         },
       )

@@ -207,12 +207,14 @@ export function ResultLineBar({
   undone,
   follow,
   undo,
+  onDetails,
   onDismiss,
 }: {
   text: string
   undone: boolean
   follow?: ResultFollow
   undo?: () => Promise<void>
+  onDetails?: () => void
   onDismiss: () => void
 }) {
   const [feedback, setFeedback] = useState<ButtonFeedback>()
@@ -230,6 +232,7 @@ export function ResultLineBar({
         <span title={text}>{text}</span>
       </TableSelectionResult>
       <span className="ds-actions ds-toolbar-end">
+        {onDetails && <Button onClick={onDetails}>View details</Button>}
         {follow &&
           ('job' in follow ? (
             <ResultJob job={follow.job} name={follow.label} />

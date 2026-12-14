@@ -11,13 +11,13 @@ import {
 } from '@repo/schemas/coverage'
 import { ListeningSeriesSchema } from '@repo/schemas/lastfm'
 import {
+  PendingAdditionInputSchema,
   PendingAdditionResultSchema,
   PendingAdditionsSchema,
   PendingAdditionUndoSchema,
   PlaylistDuplicateSettingsSchema,
 } from '@repo/schemas/playlist-sync'
 import {
-  PlaylistAlbumAdditionInputSchema,
   PlaylistAlbumAdditionsQuerySchema,
   PlaylistAlbumAdditionsSchema,
   PlaylistBrowsePageSchema,
@@ -536,14 +536,14 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
         body: {
           required: true,
           content: {
-            'application/json': { schema: PlaylistAlbumAdditionInputSchema },
+            'application/json': { schema: PendingAdditionInputSchema },
           },
         },
       },
       responses: {
         200: {
           description:
-            'Store the album for the next sync, or return the duplicate check',
+            'Store tracks or an album for the next sync, or return the duplicate check',
           content: {
             'application/json': {
               schema: createResponseSchema(PendingAdditionResultSchema),
@@ -552,7 +552,7 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
         },
         401: jsonErrorResponse('Unauthorized'),
         403: jsonErrorResponse('Request origin is not allowed'),
-        404: jsonErrorResponse('Playlist or album not found'),
+        404: jsonErrorResponse('Playlist, track or album not found'),
         422: validationErrorResponse,
       },
     }),

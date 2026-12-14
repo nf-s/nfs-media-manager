@@ -53,9 +53,14 @@ for (const [playlist, tableName] of [
     await expect(merge.getByLabel('Shown as').locator('option')).toHaveCount(3)
     await merge.getByRole('button', { name: 'Cancel' }).click()
     await bar.getByRole('button', { name: 'Add to playlist' }).click()
-    const add = page.getByRole('dialog', { name: 'Add to playlist' })
-    await expect(add.getByLabel('Destination playlist')).toBeVisible()
-    await add.getByRole('button', { name: 'Close' }).click()
+    const add = page.getByRole('dialog', {
+      name: 'Add 3 tracks to a playlist',
+      exact: true,
+    })
+    const search = add.getByRole('searchbox', { name: 'Find a playlist' })
+    await expect(search).toBeVisible()
+    await search.press('Escape')
+    await expect(add).toBeHidden()
     await bar.getByRole('button', { name: 'Clear selection' }).click()
     await expect(bar).toHaveCount(0)
     const inspector = page.locator('.media-inspector')

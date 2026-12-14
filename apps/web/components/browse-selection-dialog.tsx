@@ -83,6 +83,31 @@ export function BrowseSelectionDialog({
 
 const evidencePageSize = 12
 
+export function useBrowseSelectionIdentities(
+  table: BrowseSelectionTable | undefined,
+  ids: readonly string[],
+  enabled: boolean,
+) {
+  const { apiBaseUrl } = useConfig()
+  return useQuery({
+    queryKey: ['browse-selection-identities', table, ids],
+    queryFn: ({ signal }) =>
+      fetchApiData(
+        apiBaseUrl,
+        '/api/v1/browse-selection/identities',
+        BrowseSelectionIdentitiesResultSchema,
+        {
+          method: 'POST',
+          body: JSON.stringify({ table, ids }),
+          signal,
+        },
+      ),
+    enabled: enabled && table !== undefined && ids.length > 0,
+    staleTime: 0,
+    retry: false,
+  })
+}
+
 export function BrowseSelectionEvidence({
   label,
   ids,
@@ -99,29 +124,12 @@ export function BrowseSelectionEvidence({
   identityLabel: string
   initiallyOpen?: boolean
 }) {
-  const { apiBaseUrl } = useConfig()
   const [page, setPage] = useState(0)
   const [open, setOpen] = useState(initiallyOpen)
   const start = page * evidencePageSize
   const items = ids.slice(start, start + evidencePageSize)
   const unnamed = items.filter((id) => titles?.[id] === undefined)
-  const identities = useQuery({
-    queryKey: ['browse-selection-identities', table, unnamed],
-    queryFn: ({ signal }) =>
-      fetchApiData(
-        apiBaseUrl,
-        '/api/v1/browse-selection/identities',
-        BrowseSelectionIdentitiesResultSchema,
-        {
-          method: 'POST',
-          body: JSON.stringify({ table, ids: unnamed }),
-          signal,
-        },
-      ),
-    enabled: open && table !== undefined && unnamed.length > 0,
-    staleTime: 0,
-    retry: false,
-  })
+  const identities = useBrowseSelectionIdentities(table, unnamed, open)
   const found = new Map(
     identities.data?.items.map(({ id, title }) => [id, title]),
   )

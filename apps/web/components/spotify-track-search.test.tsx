@@ -139,11 +139,9 @@ test('Spotify track search requires review above five explicitly selected rows',
   assert.equal(selection(0), '')
   assert.match(selection(1, true), />Clear selection<\/button>/)
   assert.match(selection(5), />Search Spotify tracks<\/button>/)
-  assert.doesNotMatch(selection(5), /aria-haspopup="dialog"/)
-  assert.match(
-    selection(6),
-    /aria-haspopup="dialog"[^>]*>Search Spotify tracks/,
-  )
+  const reviewButton = /aria-haspopup="dialog"[^>]*>Search Spotify tracks/
+  assert.doesNotMatch(selection(5), reviewButton)
+  assert.match(selection(6), reviewButton)
 })
 
 test('only a successful search with candidates offers review', () => {

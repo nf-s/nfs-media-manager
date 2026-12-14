@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import {
+  LibraryPlaylistEligibleSchema,
   LibraryPlaylistEntryAdditionSchema,
   RecentPlaylistsSchema,
 } from '@repo/schemas/library-playlists'
@@ -10,7 +11,7 @@ import {
   PlaylistDetailSchema,
   TrackDetailSchema,
 } from '@repo/schemas/tracks'
-import { webOrigin } from './preview'
+import { selectRows, webOrigin } from './preview'
 
 const albumId = 'pv-album-01'
 const albumTitle = 'Harbour Lights'
@@ -247,6 +248,48 @@ test('groups pending additions, protects attempted rows and controls sync from t
     .getByRole('button', { name: 'Stop', exact: true })
     .click()
   await expect.poll(() => stopped).toBe(true)
+})
+
+test('the bulk playlist picker searches editable Spotify playlists and submits the selected tracks together', async ({
+  page,
+}) => {
+  const playlist = await prepareSpotifyPlaylist(page)
+  const additions: unknown[] = []
+  await page.route(`**/api/v1/playlists/${playlist.id}/additions`, (route) => {
+    additions.push(route.request().postDataJSON())
+    return route.fulfill(reply({ ...stored, added: 2 }))
+  })
+  await page.goto('/tracks?view=table&groupRecordings=false')
+  await selectRows(page, 2)
+  const reviewed = page.waitForResponse((response) =>
+    response.url().endsWith('/library-playlists/eligible'),
+  )
+  await page
+    .getByRole('button', { name: 'Add to playlist', exact: true })
+    .click()
+  const { ids } = LibraryPlaylistEligibleSchema.parse(
+    (await (await reviewed).json()).data,
+  )
+  expect(ids).toHaveLength(2)
+  const picker = page.getByRole('dialog', {
+    name: 'Add 2 tracks to a playlist',
+  })
+  await picker
+    .getByRole('searchbox', { name: 'Find a playlist' })
+    .fill('morning comm')
+  const destination = picker.getByRole('button', { name: /Morning Commute/ })
+  await expect(destination).toHaveAccessibleName(/Spotify/)
+  expect(additions).toEqual([])
+  await destination.click()
+  await expect(picker).toBeHidden()
+  await expect(page.getByRole('link', { name: 'Open playlist' })).toBeVisible()
+  await expect(
+    page.getByRole('button', { name: 'Undo', exact: true }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole('button', { name: '2 selected', exact: true }),
+  ).toHaveCount(0)
+  expect(additions).toEqual([{ tracks: ids.map((trackId) => ({ trackId })) }])
 })
 
 test('the track header searches imported playlists and stores only that track with Undo', async ({

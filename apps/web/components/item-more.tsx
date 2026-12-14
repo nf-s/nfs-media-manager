@@ -151,11 +151,6 @@ export function ItemMore({
   /** Adds an item outside the library; leave it out for a library item. */
   addition?: LibraryAddition
   extraItems?: readonly DetailMenuItem[]
-  /**
-   * @deprecated Add to playlist… opens the shared picker, which lists library
-   * and Spotify playlists; this is not called.
-   */
-  chooseLibraryPlaylist?: () => void
   /** A playlist entry's key, through which its Spotify track is added. */
   playlistEntryKey?: string
   /**

@@ -42,6 +42,10 @@ test('add a scrolled range, open its playlist and scrape its actual members', as
   )
   const first = browseRow(page, 1)
   await expect(first).toHaveAccessibleName(/range fixture/i)
+  // The first page can appear before the count gives the table its full height.
+  await expect(
+    page.getByRole('button', { name: 'Select all matching', exact: true }),
+  ).toBeEnabled()
   if (isMobile) await first.tap()
   else await first.click()
   if (isMobile)
@@ -58,16 +62,18 @@ test('add a scrolled range, open its playlist and scrape its actual members', as
   await page
     .getByRole('button', { name: 'Add to playlist', exact: true })
     .click()
-  const dialog = page.getByRole('dialog', { name: 'Add to playlist' })
-  await dialog.getByLabel('Destination playlist').selectOption(playlist.id)
+  const dialog = page.getByRole('dialog', {
+    name: 'Add 1,001 tracks to a playlist',
+    exact: true,
+  })
+  await expect(dialog.getByText(/Select up to 500 tracks/)).toBeVisible()
+  await dialog.getByRole('searchbox', { name: 'Find a playlist' }).fill(name)
   const appended = page.waitForResponse(
     (r) =>
       r.url().endsWith(`/library-playlists/${playlist.id}/entries`) &&
       r.request().method() === 'POST',
   )
-  await dialog
-    .getByRole('button', { name: 'Add to playlist', exact: true })
-    .click()
+  await dialog.getByRole('button', { name: new RegExp(name) }).click()
   const response = await appended
   expect(response.ok()).toBe(true)
   expect(
@@ -76,13 +82,18 @@ test('add a scrolled range, open its playlist and scrape its actual members', as
       .parse(await response.json()).data.ids,
   ).toEqual(expected)
   await expect(
-    page.getByText(`Added 1,001 tracks to ${name}`, { exact: true }),
+    page.getByText(`Added 1,001 tracks to “${name}”.`, { exact: true }),
   ).toBeVisible()
+  await page.getByRole('button', { name: 'View details', exact: true }).click()
+  const receipt = page.getByRole('dialog', { name: 'Selection result' })
+  await expect(receipt.getByText('Affected IDs (1,001)')).toBeVisible()
+  await expect(
+    receipt.getByRole('cell', { name: idAt('tracks', 0), exact: true }),
+  ).toBeVisible()
+  await receipt.getByRole('button', { name: 'Close', exact: true }).click()
 
-  await page.goto('/playlists?mediaType=track')
-  const search = page.getByRole('searchbox', { name: 'Search playlists' })
-  await search.fill(name)
-  await page.getByRole('link', { name, exact: true }).first().click()
+  await page.getByRole('button', { name: 'Open playlist', exact: true }).click()
+  await expect(page.getByText(name, { exact: true }).first()).toBeVisible()
   await expect(
     page.getByText('1,001 tracks', { exact: false }).first(),
   ).toBeVisible()
@@ -103,7 +114,11 @@ test('add a scrolled range, open its playlist and scrape its actual members', as
   expect(actual).toEqual(expected)
 
   await page.goto('/playlists?mediaType=track')
+  const search = page.getByRole('combobox', {
+    name: 'Search and filter library',
+  })
   await search.fill(name)
+  await search.press('Enter')
   await page
     .getByRole('checkbox', { name: `Select row 1, ${name}`, exact: true })
     .click()

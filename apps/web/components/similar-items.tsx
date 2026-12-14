@@ -102,8 +102,6 @@ import {
   type SimilarTrackRowOptions,
 } from './track-browser'
 import { rowSelectionWidth } from './merge-bar'
-import { DestinationDialog } from './browse-add-to-playlist'
-import { useReportResult } from './result-line'
 import {
   useTrackSpotifyMatch,
   type TrackMatchTarget,
@@ -883,8 +881,6 @@ export function SimilarTrack({
   const { item } = row
   const playlistEntry = 'playlistEntryKey' in item
   const playlistExplore = row.explore?.playlistTracks !== undefined
-  const [choosing, setChoosing] = useState(false)
-  const report = useReportResult()
   const client = useQueryClient()
   const lastfm = isLastfmSimilarItem(item)
   const stored = item.track
@@ -1033,11 +1029,6 @@ export function SimilarTrack({
     addition || ((inLibrary || playlistEntry) && detailId) || nativeEntryKey ? (
       <ItemMore
         library="tracks"
-        chooseLibraryPlaylist={
-          playlistEntry && detailId && !addition
-            ? () => setChoosing(true)
-            : undefined
-        }
         item={{ id: detailId, title }}
         playlistEntryKey={nativeEntryKey}
         {...similarTrackPlayback(seedId, { ...row, detailId })}
@@ -1067,18 +1058,6 @@ export function SimilarTrack({
       )}
       {!phoneRow && manualMatch?.icon}
       {manualMatch?.dialog}
-      {choosing && detailId && (
-        <DestinationDialog
-          selection={{
-            identity: detailId,
-            count: 1,
-            resolve: async () => [detailId],
-            complete: (receipt) => report({ text: receipt.message }),
-          }}
-          library="tracks"
-          onClose={() => setChoosing(false)}
-        />
-      )}
       {(view === 'list' ||
         (view === 'table' &&
           !columns.some((field) => field.key === 'artist'))) &&

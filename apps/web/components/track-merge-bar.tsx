@@ -49,9 +49,11 @@ export function TrackMergeBar({
 export function TrackSelectionBar({
   selection,
   records,
+  suggestedName,
   children,
 }: {
   selection: BrowseSelection
+  suggestedName?: string
   /**
    * How many selected rows are tracks in the app, when some are not: Add
    * to playlist needs one and Merge two.
@@ -70,6 +72,7 @@ export function TrackSelectionBar({
             selection={selection}
             library="tracks"
             records={records}
+            suggestedName={suggestedName}
           />
         </>
       }

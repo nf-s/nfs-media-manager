@@ -206,7 +206,15 @@ describe('playlist API', () => {
       { schedule: 'daily', x: 1 },
     ])
       expect((await send('PUT', '/p/sync-schedule', body)).status).toBe(422)
-    for (const body of [{}, { albumId: '' }, { albumId: 'a', playlistId: 'b' }])
+    for (const body of [
+      {},
+      { albumId: '' },
+      { albumId: 'a', playlistId: 'b' },
+      { tracks: [] },
+      { tracks: [{ trackId: '' }] },
+      { tracks: [{ trackId: 'a' }], albumId: 'a' },
+      { tracks: Array.from({ length: 501 }, () => ({ trackId: 'a' })) },
+    ])
       expect((await send('POST', '/p/additions', body)).status).toBe(422)
     expect((await send('GET', '/additions')).status).toBe(422)
     expect((await send('GET', '/p?size=101')).status).toBe(422)
@@ -305,6 +313,25 @@ describe('playlist API', () => {
     expect((await send('GET', '/additions?albumId=a')).status).toBe(200)
     expect(mocks.additions).toHaveBeenCalledWith('a')
     expect(mocks.detail).toHaveBeenCalledTimes(2)
+  })
+
+  it('sends selected tracks in order as one pending addition', async () => {
+    const input = {
+      tracks: [{ trackId: 'second' }, { trackId: 'first' }],
+      duplicates: 'skip',
+    }
+    const result = {
+      outcome: 'added',
+      added: 2,
+      skipped: 0,
+      repeated: 0,
+      batchId: 'bulk',
+    }
+    mocks.add.mockResolvedValue(result)
+    const response = await send('POST', '/p/additions', input)
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ data: result })
+    expect(mocks.add).toHaveBeenCalledExactlyOnceWith('user-1', 'p', input)
   })
 
   it('validates and saves the playlist presentation from a trusted origin', async () => {

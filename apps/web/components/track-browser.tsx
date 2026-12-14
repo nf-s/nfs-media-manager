@@ -2346,6 +2346,7 @@ function TrackBrowse({
             (tagPanelShown && (selection.count > 0 || selection.receipt))) && (
             <TrackSelectionBar
               selection={trackSelection}
+              suggestedName={suggestedPlaylistName(filters, q)}
               records={
                 selectsEveryRow
                   ? selectedSimilarRows.filter(({ detailId }) => detailId)

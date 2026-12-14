@@ -1,5 +1,6 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
 import { PlaybackSyncInputSchema } from '@repo/schemas/playback'
+import { LibraryPlaylistEligibleInputSchema } from '@repo/schemas/library-playlists'
 import { EMPTY_VALUE, formatDate } from '@repo/ui/lib/format'
 import {
   SoundchartsPlaylistSchema,
@@ -244,6 +245,14 @@ test('opens the exact public snapshot and retains the track through inspector an
   page,
 }) => {
   const { played, queued, uri } = await mockPlayback(page)
+  await page.route('**/api/v1/library-playlists/eligible', (route) => {
+    const selection = LibraryPlaylistEligibleInputSchema.parse(
+      route.request().postDataJSON(),
+    )
+    expect(selection.library).toBe('tracks')
+    expect(selection.ids.sort()).toEqual([seedId, shadowId].sort())
+    return ok(route, { ids: [seedId] })
+  })
   let promotions = 0
   await page.route(`**/api/v1/catalog/media/${shadowId}/add`, (route) => {
     expect(route.request().method()).toBe('POST')
@@ -320,9 +329,14 @@ test('opens the exact public snapshot and retains the track through inspector an
   await inspector
     .getByRole('button', { name: 'Add to playlist', exact: true })
     .click()
-  const picker = page.getByRole('dialog', { name: 'Add to playlist' })
-  await expect(picker.getByLabel('Destination playlist')).toBeVisible()
-  await picker.getByRole('button', { name: 'Close' }).click()
+  const picker = page.getByRole('dialog', {
+    name: /Add “.+” to a playlist/,
+  })
+  const search = picker.getByRole('searchbox', { name: 'Find a playlist' })
+  await expect(search).toBeVisible()
+  await expect(picker.getByText('Eligible IDs (1)')).toBeVisible()
+  await search.press('Escape')
+  await expect(picker).toBeHidden()
   await inspector.getByRole('button', { name: 'Clear selection' }).click()
   await inspector.getByRole('tab', { name: 'Coverage' }).click()
   await expect(inspector.getByText(/2 library albums/)).toBeVisible()

@@ -1,6 +1,11 @@
 import { randomBytes } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { ArtistDetailSchema } from '@repo/schemas/creators'
+import {
+  LibraryPlaylistCreatedSchema,
+  LibraryPlaylistEntriesPageSchema,
+  LibraryPlaylistEntryAdditionSchema,
+} from '@repo/schemas/library-playlists'
 import { AlbumDetailSchema } from '@repo/schemas/media'
 import { ManualMediaAddResultSchema } from '@repo/schemas/manual-add'
 import { TrackListItemSchema } from '@repo/schemas/tracks'
@@ -9,12 +14,14 @@ import {
   PlaybackCatalogResultSchema,
 } from '@repo/schemas/playback'
 import {
+  apiOrigin,
   applyFieldFilter,
   readCount,
   selectRows,
   urlFilters,
   webOrigin,
 } from './preview'
+import { browseRow } from './browse-range-table'
 
 const filteredCount = /^[\d,]+ of [\d,]+ tracks$/
 
@@ -470,6 +477,125 @@ test('Tracks Browse filters by a field, selects rows and keeps the filter on rel
   await selectRows(page, 1)
 })
 
+test('the bulk playlist picker finds a destination and adds the two selected tracks', async ({
+  page,
+}) => {
+  const name = `Bulk picker destination ${randomBytes(5).toString('hex')}`
+  const lists = `${apiOrigin}/api/v1/library-playlists`
+  const created = await page.request.post(lists, {
+    data: { library: 'tracks', type: 'playlist', name },
+    headers: { Origin: webOrigin },
+  })
+  expect(created.ok()).toBe(true)
+  const { playlist } = LibraryPlaylistCreatedSchema.parse(
+    (await created.json()).data,
+  )
+  const entries = `${lists}/${playlist.id}/entries`
+
+  await page.goto('/tracks?view=table&groupRecordings=false')
+  const table = page.getByRole('table', { name: 'Tracks', exact: true })
+  const expectedIds: string[] = []
+  for (const ordinal of [1, 2]) {
+    const checkbox = browseRow(page, ordinal)
+    const href = await table
+      .getByRole('row')
+      .filter({ has: checkbox })
+      .locator('a.ds-cell-title')
+      .getAttribute('data-workspace-href')
+    const id = href?.match(/^\/tracks\/([^/?]+)/)?.[1]
+    if (!id) throw new Error('Missing fixture track address')
+    expectedIds.push(id)
+    await checkbox.check()
+  }
+  await expect(
+    page.getByRole('button', { name: '2 selected', exact: true }),
+  ).toBeVisible()
+  await page
+    .getByRole('button', { name: 'Add to playlist', exact: true })
+    .click()
+  const picker = page.getByRole('dialog', {
+    name: 'Add 2 tracks to a playlist',
+    exact: true,
+  })
+  const search = picker.getByRole('searchbox', { name: 'Find a playlist' })
+  await expect(search).toBeFocused()
+  await search.fill(name)
+  await picker.getByRole('button', { name: 'New playlist…' }).click()
+  const create = page.getByRole('dialog', { name: 'New playlist', exact: true })
+  await expect(create.getByLabel('Name', { exact: true })).toHaveValue(name)
+  await create.getByRole('button', { name: 'Back', exact: true }).click()
+  const unrelated = picker.getByRole('button', { name: /Road Trip/ })
+  await search.fill('road trip')
+  await expect(unrelated).toBeVisible()
+  await search.fill(name.slice('Bulk picker '.length))
+  const destination = picker.getByRole('button', { name: new RegExp(name) })
+  await expect(destination).toBeVisible()
+  await expect(unrelated).toHaveCount(0)
+
+  const appended = page.waitForResponse(
+    (response) =>
+      response.url().endsWith(`/library-playlists/${playlist.id}/entries`) &&
+      response.request().method() === 'POST',
+  )
+  await destination.click()
+  const response = await appended
+  expect(response.ok()).toBe(true)
+  const addition = LibraryPlaylistEntryAdditionSchema.parse(
+    (await response.json()).data,
+  )
+  expect(addition.ids).toEqual(expectedIds)
+  await expect(picker).toBeHidden()
+
+  await page.getByRole('button', { name: 'View details', exact: true }).click()
+  const receipt = page.getByRole('dialog', { name: 'Selection result' })
+  const affected = receipt.getByRole('table', { name: 'Affected IDs' })
+  await expect(affected.locator('tbody tr')).toHaveCount(2)
+  for (const id of expectedIds)
+    await expect(
+      affected.getByRole('cell', { name: id, exact: true }),
+    ).toBeVisible()
+  await receipt.getByRole('button', { name: 'Close', exact: true }).click()
+
+  const saved = await page.request.get(entries)
+  expect(saved.ok()).toBe(true)
+  const { items } = LibraryPlaylistEntriesPageSchema.parse(
+    (await saved.json()).data,
+  )
+  expect(items.map(({ item }) => item.id)).toEqual(expectedIds)
+
+  await browseRow(page, 1).check()
+  await page
+    .getByRole('button', { name: 'Add to playlist', exact: true })
+    .click()
+  const single = page.getByRole('dialog', { name: /Add “.+” to a playlist/ })
+  await single.getByRole('searchbox', { name: 'Find a playlist' }).fill(name)
+  await expect(
+    single.getByRole('button', { name: new RegExp(name) }),
+  ).toHaveAccessibleName(/Already added/)
+  await page.keyboard.press('Escape')
+  await browseRow(page, 2).check()
+  await page
+    .getByRole('button', { name: 'Add to playlist', exact: true })
+    .click()
+  await search.fill(name)
+  await destination.click()
+  const duplicates = page.getByRole('dialog', { name, exact: true })
+  await expect(
+    duplicates.getByText('All 2 tracks are already in this playlist.'),
+  ).toBeVisible()
+  await duplicates.getByRole('button', { name: 'Cancel' }).click()
+  await expect(
+    page.getByRole('button', { name: '2 selected', exact: true }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'Clear selection' }).click()
+  await page.getByRole('button', { name: 'Undo', exact: true }).click()
+  await expect(page.getByText(/^Undone:/)).toBeVisible()
+  const emptied = await page.request.get(entries)
+  expect(
+    LibraryPlaylistEntriesPageSchema.parse((await emptied.json()).data).items,
+  ).toEqual([])
+})
+
 test('Tracks Browse ignores listen and playback discovery filters in saved links', async ({
   page,
 }) => {
@@ -563,6 +689,20 @@ test('Tracks Browse adds an outside track from its More menu', async ({
     ).toBeEnabled()
     await page.keyboard.press('Escape')
   }
+
+  await page.goto(
+    `/tracks?${new URLSearchParams({ view: 'table', libraryScope: 'outside', q: title })}`,
+  )
+  await selectRows(page, 1)
+  const bulkAdd = page.getByRole('button', {
+    name: 'Add to playlist',
+    exact: true,
+  })
+  await expect(bulkAdd).toBeDisabled()
+  await expect(bulkAdd).toHaveAttribute(
+    'title',
+    'Items outside the library cannot be added to a playlist.',
+  )
 
   await page.goto(outsidePath('table'))
   const titleCell = page.getByRole('cell').filter({ has: titleLink })

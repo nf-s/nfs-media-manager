@@ -568,7 +568,7 @@ test('Explore rows with no track in the app neither scrape, add to a playlist no
     )
     assert.match(
       none,
-      /<button[^>]*disabled=""[^>]*title="Rows not in the app cannot be added to a playlist\."[^>]*>Add to playlist<\/button>/,
+      /<button[^>]*disabled=""[^>]*title="Rows not in the app cannot be added to a playlist\."[^>]*aria-haspopup="dialog"[^>]*>Add to playlist<svg[^>]*lucide-chevron-down/,
     )
     assert.match(
       none,

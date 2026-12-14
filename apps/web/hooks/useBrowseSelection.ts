@@ -29,6 +29,7 @@ type Evidence = { ids: string[]; titles?: Record<string, string> }
 
 export type BrowseSelectionReceipt = Evidence & {
   message: string
+  playlist?: { id: string; undo: () => Promise<void | string> }
   batchId?: string
   table?: BrowseSelectionTable
   identityLabel?: string
@@ -571,7 +572,7 @@ export function useBrowseSelection({
     clear() {
       update(emptySelection())
     },
-    complete(receipt: BrowseSelectionReceipt) {
+    complete(receipt: BrowseSelectionReceipt | null) {
       if (current.current.identity !== identity) return
       const previous = current.current.selection
       update(

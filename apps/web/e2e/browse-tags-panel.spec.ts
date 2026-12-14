@@ -585,11 +585,13 @@ test('a range over items selected by Select these holds each item once', async (
   await page
     .getByRole('button', { name: 'Add to playlist', exact: true })
     .click()
-  const dialog = page.getByRole('dialog', { name: 'Add to playlist' })
+  const dialog = page.getByRole('dialog', {
+    name: `Add ${total.toLocaleString('en')} albums to a playlist`,
+    exact: true,
+  })
   await expect(
-    dialog.getByText(`${total.toLocaleString('en')} albums selected`),
-  ).toBeVisible()
-  await expect(dialog.getByLabel('Destination playlist')).toBeEnabled()
+    dialog.getByRole('searchbox', { name: 'Find a playlist' }),
+  ).toBeEnabled()
   await expect(dialog.getByText(/already selected in Browse/)).toHaveCount(0)
   expect(failures).toEqual([])
 })

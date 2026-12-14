@@ -147,11 +147,13 @@ The app saves the album’s tracks in order. If the stored track list lacks Spot
 
 The [playlist sync](requirements/playlist-sync.md) imports Spotify’s changes before sending pending additions, checks for duplicates again and appends up to 100 tracks per request. A stopped sync leaves the rest pending. After a failure or cancellation, start a manual sync to resume. If a response was lost, sync checks how many copies Spotify holds before sending again. The job keeps the responses and the reason the sync ran. Earlier standalone addition jobs remain available as history and cannot be retried.
 
-`POST /api/v1/playlists/:id/additions` accepts an `albumId` and an optional `duplicates` choice (`skip` or `again`). The response reports the pending batch and counts, or asks for a choice. `GET /api/v1/playlists/:id/additions/check?albumId=...` reads the stored matches. `GET /api/v1/playlists/:id/pending-additions` lists waiting and failed additions. Use `DELETE` under that path with `/:additionId` or `/batches/:batchId` to remove unattempted additions.
+`POST /api/v1/playlists/:id/additions` accepts an `albumId` or an ordered `tracks` array of up to 500 objects with a `trackId`, plus an optional `duplicates` choice (`skip` or `again`). The response reports the pending batch and counts, or asks for a choice. `GET /api/v1/playlists/:id/additions/check?albumId=...` reads the stored matches. `GET /api/v1/playlists/:id/pending-additions` lists waiting and failed additions. Use `DELETE` under that path with `/:additionId` or `/batches/:batchId` to remove unattempted additions.
 
 ## Adding a track to a playlist
 
 **Add to playlist** in a track’s details or More menu offers the same editable playlists, duplicate choices, Undo and sync as album additions. The recording must have the Spotify identity used for playback. The server checks the selected identity against stored evidence without searching Spotify and checks it again before sending.
+
+To add several tracks, select them in Table view and choose **Add to playlist**. **Find a playlist** searches library playlists and, for up to 500 eligible tracks, editable Spotify playlists. Choosing a Spotify playlist saves the selection as one pending batch. If a track has no matched recording, the batch cannot be saved. Larger selections can still go into a library playlist.
 
 `POST /api/v1/tracks/:id/playlist-additions` accepts a `playlistId`, optional recording evidence and the same optional `duplicates` choice. `GET /api/v1/tracks/:id/playlist-additions/check?playlistId=...` checks the stored copy. `GET /api/v1/tracks/:id/playlist-additions` reads earlier jobs.
 
