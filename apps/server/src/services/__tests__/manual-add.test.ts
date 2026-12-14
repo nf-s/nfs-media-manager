@@ -236,6 +236,9 @@ describe('manual provider search and library additions', () => {
         {
           spotify_id: spotifyAlbumId,
           library_id: null,
+          candidate_count: 2,
+          change_id: null,
+          target_title: null,
           hidden: false,
           in_library: true,
         },
@@ -286,6 +289,9 @@ describe('manual provider search and library additions', () => {
         {
           spotify_id: spotifyAlbumId,
           library_id: 'existing-album',
+          candidate_count: 1,
+          change_id: null,
+          target_title: null,
           hidden: false,
           in_library: true,
         },
@@ -389,6 +395,9 @@ describe('manual provider search and library additions', () => {
         {
           spotify_id: spotifyAlbumId,
           library_id: null,
+          candidate_count: 2,
+          change_id: null,
+          target_title: null,
           hidden: false,
           in_library: true,
         },
