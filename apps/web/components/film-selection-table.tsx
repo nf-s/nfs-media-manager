@@ -864,19 +864,12 @@ function SelectionTable({
                                 artworkUrl: item.artworkUrl,
                               }}
                               notes={
-                                <>
-                                  {item.inLibrary === false && (
-                                    <span className="ds-muted">
-                                      Outside library
-                                    </span>
-                                  )}
-                                  {item.mediaType === 'film' &&
-                                    filmIdentificationStatus(
-                                      item.providerReferences,
-                                    ) === 'Needs ID' && (
-                                      <Pill tone="attention">Needs ID</Pill>
-                                    )}
-                                </>
+                                item.mediaType === 'film' &&
+                                filmIdentificationStatus(
+                                  item.providerReferences,
+                                ) === 'Needs ID' && (
+                                  <Pill tone="attention">Needs ID</Pill>
+                                )
                               }
                               play={mediaPlayGroup(item, 'row')}
                             />

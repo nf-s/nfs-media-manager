@@ -11,6 +11,7 @@ import {
   SpotifySavedAlbumSelectionSchema,
 } from '@repo/schemas/spotify'
 import { Notice } from '@repo/ui/components/ds/feedback'
+import { EmptyValue } from '@repo/ui/components/ds/pill'
 import { mutationFeedback } from '@repo/ui/components/ui/button'
 import {
   TableBody,
@@ -361,7 +362,7 @@ export function SpotifySavedAlbumsTable() {
                     ),
                     inLibrary: (
                       <SecondaryCell>
-                        {item.inLibrary ? 'In library' : 'Outside library'}
+                        {item.inLibrary ? 'In library' : <EmptyValue />}
                       </SecondaryCell>
                     ),
                   }

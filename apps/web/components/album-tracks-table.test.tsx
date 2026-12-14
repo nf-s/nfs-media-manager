@@ -249,11 +249,8 @@ test('a compilation shows Artists as the Browse artist value', async () => {
     ),
   )
   assert.match(html, /<button type="button" class="ds-th-sort">Artists</)
-  // The Outside library note follows the title, as in Tracks Browse.
-  assert.match(
-    html,
-    />Instrumental<\/a><span class="ds-cell-note">Outside library<\/span><span class="ds-play"/,
-  )
+  assert.doesNotMatch(html, /Outside library/)
+  assert.match(html, />Instrumental<\/a><span class="ds-play"/)
   // Without a page of its own, the artist opens Tracks filtered to it.
   assert.match(
     html,

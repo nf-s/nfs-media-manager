@@ -783,11 +783,6 @@ export default function TrackMetadataTable({
                                   {track.title}
                                 </DetailLink>
                                 <TrackSpotifyMatchAction track={track} />
-                                {track.inLibrary === false && (
-                                  <span className="ds-muted">
-                                    Outside library
-                                  </span>
-                                )}
                               </span>
                             </SecondaryCell>
                           ) : (

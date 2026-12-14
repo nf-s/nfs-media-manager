@@ -1913,7 +1913,11 @@ test('shows the outside-library playlists a lookup finds without touching the fi
 
   assert.ok(page.requests.some((url) => url.pathname.includes('/soundcharts/')))
   assert.ok(scopeRequests().includes('all'))
-  assert.match(page.text(), /Outside list/)
+  const row = page.find('TR', (node) =>
+    node.textContent.includes('Outside list'),
+  )
+  assert.ok(row)
+  assert.doesNotMatch(row.textContent, /Outside library/)
   assert.equal(toggle.getAttribute('aria-pressed'), 'true')
 })
 

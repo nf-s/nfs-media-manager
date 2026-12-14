@@ -496,7 +496,6 @@ export function TrackEntryCell({
       <TrackBrowseCell
         track={track}
         field={column.field}
-        titleActions={trackTitleActions(track)}
         play={trackEntryPlay(track, entryPlaylist, 'row', source)}
         {...filtering}
       />

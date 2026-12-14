@@ -941,16 +941,11 @@ export default function ArtistMetadataTable({
                       stickyEdge={column.key === 'name'}
                     >
                       {column.key === 'name' ? (
-                        <span className="ds-cell-id">
-                          <CreatorLibraryTitle
-                            kind="artist"
-                            id={artist.id}
-                            title={artist.name}
-                          />
-                          {artist.inLibrary === false && (
-                            <span className="ds-muted">Outside library</span>
-                          )}
-                        </span>
+                        <CreatorLibraryTitle
+                          kind="artist"
+                          id={artist.id}
+                          title={artist.name}
+                        />
                       ) : column.key === 'createdAt' ? (
                         <CreatorLibraryDate value={artist.createdAt} />
                       ) : (

@@ -200,9 +200,9 @@ export function playlistColumnsFor(
 }
 
 /**
- * The Playlist cell: artwork, the name that opens the playlist, "Outside
- * library" and the play group. A row that is not a playlist, such as a
- * collection, passes the detail its name opens and has no play group.
+ * The Playlist cell has artwork, the name link and the play group.
+ * Other rows, such as collections, pass the detail their name opens
+ * and have no play group.
  */
 export function PlaylistNameCell({
   playlist,
@@ -255,9 +255,6 @@ export function PlaylistNameCell({
           </DetailLink>
         )}
       </SecondaryCell>
-      {playlist.inLibrary === false && (
-        <span className="ds-muted">Outside library</span>
-      )}
       {notes}
       {collection?.seriesImportState && (
         <span className="ds-row-by">

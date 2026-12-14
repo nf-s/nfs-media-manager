@@ -147,7 +147,6 @@ import {
   subscriptionCellText,
   subscriptionColumnWidth,
 } from './subscription-browse-views'
-import { trackTitleActions } from './track-entries-table'
 import {
   TrackBrowseCell,
   useDetailListFiltering,
@@ -586,7 +585,6 @@ function TopTracks({
                   <TrackBrowseCell
                     track={track}
                     field={column.field}
-                    titleActions={trackTitleActions(track)}
                     play={
                       <LibraryTrackPlayButton
                         track={track}

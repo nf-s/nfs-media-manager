@@ -228,6 +228,8 @@ test('retains scanned albums across queue updates, imports selected IDs offline,
   await expect(page.getByText(/^Next check /)).toBeVisible()
   await expect(fullScan).not.toBeChecked()
   await expect(existingAlbum).toBeDisabled()
+  await expect(firstAlbum).toBeEnabled()
+  await expect(table.locator('tbody')).not.toContainText('Outside library')
   await filter.click()
   await membership.getByRole('checkbox', { name: 'Outside library' }).check()
   await page.keyboard.press('Escape')

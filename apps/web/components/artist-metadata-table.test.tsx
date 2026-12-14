@@ -42,6 +42,7 @@ test('artist metadata renders artist selection, playlist and freshness filters w
       items: [
         {
           id: 'fixture-artist',
+          inLibrary: false,
           name: 'Fixture artist',
           sortName: null,
           createdAt: timestamp,
@@ -124,6 +125,7 @@ test('artist metadata renders artist selection, playlist and freshness filters w
     assert.match(html, /Select all loaded artists/)
     assert.match(html, /Select all 1 matching artists/)
     assert.match(html, /Select Fixture artist/)
+    assert.doesNotMatch(html, />Outside library</)
     assert.match(html, /Search artists/)
     assert.match(html, /role="combobox"/)
     assert.match(html, /Record search/)

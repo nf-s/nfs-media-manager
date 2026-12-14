@@ -47,11 +47,7 @@ import { rowSelectionWidth } from './merge-bar'
 import { TrackSelectionBar, SelectableTrackRow } from './track-merge-bar'
 import { useLocalTrackSelection } from '@/hooks/useTrackSelection'
 import { useConfig } from './providers'
-import {
-  trackEntryValue,
-  trackTitleActions,
-  type TrackEntryColumn,
-} from './track-entries-table'
+import { trackEntryValue, type TrackEntryColumn } from './track-entries-table'
 import {
   TrackBrowseCell,
   useDetailListFiltering,
@@ -196,7 +192,6 @@ function AlbumTrackRow({
             <TrackBrowseCell
               track={track}
               field={column.field}
-              titleActions={trackTitleActions(track)}
               play={
                 <LibraryTrackPlayButton
                   track={track}

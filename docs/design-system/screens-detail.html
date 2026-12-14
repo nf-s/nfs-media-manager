@@ -662,7 +662,6 @@
           source: 'spotify',
           tracks: 58,
           own: [2, ''],
-          outside: true,
           subscribers: '128,400',
           position: 14,
           updated: '2 Sep 2026',
@@ -675,7 +674,6 @@
           source: 'spotify',
           tracks: null,
           own: [1, ''],
-          outside: true,
           subscribers: '3,150',
           position: 3,
           updated: null,
@@ -687,11 +685,7 @@
             {
               h: 'Playlist',
               sort: '',
-              c: (r) =>
-                D.idCell(r) +
-                (r.outside
-                  ? ' <span class="ds-muted">Outside library</span>'
-                  : ''),
+              c: (r) => D.idCell(r),
             },
             { h: 'Type', sort: '', w: 120, c: (r) => r.type },
             {
@@ -1283,7 +1277,7 @@
               g.rules([
                 '<b>Appears in is the only place</b> a track, album, artist or film lists the playlists and collections that hold it. No overview, side column or header has a playlist or collection list.',
                 '<b>The table is the Playlists page’s,</b> without Saved view and Actions. After Source come the item’s own counts: Album tracks on an album, Artist tracks and Artist albums on an artist, Listed as on a track (Track, or Album when only its album is listed), none on a film. Type is Playlist, Smart playlist, Collection or Series.',
-                '<b>Outside-library rows</b> come from stored data and show Outside library after the name. The toggle beside the search includes them; the Filters panel has Library scope.',
+                '<b>Include outside library</b> beside the search shows stored playlists and collections from outside the library. Their names use the same cell as library items. Filters offers Library scope.',
                 '<b>The artist’s playlist figure</b> opens this tab. It counts playlists across both scopes, and the artist’s tab initially shows both scopes.',
                 '<b>Stored figures:</b> Subscribers (not on a film) and, on a track, Position, with Date added under Columns; the playlist’s stored tracks show in the count column. Each sorts, and a figure that was never stored is empty, not 0.',
                 '<b>An item in nothing</b> shows the empty state In no playlist or collection.',
