@@ -108,6 +108,7 @@ const APPEND_WINDOW_MS = 15_000
 const START_GRACE_MS = 12_000
 const QUEUE_READBACK_MS = 30_000
 const DEVICE_MISSING_MS = 90_000
+const HANDOVER_TOLERANCE_MS = 5_000
 const NEXT_CHECK_MS = 1_500
 const PAUSED_CHECK_MS = 30_000
 const PLAYING_CHECK_MS = 20_000
@@ -879,9 +880,17 @@ function providerErrorDelay(error: unknown) {
   return READ_FAILED_MS
 }
 
-function pollDelay(snapshot: PlaybackSnapshot, journal: ConnectJournal) {
-  if (snapshot.paused) return PAUSED_CHECK_MS
+function pollDelay(
+  snapshot: PlaybackSnapshot,
+  journal: ConnectJournal,
+  checkResume = false,
+) {
   const remaining = remainingTime(snapshot)
+  if (
+    snapshot.paused &&
+    (!checkResume || remaining > PAUSED_CHECK_MS + APPEND_WINDOW_MS)
+  )
+    return PAUSED_CHECK_MS
   const limit =
     journal.context.length <= 1 && journal.native.length <= 1
       ? 7_000
@@ -899,19 +908,30 @@ function continuesPlayback(
   after: PlaybackSnapshot,
   journal: ConnectJournal,
 ) {
-  if (
-    !before ||
-    before.paused ||
-    after.paused ||
-    before.contextUri !== after.contextUri
-  )
-    return false
+  if (!before || before.contextUri !== after.contextUri) return false
   const from = snapshotTrack(before)
   const to = snapshotTrack(after)
   const elapsed = after.at - before.at
   if (!from || !to || elapsed < 0 || elapsed > DEVICE_MISSING_MS) return false
-  const expected = before.positionMs + elapsed
-  if (reportsMatch(from, to) && Math.abs(after.positionMs - expected) <= 5_000)
+  const paused = before.paused || after.paused
+  if (
+    paused &&
+    (!journal.current ||
+      !sameCurrent(before, journal.current) ||
+      before.positionMs === 0)
+  )
+    return false
+  // A pause can account for some or all of the interval between readings,
+  // but the playhead must not move backwards or outrun the clock.
+  function plausibleProgress(played: number) {
+    return paused
+      ? played >= 0 && played <= elapsed + HANDOVER_TOLERANCE_MS
+      : Math.abs(played - elapsed) <= HANDOVER_TOLERANCE_MS
+  }
+  if (
+    reportsMatch(from, to) &&
+    plausibleProgress(after.positionMs - before.positionMs)
+  )
     return true
   // A switch can straddle the end of a track, even before an accepted
   // append is read back. locate() still has to verify the playback order.
@@ -924,7 +944,7 @@ function continuesPlayback(
     next &&
     before.durationMs > 0 &&
     sameCurrent(after, next) &&
-    Math.abs(after.positionMs - (expected - before.durationMs)) <= 5_000,
+    plausibleProgress(before.durationMs - before.positionMs + after.positionMs),
   )
 }
 
@@ -1214,8 +1234,15 @@ export async function runConnectQueue(
     if (
       snapshot.paused ||
       (journal.context.length > 0 && !journal.contextExpanded)
-    )
-      return pollDelay(snapshot, journal)
+    ) {
+      // A switch can briefly pause either device. If the next track isn't
+      // buffered, check once at the playing cadence before a long pause.
+      const checkResume =
+        journal.native.length === 0 &&
+        journal.context.length === 0 &&
+        (deviceId !== target.device.id || initial.snapshot?.paused === false)
+      return pollDelay(snapshot, journal, checkResume)
+    }
     // An accepted append cannot be moved. Keep the rest editable on the server.
     if (journal.native.length > 0) return pollDelay(snapshot, journal)
 

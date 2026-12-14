@@ -328,6 +328,130 @@ describe('server-managed Spotify Connect', () => {
     )
   })
 
+  it('keeps the manual queue when the browser pauses during a switch to the phone', async () => {
+    const phone = spotify(track(1))
+    const playback = account(track(1), [track(8), track(9)])
+    const target = playback.saved.target
+    if (target.kind !== 'spotify') throw new Error('Expected Spotify')
+    playback.setSaved({
+      ...playback.saved,
+      target: { ...target, browser: 'fixture-browser' },
+      currentFromSource: true,
+      source: browseSource(),
+    })
+    await playback.wakeTimes(3)
+    phone.advance()
+    phone.remaining(179_000)
+    await playback.wake()
+    expect(playback.saved.current).toEqual(track(8))
+    phone.remaining(172_000)
+    phone.setPaused(true)
+    expect(await playback.wake()).toBe(30_000)
+
+    // The phone resumed partway through the paused polling interval.
+    phone.startElsewhere(track(8))
+    phone.setPaused(false)
+    phone.remaining(150_000)
+    await playback.wake()
+    expect(playback.left).toBeUndefined()
+    expect(playback.saved.target).toMatchObject({
+      browser: null,
+      device: { id: 'fixture-other-speaker' },
+    })
+    expect(playback.saved.queue.map(({ item }) => item)).toEqual([track(9)])
+    expect(phone.native).toEqual([])
+    for (const next of [track(9), track(2)]) {
+      phone.nearEnd()
+      await playback.wakeTimes(3)
+      expect(phone.native).toEqual([next])
+      phone.advance()
+      phone.remaining(179_000)
+      await playback.wake()
+      expect(playback.saved.current).toEqual(next)
+    }
+    expect(phone.heard).toEqual([1, 8, 9, 2].map((n) => track(n).uri))
+    expect(phone.api.append).toHaveBeenCalledTimes(3)
+  })
+
+  it('checks a paused phone before a prompt resume can run out of music', async () => {
+    const phone = spotify(track(1))
+    const playback = account(track(1), [track(2)])
+    phone.remaining(17_000)
+    await playback.wakeTimes(2)
+    phone.startElsewhere(track(1))
+    phone.setPaused(true)
+    phone.remaining(13_000)
+    const pausedAt = Date.now()
+    await playback.wake()
+    expect(playback.left).toBeUndefined()
+    expect(playback.saved.snapshot?.paused).toBe(true)
+    expect(phone.api.append).not.toHaveBeenCalled()
+    const resumedAt = pausedAt + 1_000
+    const remaining = 13_000 - (Date.now() - resumedAt)
+    expect(remaining).toBeGreaterThan(0)
+    phone.setPaused(false)
+    phone.remaining(remaining)
+    await playback.wakeTimes(2)
+    expect(phone.native).toEqual([track(2)])
+    expect(phone.api.append).toHaveBeenCalledTimes(1)
+  })
+
+  it('checks a new pause near the end once before returning to paused polling', async () => {
+    const phone = spotify(track(1))
+    const playback = account(track(1), [track(2)])
+    phone.remaining(19_000)
+    await playback.wakeTimes(2)
+    phone.remaining(15_000)
+    phone.setPaused(true)
+    expect(await playback.wake()).toBeLessThan(15_000)
+    expect(await playback.wake()).toBe(30_000)
+    expect(phone.api.append).not.toHaveBeenCalled()
+  })
+
+  it('keeps managing the queue when the phone resumes and reaches a confirmed successor between checks', async () => {
+    const phone = spotify(track(1))
+    const playback = account(track(1), [track(2), track(3)])
+    await playback.wakeTimes(3)
+    expect(playback.journal.native).toHaveLength(1)
+    phone.setPaused(true)
+    await playback.wake()
+    phone.advance()
+    phone.startElsewhere(track(2))
+    phone.setPaused(false)
+    phone.remaining(175_000)
+    await playback.wake()
+    expect(playback.left).toBeUndefined()
+    expect(playback.saved.current).toEqual(track(2))
+    expect(playback.saved.queue.map(({ item }) => item)).toEqual([track(3)])
+    phone.nearEnd()
+    await playback.wakeTimes(2)
+    expect(phone.native).toEqual([track(3)])
+    expect(phone.api.append).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    ['restarted', 150_000, 180_000],
+    ['rewound', 150_000, 156_000],
+    ['skipped ahead', 150_000, 90_000],
+    ['previously at zero', 180_000, 150_000],
+  ])(
+    'does not follow a recording %s after a pause',
+    async (_, before, after) => {
+      const phone = spotify(track(1))
+      const playback = account(track(1), [track(2)])
+      phone.remaining(before)
+      phone.setPaused(true)
+      await playback.wakeTimes(2)
+      phone.startElsewhere(track(1))
+      phone.setPaused(false)
+      phone.remaining(after)
+      await playback.wake()
+      expect(playback.left).toBe('other-device')
+      expect(playback.saved.queue.map(({ item }) => item)).toEqual([track(2)])
+      expect(phone.api.append).not.toHaveBeenCalled()
+    },
+  )
+
   it('continues over a device change at the boundary of a confirmed successor', async () => {
     const phone = spotify(track(1))
     const playback = account(track(1), [track(2), track(3)])
