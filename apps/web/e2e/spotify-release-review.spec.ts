@@ -63,6 +63,7 @@ const chosen = SpotifyReleaseCandidateSchema.parse({
   musicBrainzRule: null,
   musicBrainzReleaseId: null,
   copiedUrl: false,
+  sharedBarcode: true,
   blocked: null,
 })
 const protectedCandidate = SpotifyReleaseCandidateSchema.parse({
@@ -277,6 +278,10 @@ test('reviews offline, requires a fresh explicit choice and shares Undo across t
   const confirm = dialog.getByRole('button', { name: 'Use this album' })
   const choice = dialog.getByRole('radio', { name: /Catalog edition/ })
   await expect(choice).not.toBeChecked()
+  await expect(
+    dialog.getByText('Shares a barcode with another match.'),
+  ).toHaveCount(2)
+  await expect(dialog.getByText(/Stronger evidence/)).toHaveCount(0)
   await expect(confirm).toBeDisabled()
   await expect(
     dialog.getByRole('radio', { name: /Protected edition/ }),

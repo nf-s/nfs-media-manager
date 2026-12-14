@@ -338,6 +338,66 @@ it('labels stronger evidence only for a single supported Spotify claim against c
   expect(await highlighted()).toEqual([])
 })
 
+it('withholds a lead for shared independent barcodes without returning their values', async () => {
+  const { review, choose } = await releaseConflict()
+  await databaseClient.insert(schema.catalogObservation).values({
+    id: 'observed-original',
+    mediaItemId: 'original',
+    targetKind: 'album',
+    targetId: 'original',
+    provider: 'spotify',
+    operation: 'catalog-search',
+  })
+  const code = '123456789012'
+  await databaseClient.insert(schema.providerReference).values([
+    {
+      id: 'native',
+      mediaItemId: 'original',
+      provider: 'spotify',
+      referenceType: 'upc',
+      externalId: code,
+    },
+    {
+      id: 'copied',
+      mediaItemId: 'alternative',
+      provider: 'musicbrainz',
+      referenceType: 'barcode',
+      externalId: code,
+      metadata: { musicBrainzLocal: { decidedBy: 'only' } },
+    },
+    {
+      id: 'rejected',
+      mediaItemId: 'alternative',
+      provider: 'spotify',
+      referenceType: 'ean',
+      externalId: '0' + code,
+      metadata: { rejected: true },
+    },
+  ])
+  const before = await review()
+  expect(before.candidates[0]?.strongerEvidence).toBe(true)
+  expect(before.candidates.some((c) => c.sharedBarcode)).toBe(false)
+  await databaseClient.insert(schema.providerReference).values({
+    id: 'independent',
+    mediaItemId: 'alternative',
+    provider: 'sonovault',
+    referenceType: 'digital-upc',
+    externalId: '00' + code,
+    metadata: { verified: true },
+  })
+  const after = await review()
+  expect(after.candidates.every((c) => c.sharedBarcode)).toBe(true)
+  expect(after.candidates.some((c) => c.strongerEvidence)).toBe(false)
+  expect(JSON.stringify(after)).not.toContain(code)
+  expect(after.blocked).toBeNull()
+  await expect(choose(before.revision)).rejects.toMatchObject({
+    response: { statusCode: 409 },
+  })
+  await expect(choose(after.revision)).resolves.toMatchObject({
+    action: 'spotify-release',
+  })
+})
+
 it('checks release ownership again before admitting a Spotify album', async () => {
   const { review, choose, membership } = await releaseConflict()
   await expect(

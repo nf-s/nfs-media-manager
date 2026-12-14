@@ -193,6 +193,11 @@ function ReleaseCandidate({
               </>
             )}
           </small>
+          {candidate.sharedBarcode && (
+            <small className="ds-muted">
+              Shares a barcode with another match.
+            </small>
+          )}
           {candidate.strongerEvidence && (
             <small>
               Stronger evidence · Stored Spotify ID and{' '}

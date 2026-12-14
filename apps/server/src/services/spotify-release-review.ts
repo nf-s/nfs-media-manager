@@ -10,6 +10,7 @@ import {
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { createStableId } from '@/lib/media-utils'
+import { normalizedBarcode } from '@/lib/sonovault-album-match'
 import {
   spotifyAlbumIdSql,
   spotifyAlbumReferenceSql,
@@ -18,7 +19,7 @@ import {
   coreProvider,
   spotifyTrackReferenceTypes,
 } from '@/lib/musicbrainz-reference-identities'
-import { independentTraceSql } from './musicbrainz-id-pass/library'
+import { accepted, independentTraceSql } from './musicbrainz-id-pass/library'
 import { spotifyReleaseDecision } from '@/schemas/db'
 import { nonredundantTrackRow, unarchivedMedia } from './browse'
 import { lockInteractiveCatalogWrites } from './catalog-write-lock'
@@ -92,7 +93,24 @@ const CandidateRow = SpotifyReleaseCandidateSchema.extend({
   redirected: z.boolean(),
   referenceVersion: z.string().nullable(),
   passOnly: z.boolean(),
+  barcodes: z.array(z.string()),
 })
+
+/** Compare independent product codes locally. Only the shared flag leaves the review. */
+function sharedBarcodeAlbums(candidates: z.infer<typeof CandidateRow>[]) {
+  const first = new Map<string, string>()
+  const shared = new Set<string>()
+  for (const { id, barcodes } of candidates) {
+    for (const value of barcodes) {
+      const code = normalizedBarcode(value)
+      if (!code) continue
+      const owner = first.get(code)
+      if (owner === undefined) first.set(code, id)
+      else if (owner !== id) shared.add(owner).add(id)
+    }
+  }
+  return shared
+}
 
 /** A comparison hint only. Two independently supported candidates get no label. */
 function strongerCandidate(candidates: z.infer<typeof CandidateRow>[]) {
@@ -145,6 +163,10 @@ export async function spotifyReleasePlan(
       coalesce(${spotifyAlbumIdSql(sql`a.spotify_url`)}=${spotifyAlbumId},false) as "spotifyUrl",
       r.direct as "spotifyReference",r.rule as "musicBrainzRule",r.source as "musicBrainzReleaseId",
       r.copied as "copiedUrl", ${spotifyClaimVersion(sql`m.id`, sql`${spotifyAlbumId}`)} as "referenceVersion",
+      array(select distinct r.external_id from provider_reference r where r.media_item_id=m.id
+        and r.reference_type in ('upc','ean','barcode','digital-upc') and ${accepted(sql`r.metadata`)}
+        and (r.metadata->'musicBrainzLocal' is null or ${independentTraceSql})
+        order by r.external_id) as barcodes,
       not exists(select from provider_reference r where r.media_item_id=m.id
         and ${spotifyAlbumIdSql(sql`r.external_id`)}=${spotifyAlbumId}
         and ((r.provider=${coreProvider} and r.reference_type='spotify-album')
@@ -206,8 +228,11 @@ export async function spotifyReleasePlan(
     JSON.stringify([spotifyAlbumId, trackId, previous, candidates, tracks]),
   )
   const libraryTracks = tracks.filter((t) => t.inLibrary).length
+  const shared = sharedBarcodeAlbums(candidates)
   const stronger =
-    blocked || previous ? undefined : strongerCandidate(candidates)
+    blocked || previous || shared.size
+      ? undefined
+      : strongerCandidate(candidates)
   const review = SpotifyReleaseReviewSchema.parse({
     spotifyAlbumId,
     revision,
@@ -219,6 +244,7 @@ export async function spotifyReleasePlan(
     candidates: candidates.map((c) => ({
       ...c,
       ...(c.id === stronger ? { strongerEvidence: true } : {}),
+      ...(shared.has(c.id) ? { sharedBarcode: true } : {}),
       blocked:
         c.blocked ??
         (members.length && !c.inLibrary

@@ -10,7 +10,7 @@ Open **Review matches** in a track’s **Overview → Albums** or **Sources → 
 
 Expand the track counts to see which tracks use the release. Compare the albums, their dates, track lists and library status. **Sources** opens the stored evidence. A Spotify URL copied by the MusicBrainz ID pass comes from the same selection as the ID. A catalog observation alone does not establish the correct edition.
 
-**Stronger evidence** identifies a single album with a direct Spotify reference and a Spotify observation or snapshot when the other matches rely on copied MusicBrainz IDs alone. No album is preselected.
+**Stronger evidence** identifies a single album with a direct Spotify reference and a Spotify observation or snapshot when the other matches rely on copied MusicBrainz IDs alone. If albums independently share a barcode, the comparison flags the shared barcode and omits the stronger evidence label. It ignores leading zeroes and codes copied by the MusicBrainz ID pass. No album is preselected.
 
 Select the album and choose **Use this album**. The choice applies to that exact Spotify release across tracks. It leaves albums, editions, track lists, listening history and library membership intact. **Add to library** remains a separate step. You can **Undo** the choice in the notice or in Album History.
 
