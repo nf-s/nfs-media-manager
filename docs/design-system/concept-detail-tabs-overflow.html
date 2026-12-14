@@ -1,0 +1,652 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Concept: hidden detail tabs · Media Manager design library</title>
+    <link rel="icon" href="data:," />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      rel="stylesheet"
+      href="../../packages/ui/src/design-system/tokens.css"
+    />
+    <link
+      rel="stylesheet"
+      href="../../packages/ui/src/design-system/components.css"
+    />
+    <link rel="stylesheet" href="assets/gallery.css" />
+    <link rel="stylesheet" href="concept-kit.css" />
+    <!--
+      Styles for the concepts go here while they are concepts. Use only the
+      tokens. The accepted concept's styles move to components.css.
+    -->
+    <style>
+      /* The detail sheet on a phone: legacy.css .media-inspector at 700px,
+         from 72px below the top over the bottom bar, with the grab handle. */
+      .x-scrim {
+        position: absolute;
+        inset: 0;
+        z-index: 6;
+        background: var(--ds-scrim);
+      }
+      .c-phone > .ds-inspector.x-sheet {
+        position: absolute;
+        inset: calc(var(--ds-h-touch) + var(--ds-9)) 0 0;
+        z-index: 7;
+        width: auto;
+        border-radius: var(--ds-r-lg) var(--ds-r-lg) 0 0;
+      }
+      .x-sheet > .ds-inspector-bar {
+        position: relative;
+      }
+      .x-sheet > .ds-inspector-bar::before {
+        content: '';
+        position: absolute;
+        top: var(--ds-2);
+        left: 50%;
+        width: var(--ds-8);
+        height: var(--ds-1);
+        border-radius: var(--ds-r-pill);
+        background: var(--ds-line);
+        transform: translateX(-50%);
+      }
+      .x-sheet .ds-inspector-body {
+        overflow-x: hidden;
+      }
+      /* The desktop drawer narrowed to its 360px minimum */
+      .c-desktop > .ds-inspector.x-narrow {
+        width: calc(var(--ds-9) * 11 + var(--ds-4));
+      }
+
+      /* The tab strip: the shared .ds-tabs row in a wrapper that takes the
+         sticky place .ds-inspector-body > .ds-tabs has today. */
+      .x-strip {
+        position: sticky;
+        top: calc(var(--ds-6) * -1);
+        z-index: 3;
+        margin: var(--ds-6) 0 0;
+        background: var(--ds-surface);
+      }
+      .x-strip > .ds-tabs {
+        position: relative;
+      }
+      .x-strip .ds-tab[data-x-focus] {
+        outline: var(--ds-1) solid var(--ds-accent);
+        outline-offset: calc(var(--ds-1) * -1);
+      }
+
+      /* Concept A: an edge control on the side that has more tabs. The
+         tabs scroll under it; scroll padding keeps a selected or focused
+         tab clear of it. Pointer only: no Tab stop, hidden from screen
+         readers, which reach every tab through the tablist. */
+      .x-strip[data-x='edge'] > .ds-tabs {
+        scroll-padding-inline: var(--ds-h-touch);
+      }
+      .x-edge.ds-btn {
+        position: absolute;
+        top: 0;
+        bottom: 1px;
+        z-index: 1;
+        display: none;
+        width: var(--ds-h-touch);
+        height: auto;
+        border-radius: 0;
+        background: var(--ds-surface);
+      }
+      .x-edge.ds-btn::before {
+        content: '';
+        position: absolute;
+        inset: 0;
+        box-shadow: var(--ds-shadow-edge);
+        pointer-events: none;
+      }
+      .x-edge[data-side='start'] {
+        left: 0;
+      }
+      .x-edge[data-side='end'] {
+        right: 0;
+      }
+      .x-edge[data-side='end']::before {
+        transform: scaleX(-1);
+      }
+      .x-strip[data-more-start] > .x-edge[data-side='start'],
+      .x-strip[data-more-end] > .x-edge[data-side='end'] {
+        display: inline-flex;
+      }
+
+      /* Concept B: More at the end of the row holds the tabs that do not
+         fit. A selected tab that would be in it names the control. */
+      .x-strip[data-x='menu'] > .ds-tabs {
+        overflow: hidden;
+      }
+      .x-more.ds-tab[data-current] {
+        border-bottom-color: var(--ds-accent);
+        color: var(--ds-ink);
+      }
+      .x-strip > .ds-pop {
+        position: absolute;
+        top: calc(100% + var(--ds-2));
+        right: 0;
+        z-index: 4;
+      }
+
+      /* Concept C: the phone gap shrinks to 8px; a fade marks the side
+         with more tabs. Nothing to press. */
+      .x-strip[data-x='fade'] > .ds-tabs {
+        gap: var(--ds-4);
+      }
+      .x-strip[data-x='fade'][data-more-end] > .ds-tabs {
+        mask-image: linear-gradient(
+          to left,
+          transparent,
+          var(--ds-surface) var(--ds-9)
+        );
+      }
+      .x-strip[data-x='fade'][data-more-start] > .ds-tabs {
+        mask-image: linear-gradient(
+          to right,
+          transparent,
+          var(--ds-surface) var(--ds-9)
+        );
+      }
+      .x-strip[data-x='fade'][data-more-start][data-more-end] > .ds-tabs {
+        mask-image: linear-gradient(
+          to right,
+          transparent,
+          var(--ds-surface) var(--ds-9),
+          var(--ds-surface) calc(100% - var(--ds-9)),
+          transparent
+        );
+      }
+    </style>
+  </head>
+  <body class="ds g" data-page="concept-detail-tabs-overflow.html">
+    <script src="assets/ds.js"></script>
+    <script src="concept-kit.js"></script>
+    <script>
+      const D = DS
+      const { g, btn, icon } = D
+      const { ALBUMS: A, ALBUM_TRACKS: AT, ARTISTS: AR } = D.data
+
+      /* Tabs as the app lists them (media-detail.tsx, artist-detail.tsx) */
+      const ALBUM_TABS = [
+        'Overview',
+        'Appears in',
+        'Similar',
+        'Listening',
+        'Sources',
+        'Edit',
+      ]
+      const ARTIST_TABS = [
+        'Overview',
+        ['Albums', 3],
+        ['Tracks', 31],
+        ['Mixes', 2],
+        'Appears in',
+        'Listening',
+        'Coverage',
+        'Sources',
+      ]
+
+      /* Headers and panels */
+      const addToPlaylist = btn('Add to playlist', { icon: 'plus', size: 'md' })
+      const albumHead = (phone) =>
+        D.detailHead({
+          item: A[0],
+          kind: 'Album',
+          by: 'by <a href="#">Mira Kestrel</a>',
+          facts: ['8 Mar 2019', '11 tracks', '42:18'],
+          figures: [
+            { text: '412 scrobbles', link: true },
+            'Last played 9 Nov 2026',
+          ],
+          play: D.play('header'),
+          actions: phone ? addToPlaylist : D.headActions({ lead: addToPlaylist }),
+        })
+      const artistHead = (phone) =>
+        D.detailHead({
+          item: AR[0],
+          kind: 'Artist',
+          scrollFactsLabel: 'Artist facts',
+          facts: ['New Zealand', '3 albums', '31 tracks'],
+          figures: [{ text: '902 scrobbles', link: true }],
+          actions: phone ? undefined : D.headActions(),
+        })
+      const tracks = D.section(
+        'Tracks',
+        `<div class="ds-table-wrap">${D.table(D.COLS.albumTracks, AT)}</div>`,
+        { note: '11 · 42:18', flush: true },
+      )
+      const artistAlbums = D.section(
+        'Albums',
+        A.slice(0, 4)
+          .map((a) => D.row(a, { by: `${a.by} · ${a.year}` }))
+          .join(''),
+      )
+
+      /* A tab strip. kind: 'now' (the shared row as it is), 'edge' (A),
+         'menu' (B), 'fade' (C). o.scroll: 'end' | 'center' | 'nearest';
+         o.focus: index of the tab with keyboard focus; o.open: the More
+         menu drawn open. */
+      const pointerOnly = (html) =>
+        html.replace('<button ', '<button tabindex="-1" aria-hidden="true" ')
+      function strip(kind, items, selected, o = {}) {
+        let row = D.tabs(items, selected).replace(
+          'role="tablist"',
+          `role="tablist" aria-label="${items === ALBUM_TABS ? 'Album' : 'Artist'} details"`,
+        )
+        if (kind === 'menu')
+          row = row.replace(
+            /<\/div>$/,
+            `<button type="button" class="ds-tab x-more" aria-haspopup="menu" aria-expanded="${Boolean(o.open)}"><span data-x-more-label>More</span>${icon('chevD', { size: 'sm' })}</button></div>`,
+          )
+        const edges =
+          kind === 'edge'
+            ? pointerOnly(
+                btn('', {
+                  icon: 'chevL',
+                  variant: 'ghost',
+                  size: 'md',
+                  cls: 'x-edge" data-side="start',
+                  title: 'Show earlier tabs',
+                }),
+              ) +
+              pointerOnly(
+                btn('', {
+                  icon: 'chevR',
+                  variant: 'ghost',
+                  size: 'md',
+                  cls: 'x-edge" data-side="end',
+                  title: 'Show later tabs',
+                }),
+              )
+            : ''
+        const attrs = [
+          `data-x="${kind}"`,
+          o.scroll ? `data-x-scroll="${o.scroll}"` : '',
+          o.focus !== undefined ? `data-x-focus="${o.focus}"` : '',
+          o.open ? 'data-x-open' : '',
+        ].join(' ')
+        return `<div class="x-strip" ${attrs}>${row}${edges}</div>`
+      }
+
+      /* Albums Browse behind the detail */
+      const card = (a) =>
+        D.card(a, {
+          meta: [`<span>${a.year}</span>`, D.rating('RYM', a.rym)],
+        })
+      const albumSort = ['Added', 'Released', 'Scrobbles', 'RYM rating']
+      const phoneBrowse =
+        D.toolbar({
+          placeholder: 'Search albums',
+          sort: albumSort,
+          view: 0,
+          short: true,
+          count: '12 of 128 albums',
+        }) +
+        `<div class="c-scroll" data-touch><div class="ds-grid">${A.slice(0, 9).map(card).join('')}</div></div>`
+      const desktopBrowse =
+        D.toolbar({
+          placeholder: 'Search albums',
+          sort: albumSort,
+          view: 0,
+          count: '12 of 128 albums',
+        }) +
+        `<div class="ds-main-scroll"><div class="ds-grid">${A.map(card).join('')}</div></div>`
+
+      /* The phone sheet: title, More and Close in its bar (the header's
+         More moves there), then the header, the strip and the panel. */
+      function phoneSheet(o) {
+        const artist = o.subject === 'artist'
+        const sheet = `<aside class="ds-inspector x-sheet" aria-label="${artist ? 'Mira Kestrel' : 'Harbour Lights'}"><div class="ds-inspector-bar"><div class="ds-crumbs"><b>${artist ? 'Mira Kestrel' : 'Harbour Lights'}</b></div>${btn('', { icon: 'more', variant: 'ghost', aria: 'More actions', title: 'More actions' })}${btn('', { icon: 'x', variant: 'ghost', aria: 'Close' })}</div><div class="ds-inspector-body">${artist ? artistHead(true) : albumHead(true)}${o.strip}${artist ? artistAlbums : tracks}</div></aside>`
+        return CK.appPhone({
+          library: artist ? 'Artists' : 'Albums',
+          page: artist ? undefined : 'Browse',
+          glyph: artist ? 'user' : 'grid',
+          body: phoneBrowse,
+          after: `<div class="x-scrim"></div>${sheet}`,
+        })
+      }
+      const albumPhone = (kind, selected, o = {}) =>
+        phoneSheet({ strip: strip(kind, ALBUM_TABS, selected, o) })
+      const artistPhone = (kind, selected, o = {}) =>
+        phoneSheet({
+          subject: 'artist',
+          strip: strip(kind, ARTIST_TABS, selected, o),
+        })
+
+      /* The desktop drawer over Albums Browse */
+      function albumDesktop(kind, selected, o = {}) {
+        const drawer = D.inspector({
+          crumbs: ['Albums', 'Harbour Lights'],
+          head: albumHead(false),
+          body: strip(kind, ALBUM_TABS, selected, o) + tracks,
+        })
+        return CK.appDesktop({
+          library: 'Albums',
+          nav: D.libraryNav('Browse'),
+          main: desktopBrowse,
+          inspector: o.narrow
+            ? drawer.replace('class="ds-inspector"', 'class="ds-inspector x-narrow"')
+            : drawer,
+        })
+      }
+
+      /* Now */
+      const nowPhone = CK.frame(
+        'now-phone',
+        'phone',
+        albumPhone('now', 0),
+        '<b>Now</b> Album sheet: the row ends after Sources, Edit is off screen, no cue',
+      )
+      const nowScrolled = CK.frame(
+        'now-phone-end',
+        'phone',
+        albumPhone('now', 5, { scroll: 'end' }),
+        '<b>Now</b> Swiped to Edit: Overview is cut at the left, no cue',
+      )
+      const nowDesktop = CK.frame(
+        'now-desktop',
+        'desktop',
+        albumDesktop('now', 0),
+        '<b>Now</b> Desktop drawer at 600px: all six tabs fit',
+      )
+      const nowNarrow = CK.frame(
+        'now-desktop-narrow',
+        'desktop',
+        albumDesktop('now', 0, { narrow: true }),
+        '<b>Now</b> Drawer dragged to its 360px minimum: Edit is hidden on desktop too',
+      )
+
+      /* Concept A */
+      const aStart = CK.frame(
+        'a-start',
+        'phone',
+        albumPhone('edge', 0),
+        '<b>Concept A</b> Overview selected; the control shows on the right only',
+      )
+      const aDesktop = CK.frame(
+        'a-desktop',
+        'desktop',
+        albumDesktop('edge', 0),
+        '<b>Concept A</b> Desktop drawer: everything fits, no control is drawn',
+      )
+      const aEnd = CK.frame(
+        'a-end',
+        'phone',
+        albumPhone('edge', 5, { scroll: 'nearest' }),
+        '<b>Concept A</b> Edit selected: scrolled to the end, control on the left only',
+      )
+      const aMiddle = CK.frame(
+        'a-middle',
+        'phone',
+        artistPhone('edge', 5, { scroll: 'center' }),
+        '<b>Concept A</b> Artist, eight tabs with counts: Listening selected, more on both sides',
+      )
+      const aFocus = CK.frame(
+        'a-focus',
+        'phone',
+        artistPhone('edge', 4, { scroll: 'nearest', focus: 4 }),
+        '<b>Concept A</b> Right arrow from Mixes: Appears in takes focus and stops clear of the control',
+      )
+      const aNarrow = CK.frame(
+        'a-desktop-narrow',
+        'desktop',
+        albumDesktop('edge', 0, { narrow: true }),
+        '<b>Concept A</b> Drawer at 360px: the same control appears on desktop',
+      )
+
+      /* Concept B */
+      const bStart = CK.frame(
+        'b-start',
+        'phone',
+        albumPhone('menu', 0),
+        '<b>Concept B</b> The tabs that do not fit are under More',
+      )
+      const bDesktop = CK.frame(
+        'b-desktop',
+        'desktop',
+        albumDesktop('menu', 0),
+        '<b>Concept B</b> Desktop drawer: everything fits, More is not drawn',
+      )
+      const bOpen = CK.frame(
+        'b-open',
+        'phone',
+        albumPhone('menu', 0, { open: true }),
+        '<b>Concept B</b> More open: Listening, Sources, Edit',
+      )
+      const bEdit = CK.frame(
+        'b-edit',
+        'phone',
+        albumPhone('menu', 5),
+        '<b>Concept B</b> Edit selected: More takes its name and stays underlined',
+      )
+      const bArtist = CK.frame(
+        'b-artist',
+        'phone',
+        artistPhone('menu', 0, { open: true }),
+        '<b>Concept B</b> Artist, eight tabs: most of them move into More',
+      )
+
+      /* Concept C */
+      const cStart = CK.frame(
+        'c-start',
+        'phone',
+        albumPhone('fade', 0),
+        '<b>Concept C</b> 8px gaps: all six album tabs fit with 4px to spare',
+      )
+      const cDesktop = CK.frame(
+        'c-desktop',
+        'desktop',
+        albumDesktop('now', 0),
+        '<b>Concept C</b> Unchanged at desktop width',
+      )
+      const c360 = CK.frame(
+        'c-360',
+        'phone',
+        albumPhone('fade', 0),
+        '<b>Concept C</b> The same sheet at 360px: Edit falls off again, only a fade shows it',
+        { w: 360 },
+      )
+      const cArtist = CK.frame(
+        'c-artist',
+        'phone',
+        artistPhone('fade', 0),
+        '<b>Concept C</b> Artist, eight tabs: the fade is the only cue; reaching Sources takes a swipe',
+      )
+
+      CK.start({
+        title: 'Concept: hidden detail tabs',
+        lede: 'How a detail drawer shows that it has more tabs than fit, and how to reach them, on a phone and in a narrowed desktop drawer.',
+        sections: [
+          {
+            id: 'decision',
+            title: 'Decision',
+            body:
+              `<p>When the detail tabs do not fit their row, how should the hidden ones be revealed? Fixed: one row of the shared underlined tabs (<code>.ds-tabs</code>, Radix tabs with roving focus), in the app's order, used by every detail drawer, sheet and page.</p>` +
+              g.rules([
+                'At 375px the album sheet has 343px for a 379px row: six labels and five 16px gaps (80px). Edit is wholly off screen and the scrollbar is hidden; swiping 36px shows Edit and cuts Overview.',
+                '8px gaps would save 40px and leave 4px spare for the album. One longer label, a count, or a 360px phone (328px) overflows again.',
+                'The artist detail has eight tabs, three with counts, so it overflows on every phone.',
+                'The desktop drawer can be dragged down to 360px, where the album row overflows on desktop too.',
+                'Acceptance: reach Edit and return to Overview without guessing where to swipe; repeat with longer labels and keyboard focus; no control when everything fits; the selected tab stays in view on open, navigation and return.',
+                'Existing: the phone bottom bar and the workspace tab list scroll sideways with the scrollbar hidden and no cue. The table pins its first column and draws <code>--ds-shadow-edge</code> when the rows have scrolled under it; Concept A uses that shadow for its control. Pills count what does not fit as <code>+N</code> without opening it; Concept B follows More (<code>DS.menu</code>), which opens a menu. No control in the app has an edge button today.',
+              ]),
+          },
+          {
+            id: 'now',
+            title: 'Now',
+            body:
+              CK.compare([nowPhone, nowScrolled]) +
+              CK.compare([nowDesktop]) +
+              CK.compare([nowNarrow]),
+          },
+          {
+            id: 'concept-a',
+            title: 'Concept A · Edge control when scrolled',
+            body:
+              CK.compare([
+                CK.again('now-phone', '<b>Now</b> Album sheet'),
+                aStart,
+              ]) +
+              CK.compare([aDesktop]) +
+              CK.compare([aEnd, aMiddle, aFocus]) +
+              CK.compare([aNarrow]) +
+              CK.trade(
+                'Keeps the whole order in one row and only appears on the side that has more, at any width, including a narrowed desktop drawer. Edit is two taps from Overview (the control, then Edit), and Overview two taps back. Keyboard and screen-reader users meet nothing new: arrow keys move through every tab and the row scrolls the focused tab clear of the control; the tablist reads "6 of 6".',
+                'While shown, the control covers 40px of the row at that end (a touch target), so a little less of the row is readable. It is a new control on the shared tabs, pointer only, and the strip needs code to watch its scroll position.',
+              ),
+          },
+          {
+            id: 'concept-b',
+            title: 'Concept B · More menu at the end',
+            body:
+              CK.compare([
+                CK.again('now-phone', '<b>Now</b> Album sheet'),
+                bStart,
+              ]) +
+              CK.compare([bDesktop]) +
+              CK.compare([bOpen, bEdit, bArtist]) +
+              CK.trade(
+                'Every destination is reachable from what is on screen, with no swipe, and More reads as an action people know. Edit is two taps (More, then Edit); Overview stays one tap.',
+                'More takes about 60px whenever it shows, so only three album tabs stay in the row and Listening, Sources and Edit are out of sight; on an artist five of eight are. The menu is outside the tablist, so arrow keys stop at Similar and a screen reader hears "3 of 3" and a menu button; a selected hidden tab renames More.',
+              ),
+          },
+          {
+            id: 'concept-c',
+            title: 'Concept C · Tighter gaps and a fade',
+            body:
+              CK.compare([
+                CK.again('now-phone', '<b>Now</b> Album sheet'),
+                cStart,
+              ]) +
+              CK.compare([cDesktop]) +
+              CK.compare([c360, cArtist]) +
+              CK.trade(
+                'No control and no width cost; the album sheet at 375px shows all six tabs in order. Keyboard and screen readers work as now.',
+                'Only 4px spare: a 360px phone, a count or an artist detail overflows again, and then the fade says there is more but gives nothing to press, so Edit is still a swipe. The fade is a new visual on the shared tabs.',
+              ),
+          },
+          {
+            id: 'scope',
+            title: 'Scope',
+            body: `<div class="ds-table-wrap">${g.doc(
+              ['Concept', 'New visual element or variant', 'Reuses', 'Needs'],
+              [
+                [
+                  'A',
+                  'Edge control on the tab row: a 40px ghost icon button (chevron) with the table\'s edge shadow, drawn only on the side with more tabs; scroll padding on the row so a selected or focused tab stops clear of it.',
+                  '<code>.ds-tabs</code>, <code>.ds-btn</code> ghost icon, <code>--ds-shadow-edge</code>, Radix tabs',
+                  g.tag(),
+                ],
+                [
+                  'B',
+                  'More as the last item of the tab row, styled as a tab with a chevron, underlined when the selected tab is inside it; the row measures which tabs fit.',
+                  '<code>.ds-tab</code>, <code>.ds-pop</code> and <code>.ds-menu-item</code> (menuitemradio with a tick)',
+                  g.tag(),
+                ],
+                [
+                  'C',
+                  '8px gap for <code>.ds-tabs</code> on phones, and an edge fade (mask) on the side with more tabs.',
+                  '<code>.ds-tabs</code>, <code>--ds-4</code>',
+                  g.tag(),
+                ],
+              ],
+            )}</div>`,
+          },
+          {
+            id: 'recommendation',
+            title: 'Recommendation',
+            body: g.note(
+              'Recommended',
+              'Concept A, because it is the only one that keeps every tab in order in one row, gives a target to press at both ends, adds nothing for keyboard and screen-reader users, and works the same in the artist sheet and a narrowed desktop drawer; this agrees with the plan\'s starting recommendation. The owner decides.',
+            ),
+          },
+        ],
+      })
+
+      /* Lay each strip out as the app would after it opens: scroll to the
+         selected or focused tab, mark the sides with more tabs, and for
+         Concept B move the tabs that do not fit into More. */
+      function edges(el) {
+        const list = el.querySelector('.ds-tabs')
+        const max = list.scrollWidth - list.clientWidth
+        el.toggleAttribute('data-more-start', list.scrollLeft > 1)
+        el.toggleAttribute('data-more-end', list.scrollLeft < max - 1)
+      }
+      function fitMenu(el) {
+        const list = el.querySelector('.ds-tabs')
+        const more = list.querySelector('.x-more')
+        const tabs = [...list.querySelectorAll('.ds-tab:not(.x-more)')]
+        const hidden = []
+        for (let i = tabs.length - 1; i >= 0; i -= 1) {
+          if (list.scrollWidth <= list.clientWidth) break
+          tabs[i].style.display = 'none'
+          hidden.unshift(tabs[i])
+        }
+        if (!hidden.length) {
+          more.style.display = 'none'
+          return
+        }
+        const name = (tab) => tab.firstChild.textContent
+        const chosen = hidden.find(
+          (tab) => tab.getAttribute('aria-selected') === 'true',
+        )
+        if (chosen) {
+          more.querySelector('[data-x-more-label]').textContent = name(chosen)
+          more.toggleAttribute('data-current', true)
+        }
+        if (!el.hasAttribute('data-x-open')) return
+        more.setAttribute('aria-expanded', 'true')
+        el.insertAdjacentHTML(
+          'beforeend',
+          `<div class="ds-pop" role="menu" aria-label="More tabs">${hidden
+            .map((tab) => {
+              const on = tab === chosen
+              const n = tab.querySelector('.ds-count')
+              return `<button type="button" class="ds-menu-item" role="menuitemradio" aria-checked="${on}">${on ? icon('check', { size: 'sm' }) : '<span class="ds-menu-slot"></span>'}${D.esc(name(tab))}${n ? `<span class="ds-muted">${n.textContent}</span>` : ''}</button>`
+            })
+            .join('')}</div>`,
+        )
+      }
+      function layOut() {
+        document.querySelectorAll('.x-strip').forEach((el) => {
+          const list = el.querySelector('.ds-tabs')
+          const tabs = [...list.querySelectorAll('.ds-tab')]
+          if (el.dataset.x === 'menu') return fitMenu(el)
+          const focus = el.dataset.xFocus
+          if (focus !== undefined) tabs[focus].setAttribute('data-x-focus', '')
+          const target =
+            focus !== undefined
+              ? tabs[focus]
+              : tabs.find((t) => t.getAttribute('aria-selected') === 'true')
+          const how = el.dataset.xScroll
+          if (how === 'end') list.scrollLeft = list.scrollWidth
+          if (how === 'center')
+            list.scrollLeft =
+              target.offsetLeft - (list.clientWidth - target.offsetWidth) / 2
+          if (how === 'nearest')
+            target.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+          edges(el)
+          list.addEventListener('scroll', () => edges(el), { passive: true })
+          el.querySelectorAll('.x-edge').forEach((b) =>
+            b.addEventListener('click', () =>
+              list.scrollBy({
+                left:
+                  (b.dataset.side === 'end' ? 1 : -1) * list.clientWidth * 0.75,
+                behavior: 'smooth',
+              }),
+            ),
+          )
+        })
+      }
+      if (new URLSearchParams(location.search).has('frame'))
+        document.fonts.ready.then(layOut)
+    </script>
+  </body>
+</html>
