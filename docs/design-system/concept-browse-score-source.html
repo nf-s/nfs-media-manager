@@ -1,0 +1,846 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>
+      Concept: a Browse score opens its source · Media Manager design library
+    </title>
+    <link rel="icon" href="data:," />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      rel="stylesheet"
+      href="../../packages/ui/src/design-system/tokens.css"
+    />
+    <link
+      rel="stylesheet"
+      href="../../packages/ui/src/design-system/components.css"
+    />
+    <link rel="stylesheet" href="assets/gallery.css" />
+    <link rel="stylesheet" href="concept-kit.css" />
+    <!--
+      Styles for the concepts go here while they are concepts. Use only the
+      tokens. The accepted concept's styles move to components.css.
+    -->
+    <style>
+      /* Keyboard focus on one named control. A frame cannot hold real
+         focus, so the class draws the app's ring (2px accent, 1px out). */
+      .x-focus {
+        outline: var(--ds-1) solid var(--ds-accent);
+        outline-offset: calc(var(--ds-1) / 2);
+      }
+
+      /* The phone Browse toolbar as the app draws it at 375px: Add album,
+         search and Tags on the first line; sort, direction, view, scope
+         and Filters with the count on the second; Select all matching on
+         the third. */
+      .x-break {
+        flex-basis: 100%;
+        height: 0;
+      }
+      .c-phone .x-ptool > .ds-search {
+        flex: 1 1 0;
+        min-width: 0;
+      }
+      /* The app's phone table rows have Play and More, no Add to queue */
+      .c-phone .ds-table .ds-play > [data-row-secondary] {
+        display: none;
+      }
+
+      /* The detail sheet on a phone: from 72px below the top over the
+         bottom bar, with the grab handle (as concept-detail-tabs-overflow) */
+      .x-scrim {
+        position: absolute;
+        inset: 0;
+        z-index: 6;
+        background: var(--ds-scrim);
+      }
+      .c-phone > .ds-inspector.x-sheet {
+        position: absolute;
+        inset: calc(var(--ds-h-touch) + var(--ds-9)) 0 0;
+        z-index: 7;
+        width: auto;
+        border-radius: var(--ds-r-lg) var(--ds-r-lg) 0 0;
+      }
+      .x-sheet > .ds-inspector-bar {
+        position: relative;
+      }
+      .x-sheet > .ds-inspector-bar::before {
+        content: '';
+        position: absolute;
+        top: var(--ds-2);
+        left: 50%;
+        width: var(--ds-8);
+        height: var(--ds-1);
+        border-radius: var(--ds-r-pill);
+        background: var(--ds-line);
+        transform: translateX(-50%);
+      }
+      .x-sheet .ds-inspector-body {
+        overflow-x: hidden;
+      }
+
+      /* Concepts A and C: the score as a button. The ghost xs button's
+         look (chip on hover, the app's focus ring) holding the score in
+         its neutral mono type; pulled into the cell's end padding so the
+         digits stay on the column's alignment line. In card meta it wraps
+         the shared .ds-rating. */
+      .x-score {
+        display: inline-flex;
+        align-items: center;
+        justify-content: flex-end;
+        height: var(--ds-h-xs);
+        margin-right: calc(var(--ds-3) * -1);
+        padding: 0 var(--ds-3);
+        border: 0;
+        border-radius: var(--ds-r-xs);
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+      }
+      .x-score:hover,
+      .x-score[data-x-state='hover'] {
+        background: var(--ds-chip);
+        color: var(--ds-ink);
+      }
+    </style>
+  </head>
+  <body class="ds g" data-page="concept-browse-score-source.html">
+    <script src="assets/ds.js"></script>
+    <script src="concept-kit.js"></script>
+    <script>
+      const D = DS
+      const { g, btn, icon, esc } = D
+      const { ALBUMS: A, ALBUM_TRACKS: AT, FILMS } = D.data
+      const EMPTY = D.EMPTY
+
+      /* The logos of apps/web/public/icons inlined: a page opened from disk
+         cannot load them as masks. */
+      const LOGOS = {
+        spotify:
+          'data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz48c3ZnIGlkPSJMYXllcl8xIiB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyMzYuMDUgMjI1LjI1Ij48ZGVmcz48c3R5bGU+LmNscy0xe3N0cm9rZS13aWR0aDowcHg7fTwvc3R5bGU+PC9kZWZzPjxwYXRoIGNsYXNzPSJjbHMtMSIgZD0ibTEyMi4zNywzLjMxQzYxLjk5LjkxLDExLjEsNDcuOTEsOC43MSwxMDguMjljLTIuNCw2MC4zOCw0NC42MSwxMTEuMjYsMTA0Ljk4LDExMy42Niw2MC4zOCwyLjQsMTExLjI2LTQ0LjYsMTEzLjY2LTEwNC45OEMyMjkuNzQsNTYuNTksMTgyLjc0LDUuNywxMjIuMzcsMy4zMVptNDYuMTgsMTYwLjI4Yy0xLjM2LDIuNC00LjAxLDMuNi02LjU5LDMuMjQtLjc5LS4xMS0xLjU4LS4zNy0yLjMyLS43OS0xNC40Ni04LjIzLTMwLjIyLTEzLjU5LTQ2Ljg0LTE1LjkzLTE2LjYyLTIuMzQtMzMuMjUtMS41My00OS40MiwyLjQtMy41MS44NS03LjA0LTEuMy03Ljg5LTQuODEtLjg1LTMuNTEsMS4zLTcuMDQsNC44MS03Ljg5LDE3Ljc4LTQuMzIsMzYuMDYtNS4yMSw1NC4zMi0yLjY0LDE4LjI2LDIuNTcsMzUuNTgsOC40Niw1MS40OSwxNy41MSwzLjEzLDEuNzksNC4yMyw1Ljc3LDIuNDUsOC45MVptMTQuMzgtMjguNzJjLTIuMjMsNC4xMi03LjM5LDUuNjYtMTEuNTEsMy40My0xNi45Mi05LjE1LTM1LjI0LTE1LjE2LTU0LjQ1LTE3Ljg2LTE5LjIxLTIuNy0zOC40Ny0xLjk3LTU3LjI2LDIuMTYtMS4wMi4yMi0yLjAzLjI2LTMuMDEuMTItMy40MS0uNDgtNi4zMy0zLjAyLTcuMTEtNi41OS0xLjAxLTQuNTgsMS44OS05LjExLDYuNDctMTAuMTIsMjAuNzctNC41Nyw0Mi4wNi01LjM4LDYzLjI4LTIuNCwyMS4yMSwyLjk4LDQxLjQ2LDkuNjIsNjAuMTYsMTkuNzQsNC4xMywyLjIzLDUuNjYsNy4zOCwzLjQzLDExLjUxWm0xNS45NC0zMi4zOGMtMi4xLDQuMDQtNi40Nyw2LjEzLTEwLjczLDUuNTMtMS4xNS0uMTYtMi4yOC0uNTItMy4zNy0xLjA4LTE5LjctMTAuMjUtNDAuOTItMTcuMDItNjMuMDctMjAuMTMtMjIuMTUtMy4xMS00NC40Mi0yLjQ1LTY2LjE4LDEuOTctNS42NiwxLjE1LTExLjE3LTIuNTEtMTIuMzItOC4xNi0xLjE1LTUuNjYsMi41MS0xMS4xNyw4LjE2LTEyLjMyLDI0LjEtNC44OSw0OC43NC01LjYyLDczLjI1LTIuMTgsMjQuNTEsMy40NCw0Ny45OSwxMC45NCw2OS44MSwyMi4yOSw1LjEyLDIuNjYsNy4xMSw4Ljk3LDQuNDUsMTQuMDlaIi8+PC9zdmc+Cg==',
+        lastfm:
+          'data:image/png;base64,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',
+        musicbrainz:
+          'data:image/svg+xml;base64,PHN2ZyByb2xlPSJpbWciIHZpZXdCb3g9IjAgMCAyNCAyNCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48dGl0bGU+TXVzaWNCcmFpbno8L3RpdGxlPjxwYXRoIGQ9Ik0xMS41ODIgMEwxLjQxOCA1LjgzMnYxMi4zMzZMMTEuNTgyIDI0VjEwLjAxTDcuMSAxMi42Njh2My42NjRjLjAxLjExMS4wMS4yMjUgMCAuMzM2LS4xMDMuNDM1LS41NC44MDQtMSAxLjExMS0uODAyLjUzNy0xLjc1Mi41MDktMi4xNjYtLjExMS0uNDEzLS42Mi0uMTQxLTEuNjMxLjY2Ni0yLjE2OC4zODQtLjI4Ljg2My0uMzk5IDEuMzM0LS4zMzJWNi42MTljMC0uMTU0LjEzNC0uMjUyLjIyNi0uMzA4TDExLjU4MiAzem0uODM2IDB2Ni4xNjJjLjU3NC4wMyAxLjE0LjE2IDEuNjY4LjM4N2EyLjIyNSAyLjIyNSAwIDAgMCAxLjY1Ni0uNzE3IDEuMDIgMS4wMiAwIDEgMSAxLjgzMi0uODAzbC4wMDQuMDA2YTEuMDIyIDEuMDIyIDAgMCAxLTEuMjk1IDEuMTk3Yy0uMzQuNDAzLS43OTIuNjk4LTEuMjk3Ljg1LjM0LjI2My42NDEuNTc2Ljg5MS45MjhhMS4wNCAxLjA0IDAgMCAxIC43NzcuMTI1Yy43NjguNDg2LjU2OCAxLjY1Ny0uMzE4IDEuODU3LS44ODYuMi0xLjU3NC0uNzctMS4wOS0xLjUzOS4wMi0uMDMuMDQyLS4wNi4wNjUtLjA5YTMuNTk4IDMuNTk4IDAgMCAwLTEuNDM2LTEuMTY2IDQuMTQyIDQuMTQyIDAgMCAwLTEuNDU3LS4zNjl2NC4wMWMuODU1LjA2IDEuMjU2LjQ5MyAxLjU1NS44MzQuMjI3LjI1Ni4zNTYuMzkuNTc4LjQwMi4zMjMuMDE4LjU2OC4wMDguODA2IDBhNS40NCA1LjQ0IDAgMCAxIC44OTUuMDIyYy45NC0uMDE3IDEuMjcyLS4yMjYgMS42MDUtLjQ0NmEyLjUzMyAyLjUzMyAwIDAgMSAxLjEzMS0uNDYzIDEuMDI3IDEuMDI3IDAgMCAxIC4xMi0uMjYzIDEuMDQgMS4wNCAwIDAgMSAuMTA1LS4xMzdjLjAyMy0uMDI1LjA0Ny0uMDQ0LjA3LS4wNjZhNC43NzUgNC43NzUgMCAwIDEgMC0yLjQwNWwtLjAxMi0uMDFhMS4wMiAxLjAyIDAgMSAxIC42OTIuMjcyaC0uMDU3YTQuMjg4IDQuMjg4IDAgMCAwIDAgMS44NzdoLjA2M2ExLjAyIDEuMDIgMCAxIDEtLjU0NSAxLjg4M2wtLjA0Ny0uMDMzYTEgMSAwIDAgMS0uMzUyLS40NDIgMS44ODUgMS44ODUgMCAwIDAtLjgxNC4zNTQgMy4wMyAzLjAzIDAgMCAxLS43MDMuMzY1Yy43NTcuNTU1IDEuNzcyIDEuNiAyLjE5OSAyLjI5OWExLjAzIDEuMDMgMCAwIDEgLjI1Ni0uMDMzIDEuMDIgMS4wMiAwIDEgMS0uNTQ1IDEuODhsLS4wNDctLjAzYTEuMDE3IDEuMDE3IDAgMCAxLS4yNy0xLjM3Ni43Mi43MiAwIDAgMSAuMDUxLS4wNzJjLS40NDUtLjc3NS0yLjAyNi0yLjI4LTIuNDYtMi4zODdhNC4wMzcgNC4wMzcgMCAwIDAtMS4zMS0uMTE3Yy0uMjQuMDA4LS41MTMuMDE4LS44NjYgMC0uNTE1LS4wMjctLjc4My0uMzMzLTEuMDQzLS42MjktLjI2LS4yOTYtLjUxLS41Ni0xLjA1NS0uNjExVjE4LjVhMS44NzcgMS44NzcgMCAwIDAgLjQyNi0uMTM1LjMzMy4zMzMgMCAwIDEgLjA1OC0uMDI3Yy41Ni0uMjY3IDEuNDIxLS45MSAyLjA5Ni0yLjQ0N2ExLjAyIDEuMDIgMCAwIDEtLjI3LTEuMzQ0IDEuMDIgMS4wMiAwIDEgMSAuOTE1IDEuNTQgNi4yNzMgNi4yNzMgMCAwIDEtMS40MzIgMi4xMzYgMS43ODUgMS43ODUgMCAwIDEgLjY5MS4zMDYuNjY3LjY2NyAwIDAgMCAuMzcuMTY4IDMuMzEgMy4zMSAwIDAgMCAuODg4LS4yMjIgMS4wMiAxLjAyIDAgMCAxIDEuNzg3LS43OXYtLjAwNWExLjAyIDEuMDIgMCAwIDEtLjc3MyAxLjY4MyAxLjAyMiAxLjAyMiAwIDAgMS0uNzE5LS4yODcgMy45MzUgMy45MzUgMCAwIDEtMS4xNjguMjg3aC0uMDVhMS4zMTMgMS4zMTMgMCAwIDEtLjcxLS4yNzVjLS4yNjItLjE3Ny0uNTEtLjM0NS0xLjQwMi0uMTJhMi4wOTggMi4wOTggMCAwIDEtLjcwNy4yVjI0bDEwLjE2NC01LjgzMlY1LjgzMnptNC4xNTQgNC45MDRhLjM1Mi4zNTIgMCAwIDAtLjE5Ny42MzlsLjAxOC4wMWMuMTYzLjEuMzc4LjA1My40ODQtLjEwOHYtLjAwMmEuMzUyLjM1MiAwIDAgMC0uMzAzLS41Mzl6bS00Ljk5IDEuOTI4TDcuMDgyIDkuNXYybDQuNS0yLjY2OHptOC4zODUuMzhhLjM1Mi4zNTIgMCAwIDAtLjI5NS4xNjV2LjAwMmEuMzUuMzUgMCAwIDAgLjA5Ni40NzNsLjAxMy4wMWEuMzU3LjM1NyAwIDAgMCAuNDg3LS4xMDguMzUyLjM1MiAwIDAgMC0uMzAxLS41NDF6TTE2LjA5IDguNjQ3YS4zNTIuMzUyIDAgMCAwLS4yNzcuMTYzLjM1NS4zNTUgMCAwIDAgLjI5Ni41NGMuNDgyIDAgLjQ2My0uNzMtLjAyLS43MDN6bTMuODc3IDIuNDc3YS4zNTIuMzUyIDAgMCAwLS4yOTUuMTY0LjM1LjM1IDAgMCAwIC4wOTQuNDc1bC4wMTUuMDFhLjM1Ny4zNTcgMCAwIDAgLjQ4NS0uMTEuMzUyLjM1MiAwIDAgMC0uMy0uNTM5em0tNC4zNzUgMy41OTRhLjM1Mi4zNTIgMCAwIDAtLjI5MS4xNzIuMzUuMzUgMCAwIDAtLjA0LjI2NS4zNTIuMzUyIDAgMSAwIC4zMy0uNDM3em00LjM3NS43ODlhLjM1Mi4zNTIgMCAwIDAtLjI5NS4xNjR2LjAwMmEuMzUyLjM1MiAwIDAgMCAuMDk0LjQ3M2wuMDE1LjAxYS4zNTcuMzU3IDAgMCAwIC40ODUtLjEwOC4zNTIuMzUyIDAgMCAwLS4zLS41NHptLTIuODAzIDIuNDg4di4wMDJhLjM0Ny4zNDcgMCAwIDAtLjIyMy4wODQuMzUyLjM1MiAwIDAgMCAuMjMuNjIuMzQ3LjM0NyAwIDAgMCAuMjMtLjA4NS4zNDguMzQ4IDAgMCAwIC4xMi0uMjQuMzUzLjM1MyAwIDAgMC0uMzUtLjM4LjM0Ny4zNDcgMCAwIDAtLjAwNyAwWiIvPjwvc3ZnPg==',
+        discogs:
+          'data:image/png;base64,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',
+        rym: 'data:image/png;base64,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',
+      }
+      Object.entries(LOGOS).forEach(([id, uri]) => {
+        D.PROVIDERS[id].logo = uri
+      })
+
+      /* Invented vote counts, one per album and film */
+      const votes = (item) =>
+        ((item.plays || item.title.length * 37) * 11 + 96).toLocaleString('en')
+      const F = FILMS.slice(0, 8).map((f, i) =>
+        i === 2 ? { ...f, mc: null } : f,
+      )
+
+      /* A score cell. how: 'now' (passive text, as today), 'button' (A),
+         'pointer' (C: a button left out of the Tab order). o.focus and
+         o.hover draw that state. A missing score stays inert. */
+      function score(value, label, item, how, o = {}) {
+        if (value === null || value === undefined) return EMPTY
+        if (how === 'now') return `<span class="ds-mono">${esc(value)}</span>`
+        const name = `${label} ${value} from ${votes(item)} votes. Open its sources`
+        return `<button type="button" class="x-score ds-mono${o.focus ? ' x-focus' : ''}"${how === 'pointer' ? ' tabindex="-1"' : ''}${o.hover ? ' data-x-state="hover"' : ''} aria-label="${esc(name)}" title="${esc(name)}">${esc(value)}</button>`
+      }
+
+      /* More on a row: the item's group with More drawn open */
+      const openMore = (item) =>
+        D.itemPlay(item, 'row', { open: true }).replace(
+          'aria-label="More actions"',
+          'aria-label="More actions" data-x-anchor',
+        )
+
+      /* Albums Browse table: the app's default columns. o.rows: per row
+         index { focus, hover, open, selected } */
+      function albumCols(how, o = {}) {
+        const at = (i) => (o.rows && o.rows[i]) || {}
+        return [
+          D.checkCol(),
+          {
+            h: 'Title',
+            sort: '',
+            c: (r, i) =>
+              at(i).open
+                ? D.idCell(r).replace(
+                    /<span class="ds-play"[\s\S]*<\/span><\/span>$/,
+                    `${openMore(r)}</span>`,
+                  )
+                : D.idCell(r),
+          },
+          { h: 'Artists', sort: '', c: (r) => D.link(r.by) },
+          { h: 'Released', sort: '', c: (r) => r.released },
+          { h: 'Added', sort: 'descending', c: (r) => r.added },
+          { h: 'Tracks', sort: '', end: true, c: (r) => r.tracks },
+          { h: 'Scrobbles', sort: '', end: true, c: (r) => r.plays },
+          {
+            h: 'RYM',
+            sort: '',
+            end: true,
+            c: (r, i) => score(r.rym, 'RYM rating', r, how, at(i)),
+          },
+          { h: 'Tags', c: (r) => D.pills(r.tags, { max: 2 }) },
+        ]
+      }
+      const albumTable = (how, o = {}) =>
+        `<div class="ds-table-wrap">${D.table(albumCols(how, o), A, {
+          label: 'Albums',
+          row: (r, i) => ({
+            'aria-selected':
+              o.rows && o.rows[i] && o.rows[i].selected ? 'true' : undefined,
+          }),
+        })}</div>`
+
+      /* Films Browse table: the app's default columns */
+      function filmTable(how, o = {}) {
+        const at = (i) => (o.rows && o.rows[i]) || {}
+        const s = (key, label) => (r, i) =>
+          score(r[key], label, r, how, at(i)[key] || {})
+        const cols = [
+          D.checkCol(),
+          {
+            h: 'Title',
+            sort: '',
+            c: (r, i) =>
+              at(i).open
+                ? D.idCell(r).replace(
+                    /<span class="ds-play"[\s\S]*<\/span><\/span>$/,
+                    `${openMore(r)}</span>`,
+                  )
+                : D.idCell(r),
+          },
+          { h: 'Directors', sort: '', c: (r) => D.link(r.by) },
+          { h: 'Released', sort: '', c: (r) => r.year },
+          { h: 'Runtime', sort: '', end: true, c: (r) => r.runtime },
+          { h: 'Watched', sort: '', c: (r) => r.watched || EMPTY },
+          { h: 'Added', sort: 'descending', c: (r) => r.added },
+          { h: 'IMDb', sort: '', end: true, c: s('imdb', 'IMDb rating') },
+          {
+            h: 'Metacritic',
+            sort: '',
+            end: true,
+            c: s('mc', 'Metacritic score'),
+          },
+          { h: 'RT', sort: '', end: true, c: s('rt', 'Rotten Tomatoes score') },
+          { h: 'Tags', c: (r) => D.pills(r.tags, { max: 2 }) },
+        ]
+        return `<div class="ds-table-wrap">${D.table(cols, F, { label: 'Films' })}</div>`
+      }
+
+      /* Toolbars as the app draws them */
+      function toolbar(phone, o) {
+        return D.toolbar({
+          actions: btn(o.add),
+          placeholder: o.placeholder,
+          sort: ['Added'],
+          view: o.view,
+          tools: `${D.scopeToggle(false)}${phone ? '' : D.tagsPanelButton()}`,
+          searchEnd: phone
+            ? `${D.tagsPanelButton({ phone: true })}<span class="x-break"></span>`
+            : '',
+          short: phone,
+          count: o.count,
+        })
+          .replace(
+            'class="ds-toolbar"',
+            `class="ds-toolbar${phone ? ' x-ptool' : ''}"`,
+          )
+          .replace(
+            /<\/div>$/,
+            `${phone ? '<span class="x-break"></span>' : ''}${btn('Select all matching', { variant: 'link' })}</div>`,
+          )
+      }
+      const ALBUM_BAR = {
+        add: 'Add album',
+        placeholder: 'Search albums',
+        count: '128 albums',
+      }
+      const FILM_BAR = {
+        add: 'Add film',
+        placeholder: 'Search films',
+        count: '512 films',
+      }
+
+      /* The desktop shell. The rail's System count matches the phone bar. */
+      const NAV = {
+        Albums: [
+          { label: 'Browse', icon: 'grid', current: true },
+          { label: 'Ratings', icon: 'star', level: 2 },
+          { label: 'Playlists', icon: 'listMusic' },
+          { label: 'Imports', icon: 'download' },
+        ],
+        Films: [
+          { label: 'Browse', icon: 'grid', current: true },
+          { label: 'Ratings', icon: 'star', level: 2 },
+          { label: 'Collections', icon: 'library' },
+          { label: 'Imports', icon: 'download' },
+        ],
+      }
+      const desktop = (library, main, o = {}) =>
+        CK.appDesktop({
+          library,
+          nav: NAV[library],
+          main,
+          inspector: o.inspector,
+        }).replace(
+          '<span class="ds-count" data-tone="attention">3</span>',
+          '<span class="ds-count" data-tone="attention">16</span>',
+        )
+      const phone = (library, body, o = {}) =>
+        CK.appPhone({
+          library,
+          page: 'Browse',
+          glyph: library === 'Films' ? 'film' : 'grid',
+          body,
+          after: o.after,
+        })
+
+      /* More's menu for a row or card: the app's two items, then (B and C)
+         Rating details, one item per score the item has. Drawn as the
+         app's popover: beside its button, a sheet on a phone. */
+      function moreMenu(item, ratings) {
+        const scored = ratings.filter(([, value]) => value != null)
+        const group = scored.length
+          ? `<div class="ds-menu-group" role="group" aria-label="Rating details"><div class="ds-pop-head" aria-hidden="true">Rating details</div>${scored
+              .map(
+                ([label, value], i) =>
+                  `<button type="button" class="ds-menu-item" role="menuitem"${i === 0 ? ' data-state="hover"' : ''}>${icon('info', { size: 'sm' })}${esc(label)}<span class="ds-muted ds-mono">${esc(value)}</span></button>`,
+              )
+              .join('')}</div>`
+          : ''
+        return `<div class="ds-pop" popover="manual" role="menu" aria-label="More actions for ${esc(item.title)}" data-sheet>${D.menu(
+          [
+            ['listMusic', 'Add to playlist…'],
+            ['expand', 'Open details'],
+          ],
+          '',
+          { label: 'x' },
+        )
+          .replace(/^<div class="ds-pop"[^>]*>/, '')
+          .replace(/<\/div>$/, '')}${group}</div>`
+      }
+      const albumRatings = (a) => [['RYM', a.rym]]
+      const filmRatings = (f) => [
+        ['IMDb', f.imdb],
+        ['Metacritic', f.mc],
+        ['Rotten Tomatoes', f.rt],
+      ]
+
+      /* Phone Albums Table, swiped sideways to the RYM column */
+      const albumsPhone = (how, o = {}) =>
+        phone(
+          'Albums',
+          toolbar(true, { ...ALBUM_BAR, view: 2 }) +
+            `<div class="c-scroll" data-touch${o.swipe ? ' data-x-col="RYM"' : ''}>${albumTable(how, o)}</div>`,
+          { after: o.after },
+        )
+      const albumsDesktop = (how, o = {}) =>
+        desktop(
+          'Albums',
+          toolbar(false, { ...ALBUM_BAR, view: 2 }) +
+            `<div class="ds-main-scroll">${albumTable(how, o)}</div>`,
+          { inspector: o.inspector },
+        )
+
+      /* Album cards on a phone (Grid), the card's rating as a button */
+      const albumGrid = (how) =>
+        phone(
+          'Albums',
+          toolbar(true, { ...ALBUM_BAR, view: 0 }) +
+            `<div class="c-scroll" data-touch><div class="ds-grid">${A.slice(
+              0,
+              8,
+            )
+              .map((a, i) =>
+                D.card(a, {
+                  meta: [
+                    `<span>${a.year}</span>`,
+                    how === 'now' || a.rym === null
+                      ? D.rating('RYM', a.rym)
+                      : `<button type="button" class="x-score"${i === 1 ? ' data-x-state="hover"' : ''} aria-label="RYM rating ${a.rym} from ${votes(a)} votes. Open its sources">${D.rating('RYM', a.rym)}</button>`,
+                  ],
+                }),
+              )
+              .join('')}</div></div>`,
+        )
+
+      /* The opened evidence: the album's detail on Overview, Details with
+         All fields open, at the RYM rating row, marked with the selected
+         row look; RYM votes is the row under it. */
+      const H = A[0]
+      const addToPlaylist = btn('Add to playlist', {
+        icon: 'listMusic',
+        end: 'chevD',
+        size: 'md',
+        menu: true,
+      })
+      const head = (isPhone) =>
+        D.detailHead({
+          item: H,
+          kind: 'Album',
+          by: 'by <a href="#">Mira Kestrel</a>',
+          facts: ['8 Mar 2019', '11 tracks', '42:18'],
+          figures: [
+            { text: '412 scrobbles', link: true },
+            { text: 'RYM 3.71', link: true },
+            { text: 'Discogs 4.40', link: true },
+            'Last played 9 Nov 2026',
+          ],
+          links: D.logoLinks(['spotify', 'lastfm', 'musicbrainz', 'discogs']),
+          play: D.play('header'),
+          actions: isPhone
+            ? addToPlaylist
+            : D.headActions({ lead: addToPlaylist }),
+        })
+      const ALBUM_TABS = [
+        'Overview',
+        'Appears in',
+        'Similar',
+        'Listening',
+        'Sources',
+        'Edit',
+      ]
+      const sources = (ids, differs) =>
+        `<span class="ds-cell-id">${ids
+          .map(
+            (id) =>
+              `<a href="#" aria-label="${esc(D.PROVIDERS[id].name)}: matches the stored value" title="${esc(D.PROVIDERS[id].name)} · matches the stored value">${D.mark(id, { hidden: true })}</a>`,
+          )
+          .join(
+            '',
+          )}${differs ? `<span class="ds-muted" title="1 provider supplies a different value">+${differs} differs</span>` : ''}</span>`
+      const FIELDS = [
+        ['Title', 'Harbour Lights', ['spotify'], '3 days ago'],
+        ['Release date', '8 Mar 2019', ['spotify', 'discogs'], '3 days ago'],
+        ['Duration', '42:18', ['spotify'], '3 days ago'],
+        ['Scrobbles', '412', ['lastfm'], 'Today'],
+        ['RYM rating', '3.71', ['rym'], '1 day ago', 1, true],
+        ['RYM votes', '4,218', ['rym'], '1 day ago', 1],
+        ['Discogs rating', '4.40', ['discogs'], '9 days ago'],
+        ['Discogs votes', '312', ['discogs'], '9 days ago'],
+        ['Last.fm listeners', '184,920', ['lastfm'], '5 months ago'],
+        ['Discogs labels', 'Tidewater', ['discogs'], '9 days ago'],
+        ['Discogs formats', 'CD, Album', ['discogs'], '9 days ago'],
+      ]
+      const fieldsTable = `<div class="ds-table-wrap">${D.table(
+        [
+          {
+            h: 'Field',
+            w: 130,
+            c: (r) => `<span class="ds-muted">${r[0]}</span>`,
+          },
+          {
+            h: 'Value',
+            w: 160,
+            c: (r) =>
+              /^[\d.,:]+$/.test(r[1])
+                ? `<span class="ds-mono">${r[1]}</span>`
+                : esc(r[1]),
+          },
+          { h: 'Source', w: 170, c: (r) => sources(r[2], r[4]) },
+          {
+            h: 'Updated',
+            w: 100,
+            c: (r) => `<span class="ds-muted">${r[3]}</span>`,
+          },
+        ],
+        FIELDS,
+        {
+          label: 'All fields',
+          row: (r) =>
+            r[5] ? { 'aria-selected': 'true', 'data-x-target': '' } : {},
+        },
+      )}</div>`
+      const overview =
+        D.section(
+          'Tracks',
+          `<div class="ds-table-wrap">${D.table(D.COLS.albumTracks, AT.slice(0, 4))}</div>`,
+          { note: '11 · 42:18', flush: true },
+        ) +
+        D.section(
+          'Album tags',
+          D.pills(['Dream Pop', 'Shoegaze', 'Ethereal'], {}),
+          { aside: btn('Manage tags', { variant: 'link' }) },
+        ) +
+        D.section(
+          'Details',
+          D.facts([
+            ['Released', '8 Mar 2019'],
+            ['Added', '2 Oct 2026'],
+            ['Source', 'Spotify'],
+            ['Country', 'New Zealand'],
+            ['Duration', '42:18'],
+            ['Tracks', '11'],
+          ]) + fieldsTable,
+          { aside: btn('Hide fields', { variant: 'link' }) },
+        )
+      const drawer = D.inspector({
+        crumbs: ['Albums', 'Harbour Lights'],
+        head: head(false),
+        tabs: ALBUM_TABS,
+        tab: 0,
+        body: overview,
+      })
+      const sheet = `<div class="x-scrim"></div><aside class="ds-inspector x-sheet" aria-label="Harbour Lights"><div class="ds-inspector-bar"><div class="ds-crumbs"><b>Harbour Lights</b></div>${btn('', { icon: 'more', variant: 'ghost', aria: 'More actions', title: 'More actions' })}${btn('', { icon: 'x', variant: 'ghost', aria: 'Close' })}</div><div class="ds-inspector-body">${head(true)}${D.tabs(ALBUM_TABS, 0)}${overview}</div></aside>`
+
+      /* Now */
+      const nowDesktop = CK.frame(
+        'now-desktop',
+        'desktop',
+        albumsDesktop('now'),
+        '<b>Now</b> Albums, Table: RYM scores are plain text, with no link, button or Tab stop',
+      )
+      const nowPhone = CK.frame(
+        'now-phone',
+        'phone',
+        albumsPhone('now', { swipe: true }),
+        '<b>Now</b> Albums Table on a phone, swiped right to RYM: the table scrolls as a whole; scores are plain text',
+      )
+
+      /* Concept A */
+      const aPhone = CK.frame(
+        'a-phone',
+        'phone',
+        albumsPhone('button', { swipe: true, rows: { 2: { hover: true } } }),
+        '<b>Concept A</b> Each score is a button; one tap opens its field. 24px tall, as the row’s Play and More',
+      )
+      const aDesktop = CK.frame(
+        'a-desktop',
+        'desktop',
+        albumsDesktop('button', {
+          rows: { 2: { focus: true }, 5: { hover: true } },
+        }),
+        '<b>Concept A</b> Desktop: Paper Moons’ score has keyboard focus (its Tab stop comes after the artist, before the tags); Low Tide Radio’s score under the pointer',
+      )
+      const aOpenDesktop = CK.frame(
+        'a-open-desktop',
+        'desktop',
+        albumsDesktop('button', {
+          rows: { 0: { selected: true } },
+          inspector: drawer,
+        }),
+        '<b>Concept A</b> Harbour Lights’ 3.71 opened: the drawer on Overview, All fields open at RYM rating (marked), RYM votes under it. Browse keeps its query, row and scroll behind; Close returns focus to the score',
+      )
+      const aOpenPhone = CK.frame(
+        'a-open-phone',
+        'phone',
+        albumsPhone('button', {
+          swipe: true,
+          rows: { 0: { selected: true } },
+          after: sheet,
+        }),
+        '<b>Concept A</b> The same field as the phone sheet over Browse; the fields table scrolls sideways inside it',
+      )
+      const aFilms = CK.frame(
+        'a-films',
+        'desktop',
+        desktop(
+          'Films',
+          toolbar(false, { ...FILM_BAR, view: 2 }) +
+            `<div class="ds-main-scroll">${filmTable('button', {
+              rows: { 1: { mc: { focus: true } }, 4: { rt: { hover: true } } },
+            })}</div>`,
+        ),
+        '<b>Concept A</b> Films: three scores per row, three Tab stops. Paper Lanterns’ Metacritic has focus; North of Ordinary’s Metacritic is missing and stays an inert dash',
+      )
+      const aCards = CK.frame(
+        'a-cards',
+        'phone',
+        albumGrid('button'),
+        '<b>Concept A</b> Grid: the card’s rating is the same button (Glasshouse Weather’s pressed). The artwork and title still open the album; the pair on the artwork plays',
+      )
+
+      /* Concept B */
+      const bPhone = CK.frame(
+        'b-phone',
+        'phone',
+        albumsPhone('now', { rows: { 1: { open: true } } }) +
+          moreMenu(A[1], albumRatings(A[1])),
+        '<b>Concept B</b> More on a row opens the sheet: Add to playlist…, Open details, then Rating details with each score the album has',
+      )
+      const bDesktop = CK.frame(
+        'b-desktop',
+        'desktop',
+        albumsDesktop('now', { rows: { 1: { open: true } } }) +
+          moreMenu(A[1], albumRatings(A[1])),
+        '<b>Concept B</b> Desktop: the same menu under More. RYM opens the field drawn under Concept A',
+      )
+      const bFilms = CK.frame(
+        'b-films',
+        'desktop',
+        desktop(
+          'Films',
+          toolbar(false, { ...FILM_BAR, view: 2 }) +
+            `<div class="ds-main-scroll">${filmTable('now', {
+              rows: { 2: { open: true } },
+            })}</div>`,
+        ) + moreMenu(F[2], filmRatings(F[2])),
+        '<b>Concept B</b> Films: North of Ordinary has no Metacritic score, so its menu lists IMDb and Rotten Tomatoes only. An item with no score has no Rating details',
+      )
+
+      /* Concept C */
+      const cDesktop = CK.frame(
+        'c-desktop',
+        'desktop',
+        albumsDesktop('pointer', {
+          rows: { 1: { open: true }, 5: { hover: true } },
+        }).replace(
+          'aria-label="More actions" data-x-anchor',
+          'aria-label="More actions" data-x-anchor class="x-focus"',
+        ) + moreMenu(A[1], albumRatings(A[1])),
+        '<b>Concept C</b> The score is a button for pointer and touch (Low Tide Radio’s under the pointer) but not a Tab stop; from the keyboard, More (focused) holds Rating details as in B',
+      )
+
+      /* Keyboard and touch facts, per concept */
+      const kt = (rows) =>
+        `<div class="ds-table-wrap">${g.doc(['', 'Albums Table', 'Films Table', 'Cards'], rows)}</div>`
+
+      CK.start({
+        title: 'Concept: a Browse score opens its source',
+        lede: 'How a provider score in Browse (Table, card, film row) opens the stored field it comes from, with its source and votes.',
+        sections: [
+          {
+            id: 'decision',
+            title: 'Decision',
+            body:
+              `<p>Should a score in Browse be a control that opens its field directly, or should the field open from <b>Rating details</b> in the row’s and card’s existing More menu? Fixed: the score keeps its neutral mono type and right alignment in the shared table, card and row; the destination is the item’s existing field evidence, Overview → Details → All fields at that rating’s row (the <code>provenanceField</code> address), which shows the value, the providers that supply it, any that differ, when it was updated, and the votes row under it; a missing score stays inert; the detail opens over Browse, so closing it leaves the query, the row and the scroll position as they were.</p>` +
+              g.rules([
+                'Measured in the preview (synthetic data): RYM cells in Albums Table are plain text in the mono face, with no link, button or Tab stop. Film scores (IMDb, Metacritic, RT) and the card’s rating are drawn by the same renderers and are passive too.',
+                'Tab stops per row today: an album row has 6 (checkbox, title, More, artist, two tags; Play and Add to queue add 2 when playback is connected), a film row 5. A 1440 × 900 screen shows 24 rows.',
+                'The album row’s More holds Add to playlist… and Open details.',
+                'The field already has an address: the header’s <b>RYM 3.24</b> figure opens the provider’s page, and its workspace-tab shortcut (Alt+Enter) opens the field’s address (<code>provenanceField</code>): Overview with All fields open. In that capture the RYM rating row was below the fold at both widths and nothing marks it.',
+                'Phone: tables scroll as a whole, with no pinned column, so RYM is reached by swiping past the title; rows are 32px and the row’s Play and More are 24px.',
+                'Existing: Ratings makes its combined score a ghost xs button (the score and an info icon) that opens the calculation (<code>ratings-explorer-ranking.tsx</code> 81–91). Concepts A and C follow it, without the icon so a column of scores stays quiet. The row and card More (<code>DS.menu</code>, a named <code>.ds-menu-group</code> inside it) holds item actions; Concepts B and C follow it.',
+              ]) +
+              g.sub('Source notes') +
+              g.rules([
+                'Plan, <code>[design.1]</code>: “<b>D6 · How should a Browse score open its source?</b> Compare a direct score action with <b>Rating details</b> in the existing row menu. Prefer the direct action if keyboard users can traverse the table efficiently. The menu adds one step but avoids a Tab stop per score. Both must open the exact field.”',
+                'Plan, <code>[design.2]</code> work item 9: “Test album and film ratings by touch and keyboard. Missing scores stay inert. Closing evidence retains the query, row and scroll position.”',
+              ]),
+          },
+          {
+            id: 'now',
+            title: 'Now',
+            body: CK.compare([nowPhone]) + CK.compare([nowDesktop]),
+          },
+          {
+            id: 'concept-a',
+            title: 'Concept A · Score is a button',
+            body:
+              CK.compare([
+                CK.again('now-phone', '<b>Now</b> Albums Table, swiped to RYM'),
+                aPhone,
+              ]) +
+              CK.compare([aDesktop]) +
+              CK.compare([aOpenDesktop]) +
+              CK.compare([aOpenPhone, aCards]) +
+              CK.compare([aFilms]) +
+              kt([
+                [
+                  'Tab stops added',
+                  '+1 per scored row (6 → 7); up to +24 a screen',
+                  '+1 per score, up to +3 a row (5 → 8); up to +72 a screen',
+                  '+1 per card with a score',
+                ],
+                [
+                  'To open a field',
+                  'Pointer, touch, keyboard: one action on the score',
+                  'The same',
+                  'The same',
+                ],
+                [
+                  'Focused look',
+                  'The app’s ring round the score',
+                  'The same',
+                  'The same',
+                ],
+                [
+                  'Touch target',
+                  '24px tall, about 40px wide',
+                  'The same',
+                  '24px tall, the width of the rating',
+                ],
+              ]) +
+              CK.trade(
+                'One step from the score you are looking at, by pointer, touch or keyboard, as the Ratings page already does for its combined score. Nothing to learn, and the score explains itself where it is read.',
+                'A Tab stop per score: small for albums (one column), heavier for films, where a row goes from 5 to 8 stops. If that is too many, a row’s scores could share one stop with Left and Right between them, a keyboard pattern the table has nowhere else. The 24px target is the size of the row’s other controls, under the 40px touch height.',
+              ),
+          },
+          {
+            id: 'concept-b',
+            title: 'Concept B · Rating details in More',
+            body:
+              CK.compare([
+                CK.again('now-phone', '<b>Now</b> Albums Table, swiped to RYM'),
+                bPhone,
+              ]) +
+              CK.compare([bDesktop]) +
+              CK.compare([
+                CK.again(
+                  'a-open-desktop',
+                  '<b>Concept B</b> RYM chosen: the same field as Concept A, marked in All fields',
+                ),
+              ]) +
+              CK.compare([
+                CK.again(
+                  'a-open-phone',
+                  '<b>Concept B</b> On a phone, the same sheet',
+                ),
+                CK.again(
+                  'now-phone',
+                  '<b>Concept B</b> Scores stay as they are now: unchanged in every view',
+                ),
+              ]) +
+              CK.compare([bFilms]) +
+              kt([
+                ['Tab stops added', 'None', 'None', 'None'],
+                [
+                  'To open a field',
+                  'More, then the score: two taps; from the keyboard Tab to More (third stop in the row), Enter, Down to the score, Enter',
+                  'The same; one item per score the film has',
+                  'More on the artwork, then the score',
+                ],
+                [
+                  'Focused look',
+                  'The ring on More, then the menu’s item highlight',
+                  'The same',
+                  'The same',
+                ],
+                [
+                  'Touch target',
+                  'Menu items 40px tall in the phone sheet',
+                  'The same',
+                  'The same',
+                ],
+              ]) +
+              CK.trade(
+                'No Tab stops added and no new look: the score stays plain text and the menu is the one every row and card already has. Works the same for one score or three.',
+                'One more step every time, and the step is not where the eye is: the score sits in its column (on a phone, a swipe away from More) and nothing on it says it can be explained. On a film the menu grows by up to four lines.',
+              ),
+          },
+          {
+            id: 'concept-c',
+            title: 'Concept C · Tap the score, More for keys',
+            body:
+              CK.compare([
+                CK.again('now-phone', '<b>Now</b> Albums Table, swiped to RYM'),
+                CK.again(
+                  'a-phone',
+                  '<b>Concept C</b> On a phone the same as A: tap the score',
+                ),
+              ]) +
+              CK.compare([cDesktop]) +
+              CK.compare([
+                CK.again(
+                  'a-cards',
+                  '<b>Concept C</b> Cards: tap the rating, as in A',
+                ),
+              ]) +
+              kt([
+                ['Tab stops added', 'None', 'None', 'None'],
+                [
+                  'To open a field',
+                  'Pointer and touch: the score. Keyboard: More, then the score',
+                  'The same',
+                  'The same',
+                ],
+                [
+                  'Focused look',
+                  'The ring on More; the score itself never takes focus',
+                  'The same',
+                  'The same',
+                ],
+                [
+                  'Touch target',
+                  '24px tall, about 40px wide',
+                  'The same',
+                  '24px tall, the width of the rating',
+                ],
+              ]) +
+              CK.trade(
+                'Direct for pointer and touch, no Tab stops added for keyboard users, who reach every field through More.',
+                'Two routes to build and keep in step, and a control that a keyboard cannot reach on its own: keyboard users take the extra step every time and may not know the score opens anything. Both the button look and the menu group are new.',
+              ),
+          },
+          {
+            id: 'scope',
+            title: 'Scope',
+            body: `<div class="ds-table-wrap">${g.doc(
+              ['Concept', 'New visual element or variant', 'Reuses', 'Needs'],
+              [
+                [
+                  'A',
+                  'Score button: the ghost xs button’s look (chip on hover, the app’s focus ring) holding a score in its mono type, pulled into the cell’s padding so digits stay aligned; in table cells and around the card’s <code>.ds-rating</code>. Needs approval as a variant of the score. The marked row in All fields uses the selected row look (<code>tr[aria-selected]</code>) and scrolls into view.',
+                  '<code>.ds-btn</code> ghost xs, <code>.ds-mono</code>, <code>.ds-rating</code>, <code>tr[aria-selected]</code>, All fields (<code>FieldProvenance</code>), <code>provenanceField</code> address',
+                  g.tag(),
+                ],
+                [
+                  'B',
+                  'No new look: a named group, Rating details, in the row and card More, one item per score with the score as its hint. The same marked row in All fields.',
+                  '<code>.ds-pop</code> (sheet on a phone), <code>.ds-menu-group</code>, <code>.ds-pop-head</code>, <code>.ds-menu-item</code>, <code>tr[aria-selected]</code>, All fields',
+                  g.tag(),
+                ],
+                [
+                  'C',
+                  'A’s score button, left out of the Tab order, and B’s menu group; the same marked row.',
+                  'As A and B',
+                  g.tag(),
+                ],
+              ],
+            )}</div>`,
+          },
+          {
+            id: 'recommendation',
+            title: 'Recommendation',
+            body: g.note(
+              'Recommended',
+              'Concept A, because it opens the exact field in one step from the score by pointer, touch and keyboard, follows the Ratings page’s own score button, and adds only one Tab stop to an album row (6 to 7); this agrees with the plan’s starting preference, with the film rows’ three extra stops as the cost to watch. The owner decides.',
+            ),
+          },
+        ],
+      })
+
+      /* Lay each frame out as the app would after it opens: a phone table
+         swiped to the named column, the open detail scrolled to the marked
+         field, and an open More menu under its button, right edges aligned
+         as the app places it. */
+      function layOut() {
+        document.querySelectorAll('[data-x-col]').forEach((el) => {
+          const th = [...el.querySelectorAll('th')].find(
+            (h) => h.textContent.trim() === el.dataset.xCol,
+          )
+          const wrap = el.querySelector('.ds-table-wrap')
+          if (th) wrap.scrollLeft = th.offsetLeft - wrap.clientWidth * 0.55
+        })
+        document.querySelectorAll('.ds-inspector-body').forEach((body) => {
+          const row = body.querySelector('[data-x-target]')
+          if (!row) return
+          body.scrollTop +=
+            row.getBoundingClientRect().top -
+            body.getBoundingClientRect().top -
+            body.clientHeight * 0.5
+        })
+        document.querySelectorAll('.ds-pop[popover]').forEach((pop) => {
+          pop.showPopover()
+          const anchor = document.querySelector('[data-x-anchor]')
+          if (!anchor || window.innerWidth <= 700) return
+          const r = anchor.getBoundingClientRect()
+          pop.style.top = `${r.bottom + 4}px`
+          pop.style.left = `${r.right - pop.offsetWidth}px`
+        })
+      }
+      if (new URLSearchParams(location.search).has('frame'))
+        document.fonts.ready.then(layOut)
+    </script>
+  </body>
+</html>
