@@ -313,8 +313,12 @@
         }) +
         `<div class="ds-filterline"><span class="ds-toolbar-count">24 from lists</span>${D.seg(['TIDAL', 'Lists'], 1, { label: 'Similar albums from' })}${btn('', { icon: 'refresh', size: 'xs', variant: 'ghost', aria: 'Rank again', title: 'Rank again · ranked 20 Nov 2026' })}</div>` +
         `<div class="ds-grid">${[
-          similarAlbum('Quiet Machinery', 'Tessaly Ord', 2022, 5, 6),
+          similarAlbum('Glasshouse Weather', 'The Lowlands', 2022, 5, 6),
           similarAlbum('Salt Maps', 'Ferro & Vane', 2020, 4, 3),
+          similarAlbum('Night Bus Atlas', 'Tenth Floor', 2021, 3, 3),
+          similarAlbum('Paper Moons', 'Odile Varga', 2016, 2, 2),
+          similarAlbum('Low Tide Radio', 'Kite Assembly', 2023, 6, 2),
+          similarAlbum('Understory', 'Imogen Hale', 2020, 7, 2),
         ].join('')}</div></div>`
       /* Edit: the album form (EditMedia in media-detail.tsx) */
       const field = (label, type, value = '') =>
