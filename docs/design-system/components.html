@@ -1307,6 +1307,10 @@
                 { flush: true },
               ) +
               g.spec(
+                `<div class="ds-selection-footer"><div class="ds-selectbar"><span>1 recommendation selected</span><span class="ds-actions ds-selection-actions">${btn('Match on Spotify', { disabled: true, title: 'Nothing to look up' })}${btn('Merge', { variant: 'primary', disabled: true, title: 'Select two or more tracks to merge' })}${btn('', { icon: 'x', aria: 'Clear selection' })}</span></div></div>`,
+                { flush: true },
+              ) +
+              g.spec(
                 `<div class="ds-table-wrap">${table(
                   [
                     {
@@ -1513,6 +1517,7 @@
                 '<b>Grouped tracks</b> open their versions as part rows in a table, from the chevron before the thumbnail. In List and Grid the release versions button follows the title link.',
                 "<b>Inside another item</b> the table drops the columns that the parent already answers: no Album or Artist column in an album's track list.",
                 '<b>Selection</b> shows the one inverse bar, attached to the bottom of the table, with the count on the left and actions on the right. The bar appears with a selection or a result to report and is hidden otherwise. An import preview keeps it, reading <code>0 selected of 128</code>, because choosing rows is the task.',
+                'Disabled buttons in the selection bar use a muted label with transparent fill and outline. Keep the reason in the button’s title.',
                 '<b>Select all matching</b> selects the whole result of a server-backed list, rows not loaded yet included. It is a link-style button after the toolbar count, titled with the number (<code>Select all 128 tracks that match, including rows not loaded yet</code>), shown while the result is not wholly selected. Rows show ticked as they load and unticking one leaves it out; the bar reads <code>127 selected of 128</code>. The header checkbox names its scope: <code>Select loaded tracks</code>, or <code>Select all matching tracks</code> while the whole result is selected, when unticking it clears the selection. Once every loaded row is ticked by hand and more match, the bar offers <code>Select all 128 matching</code> after the count (<code>ds-selectbar-offer</code>), which phones leave out because the toolbar keeps the link. An action that needs ticked rows, such as Merge, is disabled with its reason as the title.',
                 '<b>Browse range selection</b> shows the selected count and actions below the scroll area after a row is selected (<code>BrowseSelectionFooter</code>). The header checkbox says <b>Select visible rows</b>. Shift-click extends from the last ticked row across unloaded pages. On touch, <b>Select range</b> lets the user scroll and tap the other end. Clearing the selection restores the table space. Changing the filter, sort or view resets the range. The bar wraps on phone widths.',
                 '<b>Ratings tables</b> follow the shared table rule. On narrow and touch-first screens, selection, artwork and title scroll sideways with the other columns in both orientations. <code>TableSelectionPosition</code> shows visible rows and <b>Go to row</b> before and during selection. The dialog takes a one-based row number and focuses that row’s checkbox without changing the selection.',

@@ -241,6 +241,7 @@ test('Explore keeps its read control and full status until the request ends', as
 test('Explore keeps selection controls in place through a long failure and retry', async ({
   page,
 }) => {
+  const transparent = 'rgba(0, 0, 0, 0)'
   const plan = { rows: 1, skipped: 0, sonovault: 0, spotify: 1, spotifyMax: 1 }
   const message =
     'Spotify temporarily refused the lookup. The stored recording is still available and can be retried from the selection.'
@@ -267,9 +268,10 @@ test('Explore keeps selection controls in place through a long failure and retry
   await expect(
     selection.getByText('1 recommendation selected', { exact: true }),
   ).toBeVisible()
-  await expect(
-    selection.getByRole('button', { name: 'Merge', exact: true }),
-  ).toBeDisabled()
+  const merge = selection.getByRole('button', { name: 'Merge', exact: true })
+  await expect(merge).toBeDisabled()
+  await expect(merge).toHaveCSS('background-color', transparent)
+  await expect(merge).toHaveCSS('border-top-color', transparent)
   const match = selection.getByRole('button', {
     name: 'Match on Spotify',
     exact: true,
@@ -285,6 +287,8 @@ test('Explore keeps selection controls in place through a long failure and retry
       selection.getByRole('status').filter({ hasText: 'Matching 1 row…' }),
     ).toBeVisible()
     await expect(match).toBeDisabled()
+    await expect(match).toHaveCSS('background-color', transparent)
+    await expect(match).toHaveCSS('border-top-color', transparent)
     expect(await match.boundingBox()).toEqual(before)
   } finally {
     finish()

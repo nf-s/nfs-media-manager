@@ -1350,6 +1350,11 @@ a:focus-visible > .ds-logo[data-none] {
   background: var(--ds-surface);
   color: var(--ds-accent-strong);
 }
+.ds-selectbar .ds-btn:disabled {
+  color: var(--ds-ink-4);
+  background: transparent;
+  border-color: transparent;
+}
 .ds-selectbar .ds-select {
   border-color: transparent;
   color: var(--ds-ink);
