@@ -1,0 +1,782 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>
+      Concept: focus, selection and secondary text · Media Manager design
+      library
+    </title>
+    <link rel="icon" href="data:," />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      rel="stylesheet"
+      href="../../packages/ui/src/design-system/tokens.css"
+    />
+    <link
+      rel="stylesheet"
+      href="../../packages/ui/src/design-system/components.css"
+    />
+    <link rel="stylesheet" href="assets/gallery.css" />
+    <link rel="stylesheet" href="concept-kit.css" />
+    <!--
+      Styles for the concepts go here while they are concepts. Use only the
+      tokens. The accepted concept's styles move to components.css.
+    -->
+    <style>
+      /* Keyboard focus on one named control. A frame cannot hold real focus,
+         so the class draws the app's ring (legacy.css: 2px accent, 2px out). */
+      .x-focus {
+        outline: var(--ds-1) solid var(--ds-accent);
+        outline-offset: var(--ds-1);
+      }
+
+      /* Layout of the phone Browse screen as the app draws it at 375px:
+         Add track, search and Tags on the first line; sort, direction,
+         view, scope and Filters on the second; the count and Select all
+         matching on the third; then the active filters in one sideways line. */
+      .x-break {
+        flex-basis: 100%;
+        height: 0;
+      }
+      .c-phone .x-ptool > .ds-search {
+        flex: 1 1 0;
+        min-width: 0;
+      }
+      .x-filterbar {
+        display: flex;
+        flex: none;
+        align-items: center;
+        gap: var(--ds-3);
+        padding: var(--ds-3) var(--ds-gutter);
+        overflow-x: auto;
+        scrollbar-width: none;
+      }
+      .x-filterbar > * {
+        flex-shrink: 0;
+      }
+      .ds-main > .ds-selection-footer,
+      .c-panel > .ds-selection-footer {
+        flex: none;
+      }
+
+      /* The states frame: each state on its real background, with the
+         contrast of its pair written under it. */
+      .x-states {
+        display: grid;
+        align-content: start;
+        gap: var(--ds-6);
+        height: 100%;
+        padding: var(--ds-6);
+        overflow: hidden;
+        background: var(--ds-page);
+      }
+      .x-group {
+        display: grid;
+        grid-template-columns: calc(var(--ds-9) * 3.5) minmax(0, 1fr);
+        gap: var(--ds-5);
+        align-items: start;
+      }
+      .x-group > h3 {
+        margin: 0;
+        padding-top: var(--ds-5);
+        color: var(--ds-ink);
+        font-size: var(--ds-text-sm);
+        font-weight: 600;
+      }
+      .x-cells {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: start;
+        gap: var(--ds-5);
+        min-width: 0;
+      }
+      .x-state {
+        display: grid;
+        gap: var(--ds-2);
+        min-width: 0;
+        margin: 0;
+      }
+      .x-cell {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--ds-4);
+        min-height: calc(var(--ds-h-touch) + var(--ds-6));
+        padding: var(--ds-5);
+        border-radius: var(--ds-r-md);
+        background: var(--ds-surface);
+      }
+      .x-cell[data-bg='page'] {
+        background: var(--ds-page);
+        box-shadow: inset 0 0 0 1px var(--ds-line);
+      }
+      .x-cell[data-bg='selected'] {
+        background: var(--ds-selected);
+      }
+      .x-cell[data-bg='inverse'] {
+        background: var(--ds-inverse);
+        color: var(--ds-on-inverse);
+      }
+      .x-cell[data-flush] {
+        padding: 0;
+        overflow: hidden;
+      }
+      .x-cell > .ds-selectbar {
+        flex: 1;
+        min-height: 0;
+        padding: 0;
+      }
+      .x-cell > .ds-table {
+        width: calc(var(--ds-9) * 13);
+      }
+      .x-cell > .ds-nav-item {
+        width: calc(var(--ds-9) * 5);
+      }
+      .x-cell > .c-nav {
+        width: calc(var(--ds-9) * 11);
+        border-top: 0;
+      }
+      .x-cell > .ds-grid {
+        --ds-card-min: calc(var(--ds-9) * 3.5);
+        grid-template-columns: repeat(3, var(--ds-card-min));
+        padding: var(--ds-2) var(--ds-4);
+      }
+      .x-cell > .ds-rail-chips {
+        flex-direction: column;
+        align-items: start;
+        padding: 0;
+      }
+      .x-cell > .ds-input {
+        width: calc(var(--ds-9) * 6);
+      }
+      .x-cap {
+        max-width: calc(var(--ds-9) * 13);
+        color: var(--ds-ink-2);
+        font-size: var(--ds-text-xs);
+        line-height: var(--ds-leading);
+      }
+      .x-cap b {
+        color: var(--ds-ink);
+        font-family: var(--ds-mono);
+        font-weight: 500;
+      }
+      .x-cardcap {
+        display: grid;
+        gap: var(--ds-2);
+      }
+
+      /* Concept A: light ring on the dark bar; meaningful grey text in a
+         stronger existing ink; a slate edge or bar marks selected, pressed
+         and current; Required and Excluded pills carry the plus and minus of
+         the Tags panel's mode buttons. 11px kept. */
+      .x-a .ds-selectbar .x-focus {
+        outline-color: var(--ds-on-inverse);
+      }
+      .x-a .ds-rail-label {
+        color: var(--ds-ink-2);
+      }
+      .x-a .ds-empty-value,
+      .x-a .ds-status[data-status='never'] {
+        color: var(--ds-ink-3);
+      }
+      .x-a .ds-status[data-status='never']::before {
+        background: var(--ds-ink-3);
+      }
+      .x-a .ds-input::placeholder {
+        color: var(--ds-ink-3);
+      }
+      .x-a
+        tr[aria-selected='true']
+        :is(.ds-empty-value, .ds-muted, .ds-status[data-status='never']) {
+        color: var(--ds-ink-2);
+      }
+      .x-a .ds-seg button[aria-pressed='true'] {
+        box-shadow:
+          var(--ds-shadow-raise),
+          inset 0 calc(var(--ds-1) * -1) 0 var(--ds-accent);
+      }
+      .x-a .ds-btn[aria-pressed='true'] {
+        box-shadow: inset 0 calc(var(--ds-1) * -1) 0 var(--ds-accent);
+      }
+      .x-a .c-nav .ds-nav-item[aria-current] {
+        box-shadow: inset 0 calc(var(--ds-1) * -1) 0 var(--ds-accent);
+        color: var(--ds-ink);
+      }
+      .x-a .ds-card[aria-selected='true'] {
+        isolation: isolate;
+      }
+      .x-a .ds-card[aria-selected='true']::before {
+        content: '';
+        position: absolute;
+        inset: calc(var(--ds-3) * -1);
+        z-index: -1;
+        border-radius: var(--ds-r-md);
+        background: var(--ds-selected);
+        box-shadow: inset var(--ds-1) 0 0 var(--ds-accent);
+      }
+      .x-a .ds-card[aria-selected='true'] .ds-art {
+        outline: none;
+      }
+
+      /* Concept B: A, with action labels and important values one step up.
+         Column headers, rail labels and other supporting labels stay 11px. */
+      .x-b
+        :is(
+          .ds-btn[data-size='xs'],
+          .ds-pill,
+          .ds-count,
+          .ds-job > .ds-status,
+          .ds-job > .ds-job-count
+        ) {
+        font-size: var(--ds-text-sm);
+      }
+    </style>
+  </head>
+  <body class="ds g" data-page="concept-focus-selection-text.html">
+    <script src="assets/ds.js"></script>
+    <script src="concept-kit.js"></script>
+    <script>
+      const D = DS
+      const { g, btn, icon, pill, status, esc } = D
+      const T = D.data.TRACKS
+
+      /* Contrast of two tokens, from the hex values in tokens.css */
+      const root = getComputedStyle(document.documentElement)
+      const hex = (name) => root.getPropertyValue(`--ds-${name}`).trim()
+      function luminance(value) {
+        const [r, gr, b] = [1, 3, 5].map((i) => {
+          const c = parseInt(value.slice(i, i + 2), 16) / 255
+          return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+        })
+        return 0.2126 * r + 0.7152 * gr + 0.0722 * b
+      }
+      function ratio(fg, bg) {
+        const [hi, lo] = [luminance(hex(fg)), luminance(hex(bg))].sort(
+          (x, y) => y - x,
+        )
+        return `${((hi + 0.05) / (lo + 0.05)).toFixed(2)}:1`
+      }
+      const pair = (fg, bg) =>
+        `<b>${ratio(fg, bg)}</b> <code>${fg}</code> on <code>${bg}</code>`
+
+      /* The three ways of drawing the screen: Now, A and B */
+      const WRAP = { now: '', a: 'x-a', b: 'x-a x-b' }
+      const wrap = (c, html) =>
+        c === 'now'
+          ? html
+          : `<div class="${WRAP[c]}" style="display:contents">${html}</div>`
+
+      /* Filters as Browse writes them: mode word, field, value */
+      const FILTERS = [
+        ['Any', 'Tags', 'Ambient', 'any'],
+        ['Required', 'Tags', 'Electronic', 'required'],
+        ['Excluded', 'Tags', 'Spoken word', 'exclude'],
+      ]
+      const GLYPH = { required: 'plus', exclude: 'minus' }
+      const modePill = (c, label, mode, o = {}) =>
+        pill(label, {
+          mode,
+          remove: o.remove,
+          size: o.size,
+          icon: c === 'now' ? undefined : GLYPH[mode],
+        })
+      const filterPills = (c) =>
+        FILTERS.map(([word, field, value, mode]) =>
+          modePill(c, `${word} · ${field}: ${value}`, mode, { remove: true }),
+        ).join('')
+      const clearAll = btn('Clear all', { variant: 'link', size: 'xs' })
+      const saveView = btn('Save as smart playlist', {
+        icon: 'listMusic',
+        size: 'xs',
+      })
+
+      /* Tracks Browse table: the app's default columns */
+      const SELECTED = new Set([1, 2])
+      const most = Math.max(...T.map((t) => t.plays))
+      const COLS = [
+        D.checkCol((r, i) => SELECTED.has(i)),
+        { h: 'Title', sort: '', c: (r) => D.idCell(r) },
+        { h: 'Artists', sort: '', c: (r) => `<a href="#">${esc(r.by)}</a>` },
+        { h: 'Album', sort: '', c: (r) => `<a href="#">${esc(r.album)}</a>` },
+        { h: 'Duration', sort: '', end: true, c: (r) => r.duration },
+        { h: 'Added', sort: 'descending', c: (r) => r.added },
+        { h: 'Scrobbles', sort: '', end: true, c: (r) => r.plays },
+        {
+          h: 'Share',
+          w: 120,
+          c: (r) => D.meter(Math.round((r.plays / most) * 100)),
+        },
+        {
+          h: 'Playlists',
+          c: (r) =>
+            r.playlists.length
+              ? D.pills(r.playlists, { max: 2, pill: { static: true } })
+              : '<span class="ds-empty-value">–</span>',
+        },
+      ]
+      const tracksTable = () =>
+        `<div class="ds-table-wrap">${D.table(COLS, T, {
+          label: 'Tracks',
+          row: (r, i) => ({
+            'aria-selected': SELECTED.has(i) ? 'true' : undefined,
+          }),
+        })}</div>`
+
+      /* The selection bar (browse-selection.tsx), keyboard focus on
+         Add to playlist */
+      const selectBar = (o = {}) =>
+        `<div class="ds-selection-footer"><div class="ds-selectbar">${btn('2 selected', { title: 'Inspect selected rows and IDs' })}${btn('Select range')}${btn('Select all 11 matching', { cls: 'ds-selectbar-offer' })}<span class="ds-actions ds-selection-actions">${btn('Scrape…', { icon: 'refresh' })}${btn('Add to playlist', { cls: o.focus === false ? '' : 'x-focus' })}${btn('Merge', { variant: 'primary' })}${btn('', { icon: 'x', aria: 'Clear selection', title: 'Clear selection' })}</span></div></div>`
+
+      const toolbar = (phone) =>
+        D.toolbar({
+          actions: btn('Add track'),
+          placeholder: 'Search titles, artists, albums, playlists...',
+          sort: ['Added'],
+          view: 2,
+          tools: `${D.scopeToggle(false)}${phone ? '' : D.tagsPanelButton()}`,
+          searchEnd: phone
+            ? `${D.tagsPanelButton({ phone: true })}<span class="x-break"></span>`
+            : '',
+          filterCount: 3,
+          short: phone,
+          count: '11 of 1,024 tracks',
+        })
+          .replace(
+            'class="ds-toolbar"',
+            `class="ds-toolbar${phone ? ' x-ptool' : ''}"`,
+          )
+          .replace(
+            '<span class="ds-toolbar-count">',
+            `${phone ? '<span class="x-break"></span>' : ''}<span class="ds-toolbar-count">`,
+          )
+          .replace(
+            /<\/div>$/,
+            `${btn('Select all matching', { variant: 'link' })}</div>`,
+          )
+
+      function tracksPhone(c) {
+        return wrap(
+          c,
+          CK.appPhone({
+            library: 'Tracks',
+            page: 'Browse',
+            tab: 'Tracks',
+            body:
+              toolbar(true) +
+              `<div class="x-filterbar" role="group" aria-label="Active filters">${saveView}${filterPills(c)}${clearAll}</div>` +
+              `<div class="c-scroll" data-touch>${tracksTable()}</div>` +
+              selectBar(),
+          }),
+        )
+      }
+
+      function tracksDesktop(c) {
+        const rail = `<div class="ds-rail-label">Filters</div><div class="ds-rail-chips">${filterPills(c)}${clearAll}</div><div class="ds-rail-actions">${saveView}</div>`
+        return wrap(
+          c,
+          CK.appDesktop({
+            library: 'Tracks',
+            nav: [
+              { label: 'Browse', icon: 'grid', current: true },
+              { label: 'Playlists', icon: 'listMusic' },
+              { label: 'Imports', icon: 'download' },
+            ],
+            main:
+              toolbar(false) +
+              `<div class="ds-main-scroll">${tracksTable()}</div>` +
+              selectBar(),
+          }).replace(
+            '<div class="ds-rail-foot">',
+            `${rail}<div class="ds-rail-foot">`,
+          ),
+        )
+      }
+
+      /* The states, lined up on their real backgrounds */
+      const state = (bg, html, cap, o = {}) =>
+        `<figure class="x-state"><div class="x-cell" data-bg="${bg}"${o.flush ? ' data-flush' : ''}>${html}</div><figcaption class="x-cap">${cap}</figcaption></figure>`
+      const group = (title, cells) =>
+        `<section class="x-group"><h3>${title}</h3><div class="x-cells">${cells.join('')}</div></section>`
+      const oneRow = (r, o = {}) =>
+        D.table(
+          [
+            D.checkCol(() => o.selected),
+            { h: 'Title', c: () => D.idCell(r, { cls: '' }) },
+            {
+              h: 'Playlists',
+              c: () => '<span class="ds-empty-value">–</span>',
+            },
+          ],
+          [r],
+          { row: () => ({ 'aria-selected': o.selected ? 'true' : undefined }) },
+        )
+      const focusTitle = (html) =>
+        html.replace('class="ds-cell-title"', 'class="ds-cell-title x-focus"')
+      function rowsOfThree() {
+        const rows = [
+          [T[1], true, false, 'Selected'],
+          [T[2], false, true, 'Focused'],
+          [T[3], true, true, 'Selected and focused'],
+        ]
+        return D.table(
+          [
+            D.checkCol((r, i) => rows[i][1]),
+            {
+              h: 'Title',
+              c: (r, i) => {
+                const cell = D.idCell(r)
+                return rows[i][2] ? focusTitle(cell) : cell
+              },
+            },
+            {
+              h: 'State',
+              c: (r, i) => `<span class="ds-muted">${rows[i][3]}</span>`,
+            },
+          ],
+          rows.map(([r]) => r),
+          {
+            row: (r, i) => ({
+              'aria-selected': rows[i][1] ? 'true' : undefined,
+            }),
+          },
+        )
+      }
+      function cardsOfThree() {
+        const A = D.data.ALBUMS
+        const cards = [
+          [A[2], true, false, 'Selected'],
+          [A[3], false, true, 'Focused'],
+          [A[4], true, true, 'Selected and focused'],
+        ]
+        return `<div class="ds-grid">${cards
+          .map(([a, selected, focused, label]) => {
+            let html = D.card(a, {
+              selected,
+              tags: false,
+              meta: [`<span class="ds-muted">${label}</span>`],
+            })
+            if (focused)
+              html = html.replace(
+                '<span class="ds-art"',
+                '<span class="ds-art x-focus"',
+              )
+            return html
+          })
+          .join('')}</div>`
+      }
+
+      const SIZE = { now: '11px', a: '11px', b: '12px' }
+      function states(c) {
+        const ring = c === 'now' ? 'accent' : 'on-inverse'
+        const never = c === 'now' ? 'ink-4' : 'ink-3'
+        const emptySelected = c === 'now' ? 'ink-4' : 'ink-2'
+        const railLabel = c === 'now' ? 'ink-3' : 'ink-2'
+        const marked = c !== 'now'
+        const body = [
+          group('Focus', [
+            state(
+              'surface',
+              btn('Add track', { cls: 'x-focus' }),
+              `White panel · ring ${pair('accent', 'surface')}`,
+            ),
+            state(
+              'page',
+              `<a class="ds-nav-item x-focus" href="#">${icon('listMusic')}<span>Playlists</span></a>`,
+              `Grey page · ring ${pair('accent', 'page')}`,
+            ),
+            state(
+              'surface',
+              focusTitle(oneRow(T[1], { selected: true })),
+              `Selected row · ring ${pair('accent', 'selected')}`,
+              { flush: true },
+            ),
+            state(
+              'inverse',
+              `<div class="ds-selectbar">${btn('Scrape…', { icon: 'refresh' })}${btn('Add to playlist', { cls: 'x-focus' })}${btn('Merge', { variant: 'primary' })}</div>`,
+              `Selection bar · ring ${pair(ring, 'inverse')}`,
+            ),
+          ]),
+          group('Selected and focused', [
+            state(
+              'surface',
+              rowsOfThree(),
+              `Selected row: tick, fill ${pair('selected', 'surface')} and slate edge ${pair('accent', 'selected')}. Focus: ring on the title.`,
+              { flush: true },
+            ),
+            state(
+              'surface',
+              cardsOfThree(),
+              marked
+                ? `Selected card: fill and slate edge, as a selected row. Focused: ring round the artwork ${pair('accent', 'surface')}.`
+                : `Selected and focused cards draw the same 2px slate ring round the artwork.`,
+            ),
+          ]),
+          group('Modes and pressed', [
+            state(
+              'surface',
+              FILTERS.map(([, , value, mode]) =>
+                modePill(c, value, mode, { remove: true, size: 'md' }),
+              ).join(''),
+              `Tags panel, no mode word. Text ${pair('info', 'info-bg')}, ${pair('accent-strong', 'accent-soft')}, ${pair('danger', 'danger-bg')}. Fills on white ${pair('info-bg', 'surface')}, ${pair('danger-bg', 'surface')}.${marked ? ' Plus and minus mark Required and Excluded.' : ''}`,
+            ),
+            state(
+              'page',
+              `<div class="ds-rail-chips">${filterPills(c)}</div>`,
+              `Rail filters carry the mode word. The Any fill on grey ${pair('info-bg', 'page')}.`,
+            ),
+            state(
+              'surface',
+              `${D.seg(D.VIEWS, 2, { label: 'View' })}${D.tagsPanelButton({ pressed: true })}${D.scopeToggle(false)}`,
+              marked
+                ? `Pressed: fill, then a slate bar ${pair('accent', 'surface')}, as the selected tab.`
+                : `Pressed segment ${pair('surface', 'chip')}; pressed Tags button ${pair('selected', 'surface')}.`,
+            ),
+            state(
+              'surface',
+              CK.phoneNav(),
+              marked
+                ? `Phone tab bar: current Browse adds a slate bar ${pair('accent', 'chip')}.`
+                : `Phone tab bar: current Browse is a fill only ${pair('chip', 'surface')}.`,
+              { flush: true },
+            ),
+          ]),
+          group('Grey text', [
+            state(
+              'surface',
+              `${status('never')}${D.jobIndicator('never', 'Last.fm')}`,
+              `Never ${pair(never, 'surface')}`,
+            ),
+            state(
+              'surface',
+              oneRow(T[3], { selected: true }),
+              `Empty value on a selected row ${pair(emptySelected, 'selected')}; on white ${pair(never, 'surface')}`,
+              { flush: true },
+            ),
+            state(
+              'surface',
+              '<input class="ds-input" placeholder="Album or artist" aria-label="Album" />',
+              `Field hint, Add album ${pair(never, 'surface')}`,
+            ),
+            state(
+              'page',
+              '<div class="ds-rail-label" style="padding:0">Filters</div>',
+              `Rail label ${pair(railLabel, 'page')}`,
+            ),
+          ]),
+          group(`Size · ${SIZE[c]}`, [
+            state(
+              'surface',
+              `${btn('Clear all', { variant: 'link', size: 'xs' })}${btn('Fetch', { size: 'xs' })}`,
+              `Action labels, xs buttons · ${SIZE[c]}`,
+            ),
+            state(
+              'surface',
+              `${D.pills(['Late shift', 'Kitchen'], { pill: { static: true } })}${D.count(16, 'attention')}${D.jobIndicator('done', 'Last.fm', { count: '12 of 40' })}`,
+              `Values: pill text, counts, job indicator · ${SIZE[c]}`,
+            ),
+            state(
+              'surface',
+              '<span class="ds-rail-label" style="padding:0">Scrobbles</span><span class="ds-card-meta" style="font-size:var(--ds-text-xs)">2019 · 11 tracks</span>',
+              'Supporting labels: column headers, rail labels · 11px',
+            ),
+          ]),
+        ].join('')
+        return wrap(c, `<div class="x-states">${body}</div>`)
+      }
+
+      const STATES_SIZE = { w: 1280, h: 900 }
+
+      /* Now */
+      const nowPhone = CK.frame(
+        'now-phone',
+        'phone',
+        tracksPhone('now'),
+        '<b>Now</b> Two rows selected, keyboard on Add to playlist: no ring shows',
+      )
+      const nowDesktop = CK.frame(
+        'now-desktop',
+        'desktop',
+        tracksDesktop('now'),
+        '<b>Now</b> Focus on Add to playlist in the bar is invisible (1.00:1)',
+      )
+      const nowStates = CK.frame(
+        'now-states',
+        'desktop',
+        states('now'),
+        '<b>Now</b> States on their real backgrounds, with contrast',
+        STATES_SIZE,
+      )
+
+      /* Concept A */
+      const aPhone = CK.frame(
+        'a-phone',
+        'phone',
+        tracksPhone('a'),
+        '<b>Concept A</b> White ring on Add to playlist; minus on Excluded; slate bar under Browse',
+      )
+      const aDesktop = CK.frame(
+        'a-desktop',
+        'desktop',
+        tracksDesktop('a'),
+        '<b>Concept A</b> Focus on Add to playlist in white; Filters label and empty values darker; 11px kept',
+      )
+      const aStates = CK.frame(
+        'a-states',
+        'desktop',
+        states('a'),
+        '<b>Concept A</b> States with contrast',
+        STATES_SIZE,
+      )
+
+      /* Concept B */
+      const bPhone = CK.frame(
+        'b-phone',
+        'phone',
+        tracksPhone('b'),
+        '<b>Concept B</b> As A; filter pills, Clear all and counts at 12px',
+      )
+      const bDesktop = CK.frame(
+        'b-desktop',
+        'desktop',
+        tracksDesktop('b'),
+        '<b>Concept B</b> As A; Playlists pills, rail filters and counts at 12px',
+      )
+      const bStates = CK.frame(
+        'b-states',
+        'desktop',
+        states('b'),
+        '<b>Concept B</b> States with contrast',
+        STATES_SIZE,
+      )
+      const b360 = CK.frame(
+        'b-360',
+        'phone',
+        tracksPhone('b'),
+        '<b>Concept B</b> 360px: the bar keeps two lines; the filter line scrolls further',
+        { w: 360 },
+      )
+
+      CK.start({
+        title: 'Concept: focus, selection and secondary text',
+        lede: 'How keyboard focus, selected and excluded states, meaningful grey text and the smallest type should look in the populated Tracks table and grid.',
+        sections: [
+          {
+            id: 'decision',
+            title: 'Decision',
+            body:
+              `<p>How should keyboard focus, selected and excluded states, meaningful grey text and the smallest type look, and should action labels and important values move from 11px to 12px? Fixed: the four inks, the one slate accent, the one dark surface (the selection bar), the table, card, pill and segmented components, the Browse filter wording (<code>Any · Tags: Ambient</code>), 11px for column headers, rail labels and other supporting labels.</p>` +
+              g.rules([
+                'The focus ring (<code>--ds-accent</code>) and the selection bar (<code>--ds-inverse</code>) are both <code>#334155</code>: 1.00:1. Tab onto Add to playlist in the bar and nothing shows; measured in the preview, the ring is <code>rgb(51, 65, 85) solid 2px</code> on the bar.',
+                '<code>--ds-ink-3</code> is 4.23:1 on the page grey (the rail’s Filters label) and 4.25:1 on a selected row. <code>--ds-ink-4</code> (2.61:1 on white) carries real text: Never, empty values, placeholders and the “Album or artist” hint in Add album. Browse search’s placeholder uses <code>ink-3</code>, 4.62:1 on its fill.',
+                'A selected card (open in the drawer) and a focused card both draw a 2px slate ring round the artwork. Pressed buttons and segments differ from their track by about 1.15:1, the current phone tab is a 1.14:1 fill, and pills in the Tags panel and on details show Any, Required and Excluded by colour alone. Filter chips in Browse already carry the mode word.',
+                '11px carries values as well as labels: pill text, counts, job indicator labels and xs button labels.',
+                'Existing: the selection bar already redraws its buttons for the dark surface (<code>.ds-selectbar .ds-btn</code> uses <code>--ds-on-inverse</code>); both concepts do the same for the ring. Existing: a selected table row and list row are marked by a fill and a 2px slate inset edge; both concepts give the selected card the same. Existing: the selected tab is marked by a 2px slate underline; both concepts give pressed segments, pressed toggles and the current phone tab that bar. Existing: the Tags panel’s Require and Exclude buttons use plus and minus; both concepts put those glyphs on Required and Excluded pills.',
+                'Every ratio on this page is computed in the page from the hex values in <code>tokens.css</code>. A frame cannot hold real focus, so the focused control carries a class that draws the app’s ring; each caption names it.',
+              ]) +
+              g.note(
+                'Plan row',
+                '“<b>D2 · How should focus, selection and secondary text look?</b> | Use a light focus ring on dark bars, stronger existing ink for meaningful grey text, and a shape or mark to distinguish selected and excluded states. Keep 11 px for supporting labels. Compare larger action labels and important values in a populated table before changing the type scale.” Acceptance (work items 5 and 11): Tab and Shift+Tab through a selection, open a panel, dismiss it and return to the trigger; the active action stays clear on each surface. Check focus, hover, pressed, selected, excluded, disabled and loading states on their real backgrounds, and distinguish states without colour alone.',
+              ),
+          },
+          {
+            id: 'now',
+            title: 'Now',
+            body: CK.compare([nowPhone, nowDesktop]) + nowStates,
+          },
+          {
+            id: 'concept-a',
+            title: 'Concept A · light ring, stronger ink, marks',
+            body:
+              CK.compare([CK.again('now-phone', '<b>Now</b> 375px'), aPhone]) +
+              aDesktop +
+              aStates +
+              CK.trade(
+                'Fixes the invisible ring and every grey text pair without a new token; selected, pressed, current and excluded each get a shape, so none relies on colour; nothing moves and no row is lost.',
+                'Pill text, counts and xs labels stay at 11px; the glyphs take 16px from each Required or Excluded rail chip (the Required label shows 116 of 134px, was 132) and add 32px to the phone filter line; the card fill is one more selected look to learn.',
+              ),
+          },
+          {
+            id: 'concept-b',
+            title: 'Concept B · A with 12px values',
+            body:
+              CK.compare([
+                CK.again('now-phone', '<b>Now</b> 375px'),
+                bPhone,
+                b360,
+              ]) +
+              bDesktop +
+              bStates +
+              CK.trade(
+                'Everything in A, and pill text, counts, job labels and xs actions at 12px. Measured in these frames: rows stay 32px and the same 11 (desktop) and 10 (phone) rows show; a two-pill Playlists cell grows from 141 to 149px.',
+                'Rail filter chips are cut sooner (Required shows 116 of 146px, Excluded 116 of 164px); the phone filter line grows from 749 to 798px of swiping; xs buttons grow 4 to 10px (Save as smart playlist 148 to 158px); the default and md pills then share a text size.',
+              ),
+          },
+          {
+            id: 'scope',
+            title: 'Scope',
+            body: `<div class="ds-table-wrap">${g.doc(
+              [
+                'Concept',
+                'New visual element or change to an existing look',
+                'Reuses',
+                'Needs',
+              ],
+              [
+                [
+                  'A',
+                  'Focus ring in <code>--ds-on-inverse</code> inside the selection bar.',
+                  '<code>:focus-visible</code> ring, <code>--ds-on-inverse</code>',
+                  g.tag(),
+                ],
+                [
+                  'A',
+                  'Ink rule: <code>ink-4</code> only for disabled; Never, empty values and field hints take <code>ink-3</code> on white and sunken fills, and <code>ink-2</code> on the page grey and on selected rows; the rail label takes <code>ink-2</code>.',
+                  '<code>--ds-ink-2</code>, <code>--ds-ink-3</code>, <code>.ds-empty-value</code>, <code>.ds-status[data-status=never]</code>, <code>.ds-rail-label</code>',
+                  g.tag(),
+                ],
+                [
+                  'A',
+                  'Selected card: fill and 2px slate edge behind the card in place of the ring round the artwork (a change to how <code>.ds-card</code> looks).',
+                  'Selected row: <code>--ds-selected</code>, inset <code>--ds-accent</code> edge',
+                  g.tag(),
+                ],
+                [
+                  'A',
+                  'A 2px slate bar at the bottom of a pressed segment, a pressed toggle button and the current phone tab.',
+                  'Selected <code>.ds-tab</code> underline',
+                  g.tag(),
+                ],
+                [
+                  'A',
+                  'Plus on Required pills and minus on Excluded pills, wherever a pill carries a mode.',
+                  '<code>.ds-pill</code> icon slot, the Tags panel’s plus and minus',
+                  g.tag(),
+                ],
+                [
+                  'B',
+                  'Everything in A, plus 12px (<code>--ds-text-sm</code>) for xs button labels, pill text, counts and job indicator labels. No new token; the default pill then has the md pill’s text size and differs from it by height only.',
+                  '<code>--ds-text-sm</code>',
+                  g.tag(),
+                ],
+              ],
+            )}</div>`,
+          },
+          {
+            id: 'recommendation',
+            title: 'Recommendation',
+            body: g.note(
+              'Recommended',
+              'Concept B, because in the populated table the larger values cost no rows (32px rows, the same 11 visible on desktop and 10 on a phone) and only about 8px on a two-pill cell, while they lift text the review found doing primary work at 11px; this keeps every part of the plan’s starting recommendation and, having made the comparison the plan asked for, adds the size step. The owner decides.',
+            ),
+          },
+        ],
+      })
+    </script>
+  </body>
+</html>
