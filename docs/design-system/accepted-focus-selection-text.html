@@ -769,7 +769,7 @@
           'Focus ring',
           c('.ds-selectbar :focus-visible') +
             NEW(".ds-selectbar .ds-btn[data-variant='primary']"),
-          `${CC}:1408`,
+          `${CC}:1481`,
           'outline-color',
           `${c('--ds-accent')}, from ${c(':where(.ds) :focus-visible')} (${CC}:46) and ${c('button:focus-visible')} (styles/legacy.css:739)`,
           c('--ds-on-inverse'),
@@ -787,7 +787,7 @@
         [
           'Ink',
           c(".ds-status[data-status='never']"),
-          `${CC}:596`,
+          `${CC}:655`,
           'color',
           c('--ds-ink-4'),
           c('--ds-ink-3'),
@@ -796,7 +796,7 @@
         [
           'Ink',
           c(".ds-status[data-status='never']::before"),
-          `${CC}:599`,
+          `${CC}:658`,
           'background',
           c('--ds-ink-4'),
           c('--ds-ink-3'),
@@ -805,7 +805,7 @@
         [
           'Ink',
           c('.ds-input::placeholder'),
-          `${CC}:896`,
+          `${CC}:957`,
           'color',
           c('--ds-ink-4'),
           c('--ds-ink-3'),
@@ -815,7 +815,7 @@
           'Ink',
           c(`.ds-table tbody tr[aria-selected='true'] ${SELECTED_TEXT}`) +
             NEW(".ds-table tbody tr[aria-selected='true'] td:first-child"),
-          `${CC}:1190`,
+          `${CC}:1251`,
           'color',
           `${c('--ds-ink-4')} (empty value, Never), ${c('--ds-ink-3')} (muted)`,
           c('--ds-ink-2'),
@@ -825,7 +825,7 @@
           'Ink',
           c(`.ds-row[aria-selected='true'] ${SELECTED_TEXT}`) +
             NEW(".ds-row[aria-selected='true']"),
-          `${CC}:1694`,
+          `${CC}:1767`,
           'color',
           `${c('--ds-ink-4')}, ${c('--ds-ink-3')}`,
           c('--ds-ink-2'),
@@ -834,7 +834,7 @@
         [
           'Ink',
           c('.ds-rail-label'),
-          `${CC}:2961`,
+          `${CC}:3054`,
           'color',
           c('--ds-ink-3'),
           c('--ds-ink-2'),
@@ -845,7 +845,7 @@
           c(
             ".ds-rating-difference[data-status='votes'], .ds-rating-difference[data-status='outlier']",
           ),
-          `${CC}:1919`,
+          `${CC}:1992`,
           'color',
           c('--ds-ink-4'),
           c('--ds-ink-3'),
@@ -872,7 +872,7 @@
         [
           'Selected card',
           c(".ds-card[aria-selected='true'] .ds-art"),
-          `${CC}:1633`,
+          `${CC}:1706`,
           'outline, outline-offset',
           `${c('2px solid var(--ds-accent)')}, ${c('2px')}`,
           'Rule removed',
@@ -881,7 +881,7 @@
         [
           'Selected card',
           c(".ds-card[aria-selected='true']") + ' (new rule, in its place)',
-          `${CC}:1633`,
+          `${CC}:1706`,
           'isolation',
           'None',
           c('isolate'),
@@ -890,7 +890,7 @@
         [
           'Selected card',
           c(".ds-card[aria-selected='true']::before") + ' (new rule)',
-          `${CC}:1633`,
+          `${CC}:1706`,
           'content, position, inset, z-index, border-radius, background, box-shadow',
           'None',
           `${c("''")}, ${c('absolute')}, ${c('calc(var(--ds-3) * -1)')}, ${c('-1')}, ${c('var(--ds-r-md)')}, ${c('var(--ds-selected)')}, ${c('inset var(--ds-1) 0 0 var(--ds-accent)')}`,
@@ -899,7 +899,7 @@
         [
           'Bar',
           c(".ds-seg button[aria-pressed='true']"),
-          `${CC}:858`,
+          `${CC}:919`,
           'box-shadow',
           c('var(--ds-shadow-raise)'),
           c(`var(--ds-shadow-raise), ${BAR}`),
@@ -935,7 +935,7 @@
         [
           'Glyph',
           c('.ds-pill .ds-i'),
-          `${CC}:439`,
+          `${CC}:498`,
           'width, height',
           c('12px'),
           'Unchanged',
@@ -944,7 +944,7 @@
         [
           'Glyph',
           `${c('DS.pill()')} and the Tags panel row`,
-          'docs/design-system/assets/ds.js:240, :700',
+          'docs/design-system/assets/ds.js:249, :786',
           'Markup',
           'None',
           'Plus or minus before the label',
@@ -962,7 +962,7 @@
         [
           '12px',
           c('.ds-pill'),
-          `${CC}:387`,
+          `${CC}:446`,
           'font-size',
           c('--ds-text-xs'),
           c('--ds-text-sm'),
@@ -971,7 +971,7 @@
         [
           '12px',
           c('.ds-count'),
-          `${CC}:471`,
+          `${CC}:530`,
           'font-size',
           c('--ds-text-xs'),
           c('--ds-text-sm'),
@@ -980,7 +980,7 @@
         [
           '12px',
           c('.ds-job > .ds-status, .ds-job > .ds-job-count'),
-          `${CC}:643`,
+          `${CC}:702`,
           'font-size',
           c('--ds-text-xs'),
           c('--ds-text-sm'),
@@ -1013,6 +1013,7 @@
                 '<b>A 2px bar.</b> A pressed segment, a pressed toggle button and the current phone tab add a 2px slate bar along their bottom edge, as a selected tab’s underline.',
                 '<b>Plus and minus on mode pills.</b> Required pills carry a plus and Excluded pills a minus before the label, the glyphs of the Tags panel’s Require and Exclude buttons, wherever a pill carries a mode. Any has none. Browse filter chips keep their mode word as well.',
                 '<b>12px for actions and values.</b> xs button labels, pill text, counts and job indicator labels move from 11px (<code>--ds-text-xs</code>) to 12px (<code>--ds-text-sm</code>). Column headers, field labels, rail labels, card and row metadata, the +N counter, badges, chart labels and phone tab labels stay 11px. The default pill then has the md pill’s text size and differs from it by height only.',
+                '<b>The frames show the app as it is today</b> apart from the change on this page. Other accepted changes drawn elsewhere in this library are not shown in them.',
               ]) +
               g.sub('Contrast') +
               `<p>Computed in this page from the hex values in <code>tokens.css</code>. No token is added or changed.</p>` +

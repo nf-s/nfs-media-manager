@@ -176,9 +176,9 @@
          (DS.phoneTop: o.library, o.page), the white panel with o.toolbar
          above the scrolling body, then the mini player (o.now, false for
          none) and the tab bar (o.tabs); at most the screen's width less
-         the page's margins */
+         the page's margins, or o.width */
       const appPhone = (body, o = {}) =>
-        `<div class="g-phone" style="width:min(375px, calc(100vw - 32px));background:var(--ds-page)">${D.workspaceTabs([{ label: o.tab || o.library, glyph: o.glyph || 'grid' }])}${D.phoneTop(o)}<div style="display:flex;flex:1;flex-direction:column;min-height:0;overflow:hidden;border-radius:var(--ds-r-lg) var(--ds-r-lg) 0 0;background:var(--ds-surface)">${o.toolbar || ''}<div data-touch style="flex:1;min-height:0;overflow:auto">${body}</div></div>${o.now === false ? '' : o.now || phoneNow}${o.tabs || phoneTabs}</div>`
+        `<div class="g-phone" style="width:${o.width || 'min(375px, calc(100vw - 32px))'};background:var(--ds-page)">${D.workspaceTabs([{ label: o.tab || o.library, glyph: o.glyph || 'grid' }])}${D.phoneTop(o)}<div style="display:flex;flex:1;flex-direction:column;min-height:0;overflow:hidden;border-radius:var(--ds-r-lg) var(--ds-r-lg) 0 0;background:var(--ds-surface)">${o.toolbar || ''}<div data-touch style="flex:1;min-height:0;overflow:auto">${body}</div></div>${o.now === false ? '' : o.now || phoneNow}${o.tabs || phoneTabs}</div>`
       const trackPhoneTable = D.table([D.checkCol(), ...D.COLS.tracks], T, {
         label: 'Tracks',
       }).replace(
@@ -741,10 +741,13 @@
               ])
               /* The start page on a phone: the Search tab, All libraries,
                  System alone in the tab bar, the track playing from
-                 Explore in the mini player (o.idle: nothing playing) */
+                 Explore in the mini player (o.idle: nothing playing). The
+                 screen is 375px inside the bezel, so the rows' lines are
+                 drawn at a phone's width; it scrolls sideways on a narrower
+                 page. */
               const exploreNow = `<div class="g-phone-now">${D.artBox(A[1])}<div class="ds-row-main"><span class="ds-row-title">Conservatory</span><span class="ds-row-by">The Lowlands · Kitchen</span></div><span class="ds-actions ds-toolbar-end">${btn('', { icon: 'pause', variant: 'ghost', aria: 'Pause' })}${btn('', { icon: 'next', variant: 'ghost', aria: 'Next' })}</span></div>`
               const startPhone = (sources, o = {}) =>
-                appPhone(
+                `<div class="g-scroll" style="max-width:calc(100vw - 32px)">${appPhone(
                   D.searchScreen({
                     body:
                       D.recentSources(sources) +
@@ -758,8 +761,9 @@
                     glyph: 'search',
                     now: o.idle ? false : exploreNow,
                     tabs: D.tabBar([], {}),
+                    width: 'calc(375px + 16px)',
                   },
-                )
+                )}</div>`
               const spotifyMark = D.mark('spotify', {
                 size: 'sm',
                 hidden: true,

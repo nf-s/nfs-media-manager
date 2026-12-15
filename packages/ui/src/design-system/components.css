@@ -769,6 +769,11 @@ a:focus-visible > .ds-logo[data-none] {
 .ds-tabstrip > .ds-tabs {
   scroll-padding-inline: var(--ds-h-md);
 }
+/* The row clips anything drawn outside a tab, so the focus ring is drawn
+   inside it. */
+.ds-tabstrip .ds-tab:focus-visible {
+  outline-offset: calc(var(--ds-1) * -1);
+}
 .ds-tabstrip > .ds-btn.ds-tabstrip-edge {
   position: absolute;
   top: 0;
@@ -779,9 +784,6 @@ a:focus-visible > .ds-logo[data-none] {
   height: auto;
   border-radius: 0;
   background: var(--ds-surface);
-}
-.ds-tabstrip > .ds-btn.ds-tabstrip-edge:hover {
-  background: var(--ds-hover);
 }
 .ds-tabstrip-edge::before {
   content: '';

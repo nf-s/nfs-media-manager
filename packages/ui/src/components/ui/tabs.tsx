@@ -21,14 +21,20 @@ type TabsListProps = React.ComponentPropsWithoutRef<
    * kept in view. Off by default.
    */
   edges?: boolean
+  /**
+   * With `edges` on a controlled `Tabs`, the selected value: the row brings
+   * the selected tab into view whenever it changes, including a change made
+   * outside the row such as navigation.
+   */
+  selected?: string
 }
 
 export const TabsList = React.forwardRef<
   React.ElementRef<typeof TabsPrimitive.List>,
   TabsListProps
->(({ className, edges = false, ...props }, ref) =>
+>(({ className, edges = false, selected, ...props }, ref) =>
   edges ? (
-    <TabStrip ref={ref} className={className} {...props} />
+    <TabStrip ref={ref} className={className} selected={selected} {...props} />
   ) : (
     <TabsPrimitive.List
       ref={ref}
@@ -54,20 +60,19 @@ function revealTab(list: HTMLElement, tab: Element) {
 }
 
 /**
- * The tablist in a `ds-tabstrip`, with the two edge controls. It watches the
- * row's scroll position and size to mark the sides with tabs out of view, and
- * brings the selected tab into view when it mounts and whenever the
- * selection changes. The controls are for pointer and touch only: they are
- * not Tab stops and are hidden from screen readers, which reach every tab
- * through the tablist.
+ * The tablist in a `ds-tabstrip`, with the two edge controls. It marks the
+ * sides with tabs out of view after each render, scroll and change of the
+ * row's width, and brings the selected tab into view when it mounts and when
+ * `selected` changes. The controls are for pointer and touch only: they are
+ * not Tab stops, do not take focus and are hidden from screen readers, which
+ * reach every tab through the tablist.
  */
 const TabStrip = React.forwardRef<
   React.ElementRef<typeof TabsPrimitive.List>,
-  React.ComponentPropsWithoutRef<typeof TabsPrimitive.List>
->(({ className, children, ...props }, ref) => {
+  Omit<TabsListProps, 'edges'>
+>(({ className, children, selected, onScroll, ...props }, ref) => {
   const listRef = React.useRef<HTMLDivElement | null>(null)
   const [more, setMore] = React.useState({ start: false, end: false })
-  const tabCount = React.Children.count(children)
 
   const setListRef = React.useCallback(
     (node: HTMLDivElement | null) => {
@@ -78,48 +83,40 @@ const TabStrip = React.forwardRef<
     [ref],
   )
 
+  const measure = React.useCallback(() => {
+    const list = listRef.current
+    if (!list) return
+    const max = list.scrollWidth - list.clientWidth
+    const start = list.scrollLeft > 1
+    const end = list.scrollLeft < max - 1
+    setMore((current) =>
+      current.start === start && current.end === end ? current : { start, end },
+    )
+  }, [])
+
+  React.useLayoutEffect(() => {
+    const list = listRef.current
+    const tab = list?.querySelector('[role="tab"][aria-selected="true"]')
+    if (list && tab) revealTab(list, tab)
+  }, [selected])
+
+  // A tab's label or count can change its width on any render.
+  React.useLayoutEffect(measure)
+
+  // A narrower row fires no scroll event.
   React.useLayoutEffect(() => {
     const list = listRef.current
     if (!list) return
-    const measure = () => {
-      const max = list.scrollWidth - list.clientWidth
-      const start = list.scrollLeft > 1
-      const end = list.scrollLeft < max - 1
-      setMore((current) =>
-        current.start === start && current.end === end
-          ? current
-          : { start, end },
-      )
-    }
-    const revealSelected = () => {
-      const tab = list.querySelector('[role="tab"][aria-selected="true"]')
-      if (tab) revealTab(list, tab)
-      measure()
-    }
-    revealSelected()
-    list.addEventListener('scroll', measure, { passive: true })
     const resize = new ResizeObserver(measure)
     resize.observe(list)
-    for (const tab of Array.from(list.children)) resize.observe(tab)
-    const selection = new MutationObserver(revealSelected)
-    selection.observe(list, {
-      subtree: true,
-      attributeFilter: ['aria-selected'],
-    })
-    return () => {
-      list.removeEventListener('scroll', measure)
-      resize.disconnect()
-      selection.disconnect()
-    }
-  }, [tabCount])
+    return () => resize.disconnect()
+  }, [measure])
 
   function step(side: 'start' | 'end') {
     const list = listRef.current
     if (!list) return
-    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     list.scrollBy({
       left: (side === 'end' ? 1 : -1) * list.clientWidth * 0.75,
-      behavior: still ? 'auto' : 'smooth',
     })
   }
 
@@ -153,6 +150,10 @@ const TabStrip = React.forwardRef<
       <TabsPrimitive.List
         ref={setListRef}
         className={cn('ds-tabs', className)}
+        onScroll={(event) => {
+          onScroll?.(event)
+          measure()
+        }}
         {...props}
       >
         {children}

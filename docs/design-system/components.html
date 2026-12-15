@@ -1102,7 +1102,7 @@
               g.rules([
                 '<b>For a row of tabs that may not fit</b> (<code>TabsList edges</code>, <code>ds-tabstrip</code>): the tabs of every detail drawer, sheet and page. The row keeps the item’s tab order and scrolls sideways; swiping still works.',
                 '<b>An edge control on each side that has tabs out of view,</b> and none when every tab fits. Pressing it scrolls the row three quarters of its width that way. It is a ghost icon button with a chevron, 40px wide on a phone and 32px elsewhere, with the pinned table column’s edge shadow.',
-                '<b>The selected tab is brought into view</b> when the detail opens, when the tab changes by a link, Back or Forward, and when you return to the detail. Scroll padding keeps a selected or focused tab clear of a control.',
+                '<b>The selected tab is brought into view</b> when the detail opens, when the tab changes by a link, Back or Forward, and when you return to the detail: pass the selected value as <code>selected</code>. Scroll padding keeps a selected or focused tab clear of a control.',
                 '<b>Keyboard and screen readers use the tablist.</b> Tab reaches the selected tab; Left and Right move to the next tab and select it; Home and End go to the first and last. The edge controls are not Tab stops and are hidden from screen readers.',
                 '<b>Never</b> put another tab, a count or an action in a control’s place, move tabs into a menu, or shorten the gaps to make a row fit.',
               ]),
@@ -2232,6 +2232,7 @@
               ) +
               g.rules([
                 '<b>A provider score in Browse opens its field</b> (<code>RatingButton</code>, <code>ds-rating-button</code>): in a table cell and as the rating on a card. One click, tap or Enter opens the item’s detail over Browse on Overview, with All fields open at that rating’s row, the row marked with the selected row look and scrolled into view. Closing the detail leaves the query, the row and the scroll position as they were.',
+                '<b>Closing the detail returns focus to the score</b> that opened it, so the next Tab continues from that row.',
                 '<b>The score keeps its look:</b> mono figures, right-aligned in a column. The button adds the ghost extra-small button’s chip on hover and the focus ring; in a cell it reaches into the end padding so the digits stay on the column’s line. It is 24px tall, as the row’s other controls.',
                 '<b>One Tab stop per score,</b> in column order. Name it with the rating and what it opens, such as “RYM rating: 3.71 out of 5. 4,218 votes. Opens its field evidence.”',
                 '<b>A missing score stays an inert dash.</b> A score never plays the item, and a column of scores never gets an info icon.',

@@ -2368,7 +2368,9 @@
       sync()
     })
     /* Tab strips behave as TabsList edges does: mark the sides with tabs
-       out of view, keep the selected tab in view, step on an edge press. */
+       out of view on scroll and when the row's width changes, bring the
+       selected tab into view on load and when a tab is selected, step on an
+       edge press without taking focus. */
     root.querySelectorAll('.ds-tabstrip').forEach((strip) => {
       const list = strip.querySelector('.ds-tabs')
       const sync = () => {
@@ -2376,8 +2378,7 @@
         strip.toggleAttribute('data-more-start', list.scrollLeft > 1)
         strip.toggleAttribute('data-more-end', list.scrollLeft < max - 1)
       }
-      const reveal = () => {
-        const tab = list.querySelector('[aria-selected="true"]')
+      const reveal = (tab) => {
         if (tab) {
           const style = getComputedStyle(list)
           const start = parseFloat(style.scrollPaddingInlineStart) || 0
@@ -2391,28 +2392,24 @@
         }
         sync()
       }
+      const revealSelected = () =>
+        reveal(list.querySelector('[aria-selected="true"]'))
       list.addEventListener('scroll', sync, { passive: true })
-      new MutationObserver(reveal).observe(list, {
-        subtree: true,
-        attributeFilter: ['aria-selected'],
-      })
-      if ('ResizeObserver' in window) {
-        const observer = new ResizeObserver(sync)
-        observer.observe(list)
-        ;[...list.children].forEach((tab) => observer.observe(tab))
-      }
+      list.addEventListener('click', (event) =>
+        reveal(event.target.closest('.ds-tab')),
+      )
+      if ('ResizeObserver' in window) new ResizeObserver(sync).observe(list)
       strip.querySelectorAll('.ds-tabstrip-edge').forEach((edge) => {
         edge.addEventListener('mousedown', (event) => event.preventDefault())
         edge.addEventListener('click', () =>
           list.scrollBy({
             left:
               (edge.dataset.side === 'end' ? 1 : -1) * list.clientWidth * 0.75,
-            behavior: 'smooth',
           }),
         )
       })
-      reveal()
-      if (document.fonts) document.fonts.ready.then(reveal)
+      revealSelected()
+      if (document.fonts) document.fonts.ready.then(revealSelected)
     })
     root.addEventListener('click', (event) => {
       const segButton = event.target.closest('.ds-seg[data-toggle] button')
