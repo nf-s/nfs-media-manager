@@ -15,8 +15,10 @@ import { Button } from '@repo/ui/components/ui/button'
 import type { DetailMenuItem } from './action-menu'
 import { DetailLink } from './detail-link'
 import { outsideItemMenuItems } from './item-more'
-import { LibraryPlaylistPicker } from './library-playlist-picker'
-import type { TrackPlayback } from './playlist-addition-controls'
+import {
+  LibraryPlaylistPicker,
+  type PlaylistPickerPlayback,
+} from './library-playlist-picker'
 import { useConfig } from './providers'
 import { ReadButton } from './read-button'
 import type { LibraryAddition } from '@/hooks/use-library-addition'
@@ -32,7 +34,7 @@ import {
 type Item = { id: string; title: string }
 
 /** What the menu's picker adds, chosen when it opens. */
-type MenuPicking = TrackPlayback & {
+type MenuPicking = PlaylistPickerPlayback & {
   subject: PlaylistSubject
   prepare?: () => Promise<PlaylistSubject>
   spotifyItemId?: string
@@ -57,7 +59,7 @@ export function useItemAddToPlaylist(
   library: LibraryPlaylistLibrary,
   item: Item,
   addition?: LibraryAddition,
-  playback: TrackPlayback = {},
+  playback: PlaylistPickerPlayback = {},
 ) {
   const id = useId()
   const button = useRef<HTMLButtonElement>(null)
@@ -108,6 +110,7 @@ export function useItemAddToPlaylist(
         spotifyItemId={(opened ?? picking).spotifyItemId}
         spotifyTrackId={(opened ?? picking).spotifyTrackId}
         similar={(opened ?? picking).similar}
+        onMatchSpotifyTrack={(opened ?? picking).onMatchSpotifyTrack}
         anchor={button}
         onOpenChange={(next) => setOpened(next ? picking : null)}
       />
@@ -124,6 +127,7 @@ export function useItemAddToPlaylist(
           spotifyItemId={fromMenu.spotifyItemId}
           spotifyTrackId={fromMenu.spotifyTrackId}
           similar={fromMenu.similar}
+          onMatchSpotifyTrack={fromMenu.onMatchSpotifyTrack}
           anchor={menuAnchor}
           sheet
           showOnMount

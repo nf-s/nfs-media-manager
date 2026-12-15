@@ -1166,9 +1166,9 @@ test('the track detail sends the recording its Play uses to Add to playlist', as
   assert.deepEqual(trackPlaylistPlayback({ ...stored, spotifyTrackId: own }), {
     spotifyTrackId: own,
   })
-  // A track that cannot play sends no recording.
+  // The picker can hide Spotify destinations when the record has no playback.
   assert.match(render(scrobbled), unplayable)
-  assert.deepEqual(trackPlaylistPlayback(scrobbled), {})
+  assert.deepEqual(trackPlaylistPlayback(scrobbled), { spotifyTrackId: null })
 })
 
 /** The track's Tracks Browse row, with values that differ from its record. */

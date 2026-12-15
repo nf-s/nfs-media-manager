@@ -9,8 +9,11 @@ import { CatalogItemMore } from './catalog-detail'
 import { SpotifyReleaseReviewDialog } from './spotify-release-review'
 import { spotifyConflictAction } from '@/utils/spotify-release-review'
 import { useDetailInspector } from './detail-inspector-context'
-import { LibraryPlaylistPicker } from './library-playlist-picker'
-import type { TrackPlayback } from './playlist-addition-controls'
+import {
+  LibraryPlaylistPicker,
+  type PlaylistPickerPlayback,
+} from './library-playlist-picker'
+import { useRowSpotifyTrackMatch } from './track-spotify-match-action'
 import type { LibraryAddition } from '@/hooks/use-library-addition'
 import { detailPageHref } from '@/utils/detail-inspector'
 import {
@@ -117,7 +120,7 @@ export function outsideItemMenuItems({
 }
 
 /** What the picker adds, chosen when it opens. */
-type Picking = TrackPlayback & {
+type Picking = PlaylistPickerPlayback & {
   subject: PlaylistSubject
   prepare?: () => Promise<PlaylistSubject>
   playlistEntryKey?: string
@@ -147,7 +150,7 @@ export function ItemMore({
   spotifyItemId,
   spotifyTrackId,
   similar,
-}: TrackPlayback & {
+}: Omit<PlaylistPickerPlayback, 'onMatchSpotifyTrack'> & {
   library: LibraryPlaylistLibrary
   /** The item's library ID; an item outside the library may have none. */
   item: { id?: string; title: string }
@@ -170,6 +173,7 @@ export function ItemMore({
   variant?: 'ghost'
 }) {
   const inspector = useDetailInspector()
+  const matchRowOnSpotify = useRowSpotifyTrackMatch()
   const anchor = useRef<HTMLElement | null>(null)
   const [picking, setPicking] = useState<Picking | null>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -194,6 +198,9 @@ export function ItemMore({
       spotifyItemId,
       spotifyTrackId,
       similar,
+      onMatchSpotifyTrack: matchRowOnSpotify
+        ? () => matchRowOnSpotify(button)
+        : undefined,
     }
     if (addition) {
       const add = addition.add
@@ -295,8 +302,13 @@ export function ItemMore({
           prepare={picking.prepare}
           playlistEntryKey={picking.playlistEntryKey}
           spotifyItemId={picking.spotifyItemId}
-          spotifyTrackId={picking.spotifyTrackId}
+          spotifyTrackId={
+            spotifyTrackId === undefined
+              ? picking.spotifyTrackId
+              : spotifyTrackId
+          }
           similar={picking.similar}
+          onMatchSpotifyTrack={picking.onMatchSpotifyTrack}
           anchor={anchor}
           sheet
           showOnMount

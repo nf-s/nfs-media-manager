@@ -293,7 +293,7 @@ function trackBrowseMore(track: TrackListItem) {
       library="tracks"
       kind="track"
       item={track}
-      spotifyTrackId={playedSpotifyTrackId(track)}
+      spotifyTrackId={playedSpotifyTrackId(track) ?? null}
     />
   )
 }

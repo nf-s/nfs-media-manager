@@ -917,9 +917,10 @@ export function SpotifyTrackSearchReview(
   props: SpotifySearchTarget & {
     onClose: () => void
     searchMode?: 'edit-query' | 'review-results'
+    focusOrigin?: HTMLElement
   },
 ) {
-  const { onClose, searchMode } = props
+  const { onClose, searchMode, focusOrigin } = props
   const library = 'track' in props ? props : null
   const suggestion = 'suggestion' in props ? props.suggestion : null
   const identity: Omit<SearchTrack, 'id'> =
@@ -1153,16 +1154,25 @@ export function SpotifyTrackSearchReview(
   })
   useEffect(() => {
     const element = dialog.current
-    const previous = document.activeElement
+    const previous = focusOrigin ?? document.activeElement
     if (!element?.open) element?.showModal()
     if (searchMode === 'edit-query') searchInput.current?.focus()
     else closeButton.current?.focus()
     return () => {
       element?.close()
-      if (previous instanceof HTMLElement && previous.isConnected)
-        previous.focus({ preventScroll: true })
+      if (!(previous instanceof HTMLElement) || !previous.isConnected) return
+      // Desktop More is hidden once the pointer and focus have both left its row.
+      if (
+        focusOrigin?.closest('.ds-play[data-place="row"]') &&
+        getComputedStyle(previous).visibility === 'hidden'
+      )
+        previous
+          .closest('tr, .ds-row')
+          ?.querySelector<HTMLElement>('a[data-workspace-href]')
+          ?.focus({ preventScroll: true })
+      previous.focus({ preventScroll: true })
     }
-  }, [searchMode])
+  }, [searchMode, focusOrigin])
   const job = search.data?.job
   const latestInteractive = search.data?.interactiveResults?.[0]
   const jobTime = job?.finishedAt ?? job?.startedAt ?? job?.createdAt

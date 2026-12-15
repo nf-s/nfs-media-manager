@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { BrowsePageSliceSchema } from '@repo/schemas/browse'
 import {
   LibraryPlaylistEligibleSchema,
   LibraryPlaylistEntryAdditionSchema,
@@ -6,10 +7,12 @@ import {
 } from '@repo/schemas/library-playlists'
 import { SpotifyAccountStatusSchema } from '@repo/schemas/spotify'
 import { PendingAdditionResultSchema } from '@repo/schemas/playlist-sync'
+import { SpotifyTrackSearchSchema } from '@repo/schemas/spotify-track-search'
 import {
   PlaylistBrowsePageSchema,
   PlaylistDetailSchema,
   TrackDetailSchema,
+  TrackListItemSchema,
 } from '@repo/schemas/tracks'
 import { selectRows, webOrigin } from './preview'
 
@@ -369,6 +372,281 @@ test('the track header searches imported playlists and stores only that track wi
   await expect(page.getByText(/^Undone:/)).toBeVisible()
   expect(requests).toEqual([{ playlistId: playlist.id, spotifyTrackId }])
 })
+
+async function prepareTrackPlaylistMatch(
+  page: Page,
+  detailUnavailable = false,
+) {
+  const playlist = await prepareSpotifyPlaylist(page)
+  const trackId = 'track_3c533604ddc8e1666b42'
+  const endpoint = `/api/v1/tracks/${trackId}`
+  const matchEndpoint = `/api/v1/spotify/tracks/search/${trackId}`
+  const response = await page.request.get(webOrigin + endpoint)
+  expect(response.ok()).toBe(true)
+  const track = TrackDetailSchema.parse((await response.json()).data)
+  const spotifyTrackId = track.spotifyTrackId
+  if (!spotifyTrackId) throw new Error('Preview track needs a Spotify ID')
+  const noRecording = TrackDetailSchema.parse({
+    ...track,
+    spotifyTrackId: null,
+    playbackSpotifyTrackId: undefined,
+    spotifyAlternate: undefined,
+    spotifyMatch: 'unmatched',
+  })
+  let matched = false
+  await page.route(`**${endpoint}`, (route) => {
+    if (detailUnavailable)
+      return route.fulfill({
+        status: 503,
+        json: { statusCode: 503, message: 'Fixture detail unavailable' },
+      })
+    return route.fulfill({
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: matched ? track : noRecording,
+      },
+    })
+  })
+  const searchId = 'fixture-track-recovery'
+  await page.route(`**${matchEndpoint}`, (route) => {
+    expect(route.request().method()).toBe('GET')
+    return route.fulfill({
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: SpotifyTrackSearchSchema.parse({
+          job: null,
+          query: '',
+          candidates: [],
+          interactiveResults: [
+            {
+              searchId,
+              query: track.title,
+              searchedAt: '2026-01-03T00:00:00.000Z',
+              candidates: [
+                {
+                  spotifyTrackId,
+                  title: track.title,
+                  artists: track.artists,
+                  albumName: track.albumName,
+                  spotifyAlbumId: track.spotifyAlbumId,
+                  durationSec: track.durationSec,
+                  artworkUrl: null,
+                  isrc: track.isrc,
+                  spotifyUrl: `https://open.spotify.com/track/${spotifyTrackId}`,
+                },
+              ],
+            },
+          ],
+        }),
+      },
+    })
+  })
+  await page.route(`**${matchEndpoint}/accept`, (route) => {
+    expect(route.request().postDataJSON()).toEqual({ searchId, spotifyTrackId })
+    matched = true
+    return route.fulfill({
+      json: { statusCode: 200, message: 'OK', data: { targetId: trackId } },
+    })
+  })
+  const added: unknown[] = []
+  await page.route(`**${endpoint}/playlist-additions`, (route) => {
+    if (route.request().method() !== 'POST') return route.continue()
+    added.push(route.request().postDataJSON())
+    return route.fulfill(reply({ ...stored, repeated: 0 }))
+  })
+  const picker = page.getByRole('dialog', { name: /Add .+ to a playlist/ })
+  const search = picker.getByRole('searchbox', { name: 'Find a playlist' })
+  const dialog = page.getByRole('dialog', { name: 'Spotify track search' })
+
+  async function reviewMatch() {
+    await expect(search).toBeVisible()
+    await expect(
+      picker.getByText('This track has no Spotify recording to add.'),
+    ).toBeVisible()
+    await search.fill('morning comm')
+    await expect(picker.getByText('No playlist matches')).toBeVisible()
+    await expect(
+      picker.getByRole('button', { name: /Morning Commute/ }),
+    ).toHaveCount(0)
+    await search.fill('road trip')
+    await expect(
+      picker.getByRole('button', { name: /Road Trip/ }),
+    ).toBeVisible()
+    await picker.getByRole('button', { name: 'Match to Spotify' }).click()
+    await expect(picker).toBeHidden()
+    await expect(dialog).toBeVisible()
+    await dialog
+      .getByRole('button', {
+        name: `Review ${track.title}${track.albumName ? ` from ${track.albumName}` : ''}`,
+      })
+      .click()
+    await expect(
+      dialog.getByRole('button', { name: 'Confirm Spotify match' }),
+    ).toBeVisible()
+    expect(added).toEqual([])
+  }
+
+  async function addToSpotify() {
+    await expect(
+      picker.getByRole('region', { name: 'Spotify playlists' }),
+    ).toBeVisible()
+    await search.fill('morning comm')
+    await picker.getByRole('button', { name: /Morning Commute/ }).click()
+    await expect(
+      page.getByRole('link', { name: 'Open playlist' }),
+    ).toBeVisible()
+    expect(added).toEqual([{ playlistId: playlist.id, spotifyTrackId }])
+  }
+
+  return {
+    track,
+    picker,
+    dialog,
+    reviewMatch,
+    addToSpotify,
+    get matched() {
+      return matched
+    },
+    get browseTrack() {
+      return matched ? track : noRecording
+    },
+    restoreDetail() {
+      detailUnavailable = false
+    },
+  }
+}
+
+test('a track with no eligible recording offers library playlists from both detail actions', async ({
+  page,
+}) => {
+  const match = await prepareTrackPlaylistMatch(page)
+  const { track, dialog, reviewMatch } = match
+  await page.goto(`/tracks/${track.id}`)
+  const header = page.locator('.ds-detail-head')
+  const headerButton = header.getByRole('button', {
+    name: 'Add to playlist',
+    exact: true,
+  })
+  await headerButton.click()
+  await reviewMatch()
+  await dialog
+    .getByRole('button', { name: 'Close Spotify track search' })
+    .click()
+  await expect(dialog).toBeHidden()
+  expect(match.matched).toBe(false)
+  await header
+    .getByRole('button', { name: 'More actions', exact: true })
+    .click()
+  await page
+    .getByRole('menuitem', { name: 'Add to playlist…', exact: true })
+    .click()
+  await reviewMatch()
+  await dialog.getByRole('button', { name: 'Confirm Spotify match' }).click()
+  await expect(dialog).toBeHidden()
+  expect(match.matched).toBe(true)
+  await expect(page).toHaveURL(`${webOrigin}/tracks/${track.id}`)
+  await expect(
+    header.getByRole('button', { name: `Match ${track.title} to Spotify` }),
+  ).toHaveCount(0)
+  await headerButton.click()
+  await match.addToSpotify()
+})
+
+for (const entry of ['More menu', 'single selection']) {
+  test(`Tracks Browse recovers an ineligible recording from its ${entry}`, async ({
+    page,
+    isMobile,
+  }) => {
+    const match = await prepareTrackPlaylistMatch(
+      page,
+      entry === 'single selection',
+    )
+    const { track, dialog, reviewMatch } = match
+    const browsePage = BrowsePageSliceSchema(TrackListItemSchema)
+    await page.route('**/api/v1/tracks/browse-page?*', async (route) => {
+      const response = await route.fetch()
+      const { data } = await response.json()
+      const parsed = browsePage.parse(data)
+      await route.fulfill({
+        response,
+        json: {
+          statusCode: 200,
+          message: 'OK',
+          data: {
+            ...parsed,
+            items: parsed.items.map((item) =>
+              item.id === track.id ? match.browseTrack : item,
+            ),
+          },
+        },
+      })
+    })
+    await page.goto(
+      `/tracks?${new URLSearchParams({ view: 'table', groupRecordings: 'false', q: track.title })}`,
+    )
+    const row = page
+      .getByRole('table', { name: 'Tracks', exact: true })
+      .getByRole('row')
+      .filter({
+        has: page.locator(`[data-workspace-href="/tracks/${track.id}"]`),
+      })
+      .first()
+    const more = row.getByRole('button', {
+      name: `More actions for ${track.title}`,
+      exact: true,
+    })
+    const selection = page.locator('.ds-selection-footer')
+    const selectedAdd = selection.getByRole('button', {
+      name: 'Add to playlist',
+      exact: true,
+    })
+    if (entry === 'single selection') await row.getByRole('checkbox').check()
+    async function openPicker() {
+      if (entry === 'More menu') {
+        if (!isMobile) await row.hover()
+        await more.click()
+        await page
+          .getByRole('menuitem', { name: 'Add to playlist…', exact: true })
+          .click()
+      } else await selectedAdd.click()
+    }
+    await openPicker()
+    if (entry === 'single selection') {
+      await expect(
+        match.picker.getByText(
+          'Could not check this track’s Spotify recording.',
+        ),
+      ).toBeVisible()
+      await expect(
+        match.picker.getByText('Spotify playlists', { exact: true }),
+      ).toHaveCount(0)
+      await expect(
+        match.picker.getByRole('button', { name: /Road Trip/ }),
+      ).toBeVisible()
+      match.restoreDetail()
+      await match.picker
+        .getByRole('button', { name: 'Retry', exact: true })
+        .click()
+    }
+    await reviewMatch()
+    await dialog.getByRole('button', { name: 'Confirm Spotify match' }).click()
+    await expect(dialog).toBeHidden()
+    expect(match.matched).toBe(true)
+    await expect(entry === 'More menu' ? more : selectedAdd).toBeFocused()
+    if (entry === 'More menu') {
+      await expect(
+        row.getByRole('button', {
+          name: `Play ${track.title}: No Spotify recording is available.`,
+        }),
+      ).toHaveCount(0)
+      await expect(more).toBeFocused()
+    }
+    await openPicker()
+    await match.addToSpotify()
+  })
+}
 
 test('the track header asks before adding a track a Spotify playlist already holds', async ({
   page,

@@ -21,6 +21,7 @@ import type {
   LibraryPlaylistSummary,
   RecentPlaylists,
 } from '@repo/schemas/library-playlists'
+import type { TrackDetail } from '@repo/schemas/tracks'
 import {
   Button,
   ButtonFeedbackLabel,
@@ -59,6 +60,7 @@ import { invalidatePlaylists } from '@/utils/playlist-sync'
 import { fetchApiData } from '@/utils/api'
 import { useVirtualTable } from '@/hooks/useVirtualTable'
 import { useRecentPlaylists } from '@/hooks/useRecentPlaylists'
+import { trackDetailOptions } from '@/utils/detail-queries'
 import {
   addLibraryPlaylistEntries,
   additionResultText,
@@ -84,6 +86,8 @@ import {
   undoLibraryPlaylistAddition,
   type PlaylistSubject,
 } from '@/utils/library-playlists'
+import { playedSpotifyTrackId } from '@/utils/playback-catalog'
+import { canMatchTrackToSpotify } from './track-spotify-match-action'
 
 const PAGE_SIZE = 25
 /** Row heights of the list: a menu item, and a sheet's touch-height item. */
@@ -92,6 +96,12 @@ const TOUCH_ROW_HEIGHT = 40
 const phone = '(max-width: 700px)'
 
 export type PlaylistDestination = RecentPlaylists['items'][number]
+
+export type PlaylistPickerPlayback = Omit<TrackPlayback, 'spotifyTrackId'> & {
+  /** Null when the loaded track has no Spotify recording its Play can use. */
+  spotifyTrackId?: string | null
+  onMatchSpotifyTrack?: () => void
+}
 
 /** Row menus and the selection bar share the current writable destination. */
 export const FirstPlaylistContext = createContext<
@@ -117,6 +127,7 @@ type Addition = {
 type BrowseSubject = Pick<PlaylistSubject, 'library' | 'count'> & {
   resolve: (signal: AbortSignal) => Promise<string[]>
   complete: BrowseSelection['complete']
+  matchTrack?: (track: TrackDetail) => void
 }
 
 /**
@@ -144,7 +155,8 @@ export function LibraryPlaylistPicker({
   spotifyItemId,
   spotifyTrackId,
   similar,
-}: TrackPlayback & {
+  onMatchSpotifyTrack,
+}: PlaylistPickerPlayback & {
   id?: string
   subject: PlaylistSubject | BrowseSubject
   /**
@@ -234,6 +246,7 @@ export function LibraryPlaylistPicker({
             playlistEntryKey={playlistEntryKey}
             spotifyTrackId={spotifyTrackId}
             similar={similar}
+            onMatchSpotifyTrack={onMatchSpotifyTrack}
           />
         ))}
     </div>,
@@ -311,6 +324,7 @@ function BrowsePickerContent({
   browse,
   ...content
 }: Omit<PickerContentProps, 'subject'> & { browse: BrowseSubject }) {
+  const { apiBaseUrl } = useConfig()
   const instance = useId()
   const reviewed = useQuery({
     queryKey: ['playlist-selection', instance],
@@ -320,10 +334,18 @@ function BrowsePickerContent({
     refetchOnWindowFocus: false,
   })
   const ids = reviewed.data
+  const trackId =
+    browse.library === 'tracks' && ids?.length === 1 ? ids[0] : undefined
+  const track = useQuery({
+    ...trackDetailOptions(apiBaseUrl, trackId ?? ''),
+    enabled: trackId !== undefined,
+    retry: false,
+    refetchOnWindowFocus: false,
+  })
   const single = useBrowseSelectionIdentities(
     browse.library,
     ids?.length === 1 ? ids : [],
-    ids?.length === 1,
+    ids?.length === 1 && (trackId === undefined || track.isError),
   )
   if (!ids?.length)
     return (
@@ -351,11 +373,57 @@ function BrowsePickerContent({
         )}
       </>
     )
+  const loadedTrack = trackId ? track.data : undefined
+  const subject = selectionSubject(
+    browse.library,
+    ids,
+    trackId && loadedTrack
+      ? [{ id: trackId, title: loadedTrack.title }]
+      : (single.data?.items ?? []),
+  )
+  if (trackId && (track.isFetching || track.isPending || track.isError))
+    return (
+      <PickerContent
+        {...content}
+        browse={browse}
+        subject={subject}
+        recordingNotice={
+          track.isError && !track.isFetching ? (
+            <Notice
+              tone="danger"
+              action={
+                <ReadButton size="xs" read={() => track.refetch()}>
+                  Retry
+                </ReadButton>
+              }
+            >
+              Could not check this track’s Spotify recording.
+            </Notice>
+          ) : (
+            <Notice>Checking Spotify recording…</Notice>
+          )
+        }
+      />
+    )
+  const matchTrack = browse.matchTrack
   return (
     <ResolvedPickerContent
       {...content}
       browse={browse}
-      subject={selectionSubject(browse.library, ids, single.data?.items ?? [])}
+      subject={subject}
+      spotifyTrackId={
+        loadedTrack ? (playedSpotifyTrackId(loadedTrack) ?? null) : undefined
+      }
+      onMatchSpotifyTrack={
+        loadedTrack &&
+        matchTrack &&
+        canMatchTrackToSpotify(
+          loadedTrack,
+          Boolean(loadedTrack.spotifyAlternate),
+        )
+          ? () => matchTrack(loadedTrack)
+          : undefined
+      }
     />
   )
 }
@@ -365,15 +433,42 @@ function ResolvedPickerContent({
   playlistEntryKey,
   spotifyTrackId,
   similar,
+  onMatchSpotifyTrack,
   ...content
 }: PickerContentProps &
-  TrackPlayback & {
+  PlaylistPickerPlayback & {
     spotifyItemId?: string
     playlistEntryKey?: string
   }) {
   const { subject } = content
   const itemId = singleItemId(subject)
   const mediaType = libraryDetailKinds[subject.library]
+  if (spotifyTrackId === null)
+    return (
+      <PickerContent
+        {...content}
+        recordingNotice={
+          <Notice
+            action={
+              onMatchSpotifyTrack && (
+                <Button
+                  size="xs"
+                  aria-haspopup="dialog"
+                  onClick={() => {
+                    content.close()
+                    onMatchSpotifyTrack()
+                  }}
+                >
+                  Match to Spotify
+                </Button>
+              )
+            }
+          >
+            This track has no Spotify recording to add.
+          </Notice>
+        }
+      />
+    )
   const destinationItem = spotifyItemId ?? itemId ?? playlistEntryKey
   const tracks =
     mediaType === 'track' &&
@@ -495,8 +590,10 @@ function PickerContent({
   onAdded,
   spotify,
   spotifyOnly = false,
+  recordingNotice,
 }: PickerContentProps & {
   spotifyOnly?: boolean
+  recordingNotice?: ReactNode
   spotify?: {
     mediaType: 'album' | 'track'
     control: ReturnType<typeof useAddToPlaylist>
@@ -814,6 +911,7 @@ function PickerContent({
       search={search}
       onSearch={setSearch}
     >
+      {recordingNotice}
       {browse &&
         browse.count !== subject.count &&
         'ids' in subject.selection && (
