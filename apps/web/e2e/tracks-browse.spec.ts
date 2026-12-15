@@ -112,31 +112,35 @@ test('Tracks heard shows the album and artist totals in Listening', async ({
   ).toBe(true)
 })
 
+function syntheticTrack(index: number) {
+  return TrackListItemSchema.parse({
+    id: `synthetic-${index}`,
+    mediaType: 'track',
+    title: `Synthetic ${String(index).padStart(3, '0')}`,
+    artworkUrl: null,
+    releaseDate: null,
+    artists: [],
+    albumName: null,
+    album: null,
+    albumLinkStrategy: null,
+    albumTags: [],
+    playlists: [],
+    durationSec: null,
+    dateAdded: '2026-09-28T09:00:00.000Z',
+    spotifyTrackId: null,
+    spotifyMatch: 'unmatched',
+    spotifyUrl: null,
+    isrc: null,
+    scrobbles: index === 100 ? 28 : 7,
+    lastListenedAt: null,
+  })
+}
+
 test('Share compares tracks across pages and keeps the filtered recording groups', async ({
   page,
 }) => {
   const tracks = Array.from({ length: 101 }, (_, index) =>
-    TrackListItemSchema.parse({
-      id: `synthetic-${index}`,
-      mediaType: 'track',
-      title: `Synthetic ${String(index).padStart(3, '0')}`,
-      artworkUrl: null,
-      releaseDate: null,
-      artists: [],
-      albumName: null,
-      album: null,
-      albumLinkStrategy: null,
-      albumTags: [],
-      playlists: [],
-      durationSec: null,
-      dateAdded: '2026-09-28T09:00:00.000Z',
-      spotifyTrackId: null,
-      spotifyMatch: 'unmatched',
-      spotifyUrl: null,
-      isrc: null,
-      scrobbles: index === 100 ? 28 : 7,
-      lastListenedAt: null,
-    }),
+    syntheticTrack(index),
   )
   const maxima: URLSearchParams[] = []
   await page.route('**/api/v1/tracks/browse-count?*', (route) =>
@@ -932,12 +936,35 @@ test('Outside Tracks confirms selected admissions and retries only failed record
 test('Outside Tracks keeps the selection when the playlist limit is exceeded', async ({
   page,
 }) => {
+  // A short final page supplies the exact count even before browse-count.
+  // Both endpoints must describe the same large result.
+  const total = 10_001
+  await page.route('**/api/v1/tracks/browse-page?*', (route) => {
+    const params = new URL(route.request().url()).searchParams
+    const size = Number(params.get('size'))
+    const number = Number(params.get('page'))
+    const start = (number - 1) * size
+    const items = Array.from(
+      { length: Math.min(size, total - start) },
+      (_, index) => ({
+        ...syntheticTrack(start + index),
+        inLibrary: false,
+      }),
+    )
+    return route.fulfill({
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: { page: number, size, items, hasMore: start + size < total },
+      },
+    })
+  })
   await page.route('**/api/v1/tracks/browse-count?*', (route) =>
     route.fulfill({
       json: {
         statusCode: 200,
         message: 'OK',
-        data: { totalCount: 10_001, unfilteredCount: 10_001 },
+        data: { totalCount: total, unfilteredCount: total },
       },
     }),
   )
@@ -951,9 +978,13 @@ test('Outside Tracks keeps the selection when the playlist limit is exceeded', a
   await page.goto(
     '/tracks?view=table&libraryScope=outside&groupRecordings=false',
   )
+  await expect(browseRow(page, 1)).toBeVisible()
   await page
     .getByRole('button', { name: 'Select all matching', exact: true })
     .click()
+  await expect(
+    page.getByRole('button', { name: '10,001 selected', exact: true }),
+  ).toBeVisible()
   await page
     .getByRole('button', { name: 'Add to playlist', exact: true })
     .click()
