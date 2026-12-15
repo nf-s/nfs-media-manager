@@ -22,10 +22,23 @@ window.CK = (() => {
     const src = `${file}?frame=${encodeURIComponent(id)}`
     return `<figure class="c-figure" data-kind="${kind}" style="--c-w:${w}px;--c-h:${h}px;--c-box-w:${w}px;--c-box-h:${h}px" data-w="${w}" data-h="${h}"><div class="c-scroll-x"><div class="c-box"><iframe src="${src}" title="${D.esc(id)}"></iframe></div></div><figcaption><span>${caption} · ${w}px</span><a href="${src}" target="_blank" rel="noopener">Open alone</a></figcaption></figure>`
   }
+  /* DS.shell ends its rail with a single Account item. The app's rail foot
+     is Refresh, Show player, then User and Sign out (app-shell.tsx). A frame
+     whose shell still has the Account foot gets the app's; a page that has
+     already put its own foot in place keeps it. */
+  const SHELL_FOOT = `<div class="ds-rail-foot">${D.navItem({ label: 'Account', icon: 'user' })}</div>`
+  const railFoot = () =>
+    `<div class="ds-rail-foot c-rail-foot">${D.btn('Refresh', { icon: 'refresh', variant: 'ghost', title: 'Refresh cached data' })}${D.btn('Player', { icon: 'play', size: 'md', title: 'Show player' })}<div class="c-rail-user">${D.btn('User', { icon: 'user', variant: 'ghost', title: 'User' })}${D.btn('Sign out', { size: 'md' })}</div></div>`
+
   function frame(id, kind, html, caption, o = {}) {
     const [w, h] = [o.w || SIZES[kind][0], o.h || SIZES[kind][1]]
     if (frames.has(id)) throw new Error(`Frame id used twice: ${id}`)
-    frames.set(id, { kind, html, w, h })
+    frames.set(id, {
+      kind,
+      html: html.replaceAll(SHELL_FOOT, railFoot()),
+      w,
+      h,
+    })
     return figure(id, kind, w, h, caption)
   }
 
@@ -89,7 +102,8 @@ window.CK = (() => {
     return `<div class="c-phone">${tabs}${o.top ?? phoneTop(o)}<div class="c-panel">${o.body}</div>${phoneNav(o)}${o.after || ''}</div>`
   }
 
-  /* The app's desktop screen: DS.shell(o) filling the frame. o.inspector:
+  /* The app's desktop screen: DS.shell(o) filling the frame, with the app's
+     rail foot once it is registered with CK.frame. o.inspector:
      an open detail drawer (DS.inspector markup) over the right side. */
   const appDesktop = (o) =>
     `<div class="c-desktop">${D.shell(o)}${o.inspector || ''}</div>`

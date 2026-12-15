@@ -250,7 +250,14 @@
 
       /* Phone: Search tab, All libraries, no library pages in the bar */
       const phoneTop = `<div class="c-top">${D.select(['All libraries'], { label: 'Library' })}<span class="c-top-end">${btn('', { icon: 'refresh', variant: 'ghost', aria: 'Refresh data' })}${btn('', { icon: 'user', variant: 'ghost', aria: 'Account' })}${btn('Sign out')}</span></div>`
-      const mini = `<div class="x-mini">${D.artBox({ kind: 'album', seed: 1 })}<div class="ds-row-main"><a class="ds-row-title" href="#">Conservatory</a><span class="ds-row-by">The Lowlands</span></div>${btn('', { icon: 'pause', variant: 'primary', aria: 'Pause' })}</div>`
+      /* The track playing in every frame: a Similar track from the Explore
+         radio on Harbour Lights (S.explore), the same in dock and mini-player */
+      const PLAYING = {
+        title: 'Conservatory',
+        by: 'The Lowlands',
+        art: D.artBox({ kind: 'album', seed: 6 }),
+      }
+      const mini = `<div class="x-mini">${PLAYING.art}<div class="ds-row-main"><a class="ds-row-title" href="#">${PLAYING.title}</a><span class="ds-row-by">${PLAYING.by}</span></div>${btn('', { icon: 'pause', variant: 'primary', aria: 'Pause' })}</div>`
       function phone(body, o = {}) {
         const html = CK.appPhone({
           tabs: D.workspaceTabs([{ label: 'Search', glyph: 'search' }], 0),
@@ -272,8 +279,9 @@
           nav: [],
           main: '@@main@@',
         })
-          .replaceAll('Sodium Glow', 'Conservatory')
-          .replace('Mira Kestrel', 'The Lowlands')
+          .replace(D.artBox(D.data.ALBUMS[0]), PLAYING.art)
+          .replaceAll('Sodium Glow', PLAYING.title)
+          .replace('Mira Kestrel', PLAYING.by)
           .replace(
             '@@main@@',
             `<div class="ds-main-scroll">${column(body)}</div>`,
@@ -293,7 +301,7 @@
         'now-desktop',
         'desktop',
         desktop(nowBody(false)),
-        '<b>Now</b> Desktop: the dock plays from Explore; the page does not say so',
+        '<b>Now</b> Desktop: the dock plays Conservatory from Explore on Harbour Lights; the page does not say so',
       )
 
       /* Concept A: a Recently played from section above Recently opened */
@@ -432,7 +440,7 @@
               g.rules([
                 `The root page redirects to <code>startPageHref</code>, which is <code>/search</code> (${where('apps/web/app/page.tsx', '6-9')}, ${where('apps/web/utils/workspace-tab-destination.ts', '3-4')}); New tab opens it too. ${where('apps/web/utils/media-scope.ts', '105-108')} <code>isStartPath</code> makes the rail show All libraries and only System there (${where('apps/web/components/app-navigation.tsx', '287-291')}).`,
                 `At an empty field Search shows Recently opened alone, or nothing when it is empty (${where('apps/web/components/resource-search.tsx', '168-190')}).`,
-                `The playback session keeps one source: <code>SavedPlayback.source</code> with its <code>descriptor</code>, <code>label</code> and <code>href</code> (${where('packages/schemas/src/playback.ts', '177-235, 353')}). It is replaced when another source starts and cleared by <code>clearSource</code> (${where('apps/web/utils/playback-engine.ts', '1322-1330')}). The server holds it per account in a Durable Object, or in process memory on the Node runtime (${where('apps/server/src/services/playback-session-store.ts', '128-129')}). No list of earlier sources exists.`,
+                `The playback session keeps one source: <code>SavedPlayback.source</code> with its <code>descriptor</code>, <code>label</code> and <code>href</code> (${where('packages/schemas/src/playback.ts', '177-235, 353')}). It is replaced when another source starts and cleared by <code>clearSource</code> (${where('apps/web/utils/playback-engine.ts', '1322-1330')}). The server holds it per account in a Durable Object, or in process memory on the Node runtime (Durable Object: ${where('apps/server/src/cloudflare/playback-session-store.ts', '150-154')}; in process: ${where('apps/server/src/services/playback-session-store.ts', '128-134')}). No list of earlier sources exists.`,
                 `Explore's Play as radio saves the label <code>Explore</code> and the track's Similar tab in Explore mode as the href (${where('apps/web/components/similar-items.tsx', '2386-2391')}); a Similar row saves <code>Similar tracks</code> (${where('apps/web/utils/playback-source.ts', '437-460')}). The seed track's ID is in the descriptor; its title is not stored.`,
                 `Album sources save the album title and its tracks, not its ID (${where('apps/web/utils/playback-source.ts', '408-434')}); playlists save the name (${where('apps/web/components/playlist-detail.tsx', '266-271')}); Browse saves <code>Albums</code>, <code>Album ratings</code> or <code>Tracks</code> with the query string (${where('apps/web/components/media-browser.tsx', '1320-1332')}, ${where('apps/web/components/track-browser.tsx', '1455-1460')}). There is no artist or search kind: an artist's tracks play as a Tracks source, and Search plays each result alone (${where('apps/web/components/resource-search-row.tsx', '99-112')}). Mixes play in their own player, whose queue is kept in session storage for the tab only (${where('apps/web/utils/mix-queue.ts', '55-79')}).`,
                 `The playback timeline records each start's source kind and, for Similar, the seed item ID, without a name or link, for seven days and 500 events (${where('packages/schemas/src/playback-diagnostics.ts', '61-77')}, ${where('apps/server/src/services/playback-diagnostics.ts', '7')}). It is diagnostics, not a list to show.`,

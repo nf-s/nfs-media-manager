@@ -75,6 +75,29 @@
       .x-strip > .ds-tabs {
         position: relative;
       }
+      /* Similar spans the drawer's inset, as the app's Similar list does */
+      .x-embed {
+        margin-inline: calc(var(--ds-gutter) * -1);
+      }
+      /* At least two columns in a phone sheet (fewestGridColumns, media-grid.ts) */
+      .c-phone .x-embed > .ds-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      /* The Edit panel's layout: packages/ui/src/styles/detail.css .dtl-form */
+      .x-form {
+        display: grid;
+        gap: var(--ds-6);
+        margin: var(--ds-6) 0;
+      }
+      .x-form-grid {
+        display: grid;
+        grid-template-columns: repeat(
+          auto-fill,
+          minmax(calc(var(--ds-9) * 7), 1fr)
+        );
+        gap: var(--ds-5) var(--ds-6);
+      }
+
       .x-strip .ds-tab[data-x-focus] {
         outline: var(--ds-1) solid var(--ds-accent);
         outline-offset: calc(var(--ds-1) * -1);
@@ -269,6 +292,48 @@
         )}</div>`,
         { flush: true },
       )
+      /* Similar: the album's list from its lists, as the app draws it
+         (Albums Browse toolbar, the source switch, the card grid). */
+      const similarAlbum = (title, by, year, seed, lists) =>
+        D.card(
+          { kind: 'album', seed, title, by },
+          {
+            meta: [`<span>${year}</span>`, '<span>In library</span>'],
+            meter: `<span class="ds-pills">${D.pill(`${lists} shared lists`, { static: true, sources: true })}</span>`,
+          },
+        )
+      const similarPanel =
+        '<div class="x-embed">' +
+        D.toolbar({
+          placeholder: 'Search',
+          sort: ['Similarity'],
+          dir: 'up',
+          view: 0,
+          short: true,
+        }) +
+        `<div class="ds-filterline"><span class="ds-toolbar-count">24 from lists</span>${D.seg(['TIDAL', 'Lists'], 1, { label: 'Similar albums from' })}${btn('', { icon: 'refresh', size: 'xs', variant: 'ghost', aria: 'Rank again', title: 'Rank again · ranked 20 Nov 2026' })}</div>` +
+        `<div class="ds-grid">${[
+          similarAlbum('Quiet Machinery', 'Tessaly Ord', 2022, 5, 6),
+          similarAlbum('Salt Maps', 'Ferro & Vane', 2020, 4, 3),
+        ].join('')}</div></div>`
+      /* Edit: the album form (EditMedia in media-detail.tsx) */
+      const field = (label, type, value = '') =>
+        `<label class="ds-field"><span class="ds-label">${label}</span><input class="ds-input" data-size="md" type="${type}" value="${D.esc(value)}" /></label>`
+      const editPanel = `<form class="x-form"><div class="x-form-grid">${[
+        field('Title', 'text', 'Harbour Lights'),
+        field('Original title', 'text'),
+        field('Artwork URL', 'url'),
+        field('Source', 'text'),
+        field('Release date', 'date', '2019-03-08'),
+        field('Stored date added', 'date', '2021-06-14'),
+        field('Duration (seconds)', 'number', '2538'),
+        field('Spotify URL', 'url'),
+      ].join(
+        '',
+      )}</div><p class="ds-help">An earlier first Last.fm scrobble is used for Added in the library. The stored date is kept.</p><div class="ds-actions">${btn('Save changes', { variant: 'primary', size: 'md' })}</div></form>`
+      /* The panel for the selected album tab */
+      const albumPanel = (selected) =>
+        ({ 2: similarPanel, 5: editPanel })[selected] || tracks
 
       /* A tab strip. kind: 'now' (the shared row as it is), 'edge' (A),
          'menu' (B), 'fade' (C). o.scroll: 'end' | 'center' | 'nearest';
@@ -351,7 +416,10 @@
         })
       }
       const albumPhone = (kind, selected, o = {}) =>
-        phoneSheet({ strip: strip(kind, ALBUM_TABS, selected, o) })
+        phoneSheet({
+          strip: strip(kind, ALBUM_TABS, selected, o),
+          panel: albumPanel(selected),
+        })
       const artistPhone = (kind, selected, o = {}) =>
         phoneSheet({
           subject: 'artist',
@@ -364,7 +432,7 @@
         const drawer = D.inspector({
           crumbs: ['Albums', 'Harbour Lights'],
           head: albumHead(false),
-          body: strip(kind, ALBUM_TABS, selected, o) + tracks,
+          body: strip(kind, ALBUM_TABS, selected, o) + albumPanel(selected),
         })
         return CK.appDesktop({
           library: 'Albums',

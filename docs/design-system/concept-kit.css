@@ -163,10 +163,31 @@ body.c-frame-body {
 .c-desktop > .ds-shell {
   height: 100%;
 }
+/* Above the dock: its 56px, its top margin and the shell's bottom padding
+   (72px) come to the same as a touch height and --ds-9. */
 .c-desktop > .ds-inspector {
   position: absolute;
   top: var(--ds-4);
   right: 0;
-  bottom: calc(var(--ds-dock, 72px) + var(--ds-4));
+  bottom: calc(var(--ds-h-touch) + var(--ds-9) + var(--ds-4));
   z-index: 5;
+}
+
+/* The app's rail foot (app-shell.tsx, legacy.css and shell.css .rail-foot):
+   Refresh and Player on the first line, then User and Sign out sharing the
+   next. */
+.ds-rail-foot.c-rail-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ds-1);
+}
+.c-rail-user {
+  display: flex;
+  flex: 1 0 100%;
+  gap: var(--ds-1);
+}
+.c-rail-user > .ds-btn {
+  flex: 1;
 }

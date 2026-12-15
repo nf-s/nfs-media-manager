@@ -29,9 +29,8 @@
     -->
     <style>
       /* The app's layout, as it is today: the System tabs above the page on
-         a phone (shell.css .shell-section-tabs), the notices above the
-         table (providers.css .providers-notices) and the rail foot
-         (Refresh, then the user and Sign out). */
+         a phone (shell.css .shell-section-tabs) and the notices above the
+         table (providers.css .providers-notices). */
       .x-section-tabs {
         flex: none;
         margin: 0 var(--ds-gutter);
@@ -40,15 +39,6 @@
         display: grid;
         gap: var(--ds-3);
         padding: 0 var(--ds-gutter) var(--ds-4);
-      }
-      .x-foot {
-        display: flex;
-        align-items: center;
-        gap: var(--ds-2);
-      }
-      .x-foot > .ds-nav-item {
-        flex: 1;
-        min-width: 0;
       }
 
       /* Concept A: the reason under the provider's name takes the tone of
@@ -590,10 +580,6 @@
           .replace(
             `<span>Providers</span>${count(3, 'attention')}`,
             `<span>Providers</span>${looks ? count(looks, 'attention') : ''}`,
-          )
-          .replace(
-            `<div class="ds-rail-foot">${D.navItem({ label: 'Account', icon: 'user' })}</div>`,
-            `<div class="ds-rail-foot">${D.navItem({ label: 'Refresh', icon: 'refresh' })}<div class="x-foot">${D.navItem({ label: 'User', icon: 'user' })}${btn('Sign out')}</div></div>`,
           )
       }
       const SYSTEM_TABS = [

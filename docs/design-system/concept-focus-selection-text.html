@@ -220,7 +220,9 @@
         background: var(--ds-selected);
         box-shadow: inset var(--ds-1) 0 0 var(--ds-accent);
       }
-      .x-a .ds-card[aria-selected='true'] .ds-art {
+      /* The fill and edge replace the selected ring; a focused card keeps
+         the focus ring on top of them. */
+      .x-a .ds-card[aria-selected='true'] .ds-art:not(.x-focus) {
         outline: none;
       }
 
@@ -296,9 +298,47 @@
         size: 'xs',
       })
 
-      /* Tracks Browse table: the app's default columns */
+      /* Tracks Browse table: the app's default columns, with enough rows
+         to run past the bottom of every frame */
+      const MORE = [
+        ['Tidewater', 0, '4:02', 33, '30 Mar 2026', ['Kitchen']],
+        ['Glass Harbour', 1, '3:39', 44, '21 Mar 2026', []],
+        ['Low Orbit', 2, '5:08', 29, '9 Mar 2026', ['Late shift']],
+        ['Cold Frame', 3, '3:17', 15, '28 Feb 2026', ['Sunday slow']],
+        [
+          'Night Ferry',
+          4,
+          '4:46',
+          57,
+          '14 Feb 2026',
+          ['Late shift', 'Kitchen'],
+        ],
+        ['Signal Box', 5, '2:58', 12, '2 Feb 2026', []],
+        ['Lantern Street', 6, '4:15', 40, '19 Jan 2026', ['Kitchen']],
+        ['Saltmarsh', 7, '6:21', 23, '5 Jan 2026', ['Sunday slow']],
+        ['Undertow', 8, '3:44', 36, '18 Dec 2025', ['Late shift']],
+        ['Fieldnotes', 9, '4:33', 18, '2 Dec 2025', []],
+        ['Copper Line', 10, '3:21', 27, '20 Nov 2025', ['Kitchen']],
+        ['Pale Engine', 11, '5:52', 31, '7 Nov 2025', ['Late shift']],
+        ['Weathervane', 0, '3:36', 22, '25 Oct 2025', ['Sunday slow']],
+      ].map(([title, a, duration, plays, added, playlists]) => {
+        const album = D.data.ALBUMS[a]
+        return {
+          kind: 'track',
+          seed: a,
+          title,
+          by: album.by,
+          album: album.title,
+          duration,
+          plays,
+          added,
+          playlists,
+          tags: album.tags.slice(0, 2),
+        }
+      })
+      const ROWS = [...T, ...MORE]
       const SELECTED = new Set([1, 2])
-      const most = Math.max(...T.map((t) => t.plays))
+      const most = Math.max(...ROWS.map((t) => t.plays))
       const COLS = [
         D.checkCol((r, i) => SELECTED.has(i)),
         { h: 'Title', sort: '', c: (r) => D.idCell(r) },
@@ -321,7 +361,7 @@
         },
       ]
       const tracksTable = () =>
-        `<div class="ds-table-wrap">${D.table(COLS, T, {
+        `<div class="ds-table-wrap">${D.table(COLS, ROWS, {
           label: 'Tracks',
           row: (r, i) => ({
             'aria-selected': SELECTED.has(i) ? 'true' : undefined,
@@ -331,7 +371,7 @@
       /* The selection bar (browse-selection.tsx), keyboard focus on
          Add to playlist */
       const selectBar = (o = {}) =>
-        `<div class="ds-selection-footer"><div class="ds-selectbar">${btn('2 selected', { title: 'Inspect selected rows and IDs' })}${btn('Select range')}${btn('Select all 11 matching', { cls: 'ds-selectbar-offer' })}<span class="ds-actions ds-selection-actions">${btn('Scrape…', { icon: 'refresh' })}${btn('Add to playlist', { cls: o.focus === false ? '' : 'x-focus' })}${btn('Merge', { variant: 'primary' })}${btn('', { icon: 'x', aria: 'Clear selection', title: 'Clear selection' })}</span></div></div>`
+        `<div class="ds-selection-footer"><div class="ds-selectbar">${btn('2 selected', { title: 'Inspect selected rows and IDs' })}${btn('Select range')}${btn('Select all 24 matching', { cls: 'ds-selectbar-offer' })}<span class="ds-actions ds-selection-actions">${btn('Scrape…', { icon: 'refresh' })}${btn('Add to playlist', { cls: o.focus === false ? '' : 'x-focus' })}${btn('Merge', { variant: 'primary' })}${btn('', { icon: 'x', aria: 'Clear selection', title: 'Clear selection' })}</span></div></div>`
 
       const toolbar = (phone) =>
         D.toolbar({
@@ -345,7 +385,7 @@
             : '',
           filterCount: 3,
           short: phone,
-          count: '11 of 1,024 tracks',
+          count: '24 of 1,024 tracks',
         })
           .replace(
             'class="ds-toolbar"',
@@ -618,7 +658,7 @@
         'a-phone',
         'phone',
         tracksPhone('a'),
-        '<b>Concept A</b> White ring on Add to playlist; minus on Excluded; slate bar under Browse',
+        '<b>Concept A</b> White ring on Add to playlist; plus on Required; slate bar under Browse',
       )
       const aDesktop = CK.frame(
         'a-desktop',
@@ -639,7 +679,7 @@
         'b-phone',
         'phone',
         tracksPhone('b'),
-        '<b>Concept B</b> As A; filter pills, Clear all and counts at 12px',
+        '<b>Concept B</b> As A; filter pills and the Filters count at 12px',
       )
       const bDesktop = CK.frame(
         'b-desktop',
@@ -713,7 +753,7 @@
               bDesktop +
               bStates +
               CK.trade(
-                'Everything in A, and pill text, counts, job labels and xs actions at 12px. Measured in these frames: rows stay 32px and the same 11 (desktop) and 10 (phone) rows show; a two-pill Playlists cell grows from 141 to 149px.',
+                'Everything in A, and pill text, counts, job labels and xs actions at 12px. Measured in these frames: rows stay 32px, and in Now, A and B alike 16 whole rows show at desktop width and 10 on a phone (10 at 360px too); a two-pill Playlists cell grows from 141 to 149px.',
                 'Rail filter chips are cut sooner (Required shows 116 of 146px, Excluded 116 of 164px); the phone filter line grows from 749 to 798px of swiping; xs buttons grow 4 to 10px (Save as smart playlist 148 to 158px); the default and md pills then share a text size.',
               ),
           },
@@ -772,7 +812,7 @@
             title: 'Recommendation',
             body: g.note(
               'Recommended',
-              'Concept B, because in the populated table the larger values cost no rows (32px rows, the same 11 visible on desktop and 10 on a phone) and only about 8px on a two-pill cell, while they lift text the review found doing primary work at 11px; this keeps every part of the plan’s starting recommendation and, having made the comparison the plan asked for, adds the size step. The owner decides.',
+              'Concept B, because in the populated table the larger values cost no rows (32px rows; 16 whole rows visible at desktop width and 10 on a phone in Now, A and B alike) and only about 8px on a two-pill cell, while they lift text the review found doing primary work at 11px; this keeps every part of the plan’s starting recommendation and, having made the comparison the plan asked for, adds the size step. The owner decides.',
             ),
           },
         ],
