@@ -630,4 +630,14 @@ it('keeps each title paired with its artist through a merged name and a shared c
     lastfmSuggestion(lastfmArtist(3), lastfmTitle(1), 1, 2),
   ])
   expect(candidates.map(({ id }) => id)).toEqual([`lib-lastfm-${pad(0)}`])
+
+  const repeated = await lastfmNameCandidates(fixture, [
+    lastfmSuggestion('The Fjørds', lastfmTitle(0), 0, 1),
+    lastfmSuggestion(lastfmArtist(0), lastfmTitle(1), 1, 2),
+    lastfmSuggestion(lastfmArtist(0), lastfmTitle(0), 0, 3),
+  ])
+  expect(repeated.map(({ id }) => id).sort()).toEqual([
+    `lib-lastfm-${pad(0)}`,
+    `lib-lastfm-${pad(1)}`,
+  ])
 })

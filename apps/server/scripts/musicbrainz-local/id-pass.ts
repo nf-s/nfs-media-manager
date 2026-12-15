@@ -21,6 +21,7 @@ import { openMusicBrainzIdPassSession } from '@/services/musicbrainz-id-pass/tas
 
 const usage = `Usage: pnpm --filter @repo/server musicbrainz-local:id-pass <command> [options]
   plan [--report <file>]          dry run: reads the library, writes nothing, creates no jobs
+                                  nativeColumns counts proposed fills before ownership checks
   apply --run <id>                one job per window until each kind is done; stops at a failed job
   status --run <id>               the run's jobs, evidence rows and working IDs
   revert --run <id> [--confirm]   removes the run; without --confirm, counts what it would remove

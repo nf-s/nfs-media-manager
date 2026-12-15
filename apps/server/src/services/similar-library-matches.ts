@@ -1112,7 +1112,9 @@ export async function lastfmNameCandidates(
       select distinct r.artist as artist_key, r.title as title_key
       from jsonb_to_recordset(${JSON.stringify(wanted)}::jsonb) r(artist text, title text)
     ), credited as materialized (
-      select distinct coalesce(a.merged_into_id, a.id) as id, w.title_key
+      -- Walk each artist's credits once even when several titles were suggested.
+      select coalesce(a.merged_into_id, a.id) as id,
+        array_agg(distinct w.title_key) as prefixes
       from wanted w
       join artist a on ${albumSeriesCreditKey(sql`a.name`)} = w.artist_key
       where w.artist_key <> '' and w.title_key <> ''
@@ -1120,12 +1122,13 @@ export async function lastfmNameCandidates(
         -- index for the batch while the join keeps each title with its artist.
         and ${albumSeriesCreditKey(sql`a.name`)} = any(array(
           select distinct artist_key from wanted))
+      group by coalesce(a.merged_into_id, a.id)
     ), found as materialized (
       select distinct c.media_item_id as id
       from credited x
       join media_credit c on c.artist_id = x.id and c.role = 'artist'
       join media_item m on m.id = c.media_item_id and m.media_type = 'track'
-      where starts_with(${albumSeriesCreditKey(sql`m.title`)}, x.title_key)
+      where ${albumSeriesCreditKey(sql`m.title`)} ^@ any(x.prefixes)
     )
     select ${candidateColumns}
     from found f join media_item m on m.id = f.id ${candidateJoins}
