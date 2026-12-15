@@ -605,8 +605,73 @@
       `<input type="checkbox" class="ds-check" aria-label="Select row"${isChecked && isChecked(r, i) ? ' checked' : ''} />`,
   })
 
+  /* o.thumb: false leaves the artwork out; 'slot' keeps its place empty
+     (ds-thumb-slot), so the title lines up under titles that have one. */
+  const THUMB_SLOT = '<span class="ds-thumb-slot" aria-hidden="true"></span>'
   function idCell(item, o = {}) {
-    return `<span class="ds-cell-id">${o.thumb === false ? '' : thumb(item)}<a class="ds-cell-title" href="#">${esc(item.title)}</a>${itemPlay(item, 'row', o)}</span>`
+    const lead =
+      o.thumb === false ? '' : o.thumb === 'slot' ? THUMB_SLOT : thumb(item)
+    return `<span class="ds-cell-id">${lead}<a class="ds-cell-title" href="#">${esc(item.title)}</a>${itemPlay(item, 'row', o)}</span>`
+  }
+
+  /* An album's own tracklist (its Overview's Tracks): selection, #, Title,
+     Artists on a compilation (o.compilation), Duration, Scrobbles, Share, at
+     the app's widths. A row whose cover is the album's (album.seed) leaves
+     it out; while another row shows a cover it keeps an empty slot, and with
+     no cover in the list the Title column is 32px narrower. o.phone: the
+     phone sheet (Title 248px, Play and More only). o.row: row attributes. */
+  const coverRepeats = (album, r) => r.seed === album.seed
+  function albumTrackTable(album, rows, o = {}) {
+    const covers = rows.some((r) => !coverRepeats(album, r))
+    const most = Math.max(...rows.map((r) => r.plays))
+    const title = (r) => {
+      const cell = idCell(r, {
+        thumb: !covers ? false : coverRepeats(album, r) ? 'slot' : undefined,
+        playing: o.playing === r.n,
+      })
+      return o.phone
+        ? cell.replace(
+            /<button type="button" data-row-secondary="" aria-label="Add to queue">[\s\S]*?<\/button>/,
+            '',
+          )
+        : cell
+    }
+    const cols = [
+      checkCol(null, { sticky: true }),
+      {
+        h: '#',
+        w: 56,
+        end: true,
+        sort: 'ascending',
+        sticky: 36,
+        c: (r) => `<span class="ds-muted">${r.n}</span>`,
+      },
+      {
+        h: 'Title',
+        w: (o.phone ? 248 : 280) - (covers ? 0 : 32),
+        sort: '',
+        sticky: 92,
+        edge: true,
+        c: title,
+      },
+      ...(o.compilation
+        ? [{ h: 'Artists', w: 180, sort: '', c: (r) => link(r.by) }]
+        : []),
+      { h: 'Duration', w: 110, end: true, sort: '', c: (r) => r.duration },
+      { h: 'Scrobbles', w: 110, end: true, sort: '', c: (r) => r.plays },
+      {
+        h: 'Share',
+        w: 120,
+        c: (r) => (r.plays ? meter(Math.round((r.plays / most) * 100)) : EMPTY),
+      },
+    ]
+    const width = cols.reduce((sum, c) => sum + c.w, 0)
+    return table(cols, rows, {
+      layout: 'fixed',
+      label: 'Album tracks',
+      style: `width:${width}px`,
+      row: o.row,
+    })
   }
 
   /* A title over one line of description, as in the Providers table.
@@ -874,12 +939,20 @@
      whose group has no More gets More alone after it. o.selected highlights
      the row the arrow keys are on. o.provider ('spotify') draws a row of a
      provider's section: albums and tracks get Play, Add to queue, More (Add
-     to Library) and the provider link; other kinds the link alone. */
+     to Library) and the provider link; other kinds the link alone.
+     o.source draws a source played from (Recently played from): Play, Add
+     to queue and More on every kind, Pause while it plays (o.playing, the
+     row in the playing state); a removed source (o.removed) has its title as
+     plain text and More alone. o.icon puts a page icon in the artwork's
+     place, for a Browse or search source; o.opens names what the title
+     opens, in its tooltip. o.state: 'hover'. */
   function searchRow(item, o = {}) {
     const providerPlayable =
       Boolean(o.provider) && (item.kind === 'album' || item.kind === 'track')
     let controls
-    if (o.provider)
+    if (o.source)
+      controls = play('row', { playable: !o.removed, playing: o.playing })
+    else if (o.provider)
       controls = play('row', {
         playable: providerPlayable,
         more: providerPlayable,
@@ -897,7 +970,39 @@
           )
           .join(' · ')
       : esc(o.line || '')
-    return `<div class="ds-row"${attrs({ 'aria-selected': o.selected ? 'true' : undefined })}>${thumb(item)}<div class="ds-row-main"><a class="ds-row-title" href="#">${esc(item.title)}</a><span class="ds-row-by">${by}</span></div><span class="ds-actions">${controls}</span><div class="ds-row-tags"></div><div class="ds-row-meta"></div></div>`
+    const art = o.icon
+      ? `<span class="ds-thumb">${icon(o.icon)}</span>`
+      : thumb(item)
+    const title = o.removed
+      ? `<span class="ds-row-title">${esc(item.title)}</span>`
+      : `<a class="ds-row-title" href="#"${attrs({ title: o.opens ? `Open ${o.opens}` : undefined })}>${esc(item.title)}</a>`
+    return `<div class="ds-row"${attrs({ 'data-state': o.playing ? 'playing' : o.state, 'aria-selected': o.selected ? 'true' : undefined })}>${art}<div class="ds-row-main">${title}<span class="ds-row-by">${by}</span></div><span class="ds-actions">${controls}</span><div class="ds-row-tags"></div><div class="ds-row-meta"></div></div>`
+  }
+
+  /* Recently played from, on the start page above Recently opened: up to
+     eight sources, newest first. A source: { kind, seed, icon, title,
+     line: [kind, detail], when, playing, opens, removed }, in the Search
+     page's compact list. Nothing is drawn for no sources. o.hover: the
+     index of the row under the pointer. */
+  const RECENT_SOURCES = 8
+  function recentSources(sources, o = {}) {
+    if (!sources.length) return ''
+    const rows = sources.slice(0, RECENT_SOURCES).map((s, i) =>
+      searchRow(s, {
+        source: true,
+        icon: s.icon,
+        playing: s.playing,
+        removed: s.removed,
+        opens: s.opens,
+        state: o.hover === i ? 'hover' : undefined,
+        line: [...s.line, s.playing ? 'Playing now' : s.when].join(' · '),
+      }),
+    )
+    return section(
+      'Recently played from',
+      `<div class="ds-list" data-compact>${rows.join('')}</div>`,
+      { flush: true },
+    )
   }
 
   /* The Search page's column: the field, Include outside library and the
@@ -1198,13 +1303,78 @@
     )
   }
 
+  /* The account controls: Refresh, Show player (o.player: shown while
+     playback is not connected and its prompt was dismissed), then User,
+     which opens the User page in the drawer (o.userOpen: it is open). Sign
+     out is not here: it ends the User page's head. In the rail they are
+     labelled buttons two to a line, laid out as the shell's stylesheet does;
+     on a phone (o.phone) they are the same buttons with their labels
+     hidden, at the end of the top row. */
+  function accountControls(o = {}) {
+    const labelled = (html) => (o.phone ? html.replace(' data-icon', '') : html)
+    const refresh = labelled(
+      btn(o.phone ? '' : 'Refresh', {
+        icon: 'refresh',
+        variant: 'ghost',
+        aria: 'Refresh cached data',
+        title: 'Refresh cached data',
+      }),
+    )
+    const player = o.player
+      ? labelled(
+          btn(o.phone ? '' : 'Player', {
+            icon: 'play',
+            size: 'md',
+            aria: 'Show player',
+            title: 'Show player',
+          }),
+        )
+      : ''
+    const user = labelled(
+      btn(o.phone ? '' : 'User', {
+        icon: 'user',
+        variant: 'ghost',
+        aria: o.phone ? 'User' : undefined,
+        title: 'User',
+      }),
+    ).replace('<button ', `<button aria-expanded="${Boolean(o.userOpen)}" `)
+    return `${refresh}${player}${user}`
+  }
+  const railFoot = (o = {}) =>
+    `<div class="ds-rail-foot"><div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:center;gap:var(--ds-2)">${accountControls(o)}</div></div>`
+
+  /* The top row on a phone, as the shell's stylesheet lays it out at 700px
+     and below: the Library select taking the room left, the Page select
+     only where it switches Browse and Ratings (o.page: Albums and Films),
+     then the account controls (o.player, o.userOpen). */
+  const PHONE_TOP_STYLE =
+    'display:flex;flex:none;align-items:center;gap:var(--ds-2);min-width:0;padding:var(--ds-2) var(--ds-3);background:var(--ds-page)'
+  function phoneTop(o = {}) {
+    const library = select([o.library], { label: 'Library' }).replace(
+      'class="ds-select"',
+      'class="ds-select ds-library" style="flex:0 1 auto;min-width:0;margin:0"',
+    )
+    const page = o.page
+      ? select([o.page, o.page === 'Browse' ? 'Ratings' : 'Browse'], {
+          label: 'Page',
+        }).replace('class="ds-select"', 'class="ds-select" style="flex:none"')
+      : ''
+    return `<div style="${PHONE_TOP_STYLE}">${library}${page}<span style="display:flex;flex:none;align-items:center;gap:var(--ds-2);margin-left:auto">${accountControls({ ...o, phone: true })}</span></div>`
+  }
+
+  /* A page's head (PageHead): its title, a note, then its actions at the
+     end */
+  const pageHead = (title, o = {}) =>
+    `<div class="ds-pagehead"><h1>${esc(title)}</h1>${o.note ? `<p>${o.note}</p>` : ''}${o.actions ? `<span class="ds-toolbar-end ds-actions">${o.actions}</span>` : ''}</div>`
+
   /* o.current names a System tab while a System page is open (see
-     systemNav); library pages mark their item in o.nav. */
+     systemNav); library pages mark their item in o.nav. o.player draws Show
+     player in the rail foot (playback not connected, prompt dismissed). */
   function shell(o) {
     const libraries = ['Albums', 'Tracks', 'Artists', 'Films', 'Subscriptions']
     const ordered = [o.library, ...libraries.filter((l) => l !== o.library)]
     const chips = railView({ chips: o.chips, ...o.view })
-    return `<div class="ds-shell"><aside class="ds-rail">${select(ordered, { label: 'Library' }).replace('ds-select', 'ds-select ds-library')}${o.nav.map(navItem).join('')}${systemNav(o.current)}${chips}<div class="ds-rail-foot">${navItem({ label: 'Account', icon: 'user' })}</div></aside><section class="ds-main">${o.main}</section>${dock(o.dock)}</div>`
+    return `<div class="ds-shell"><aside class="ds-rail">${select(ordered, { label: 'Library' }).replace('ds-select', 'ds-select ds-library')}${o.nav.map(navItem).join('')}${systemNav(o.current)}${chips}${railFoot({ player: o.player, userOpen: o.userOpen })}</aside><section class="ds-main">${o.main}</section>${dock(o.dock)}</div>`
   }
 
   /* Albums' pages. Ratings is a second-level page under Browse: its icon
@@ -1427,6 +1597,63 @@
     playlists,
     tags: ALBUMS[a].tags.slice(0, 2),
   }))
+
+  /* Two more album tracklists for the cover rule in albumTrackTable (a
+     cover is its seed). A compilation whose tracks bring their own covers,
+     tracks 3 and 7 repeating the album's; and Understory, where only track
+     4 has its own cover. */
+  const albumTrack = (n, title, by, seed, duration, plays) => ({
+    kind: 'track',
+    n,
+    title,
+    by,
+    seed,
+    duration,
+    plays,
+  })
+  const COMPILATION = {
+    album: { kind: 'album', seed: 9, title: 'Late Shift, Vol. 2' },
+    tracks: [
+      [0, 6],
+      [2, 9],
+      [null, 12, 'Night Ferry (Edit)', 'Tenth Floor', '4:05'],
+      [3, 4],
+      [4, 7],
+      [6, 3],
+      [null, 5, 'Quayside Dub', 'June Okafor', '4:52'],
+      [8, 8],
+      [9, 2],
+      [10, 0],
+    ].map(([t, plays, title, by, duration], i) =>
+      t === null
+        ? albumTrack(i + 1, title, by, 9, duration, plays)
+        : albumTrack(
+            i + 1,
+            TRACKS[t].title,
+            TRACKS[t].by,
+            TRACKS[t].seed,
+            TRACKS[t].duration,
+            plays,
+          ),
+    ),
+  }
+  const ONE_COVER = {
+    album: ALBUMS[6],
+    tracks: [
+      ['Fernlight', 6, '3:58', 12],
+      ['Canopy Hours', 6, '4:12', 9],
+      ['Under the Leaf', 6, '3:31', 7],
+      ['Moss and Wire', 16, '3:55', 58],
+      ['Root Letters', 6, '4:20', 10],
+      ['Wet Bark', 6, '3:44', 6],
+      ['Low Branch', 6, '4:02', 8],
+      ['Lichen Map', 6, '3:37', 5],
+      ['Clearing', 6, '4:49', 11],
+      ['Understory', 6, '4:01', 4],
+    ].map(([title, seed, duration, plays], i) =>
+      albumTrack(i + 1, title, 'Imogen Hale', seed, duration, plays),
+    ),
+  }
 
   const ARTISTS = [
     [
@@ -2362,6 +2589,7 @@
     table,
     checkCol,
     idCell,
+    albumTrackTable,
     cellTwo,
     cellFix,
     partToggle,
@@ -2379,6 +2607,7 @@
     badgeCards,
     row,
     searchRow,
+    recentSources,
     searchScreen,
     suggestion,
     SUGGESTION,
@@ -2407,6 +2636,10 @@
     navActivity,
     tabBar,
     dock,
+    accountControls,
+    railFoot,
+    phoneTop,
+    pageHead,
     shell,
     systemNav,
     libraryNav,
@@ -2423,6 +2656,8 @@
     data: {
       ALBUMS,
       ALBUM_TRACKS,
+      COMPILATION,
+      ONE_COVER,
       TRACKS,
       ARTISTS,
       FILMS,

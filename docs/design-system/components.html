@@ -1640,7 +1640,7 @@
               g.rules([
                 '<b>Measurements.</b> Header 28px with 11px labels, rows 32px, cell padding 10px, and the panel gutter (12px) at both edges.',
                 '<b>Column order</b> is the same for every resource: identity, creator, parent, properties, dates, counts, ratings, then pill columns. See Browse screens for each resource.',
-                '<b>One table per kind.</b> Tracks, albums, films, artists, subscriptions and mixes use their Browse table wherever they are listed: Browse, a detail’s lists, Appears in, Similar and Search, with the same columns, widths, density, artwork, badges and play group. A list adds the columns its items have and Browse does not, such as playlist position, date added, similarity, shared lists or subscribers, to that table and keeps its own order; it never draws its own cells. Tracks: <code>TrackTableTitle</code> and <code>TrackBrowseValue</code>. Albums and films: <code>MediaTableTitle</code>; collection members add Stored position or Series position, Source number, Duration, Source and Album match. An album’s Tracks table uses <code>TrackBrowseCell</code> with the track number, and a mix’s tracklist <code>TrackBrowseRow</code> with its position. Playlists, collections, people and channels use their directory’s identity cell; the Playlists table’s cells are <code>PlaylistNameCell</code> and <code>PlaylistColumnValue</code>, which Appears in uses too.',
+                '<b>One table per kind.</b> Tracks, albums, films, artists, subscriptions and mixes use their Browse table wherever they are listed: Browse, a detail’s lists, Appears in, Similar and Search, with the same columns, widths, density, artwork, badges and play group. A list adds the columns its items have and Browse does not, such as playlist position, date added, similarity, shared lists or subscribers, to that table and keeps its own order; it never draws its own cells. Tracks: <code>TrackTableTitle</code> and <code>TrackBrowseValue</code>. Albums and films: <code>MediaTableTitle</code>; collection members add Stored position or Series position, Source number, Duration, Source and Album match. An album’s Tracks table uses <code>TrackBrowseCell</code> with the track number and leaves out a cover that is the album’s (below), and a mix’s tracklist <code>TrackBrowseRow</code> with its position. Playlists, collections, people and channels use their directory’s identity cell; the Playlists table’s cells are <code>PlaylistNameCell</code> and <code>PlaylistColumnValue</code>, which Appears in uses too.',
                 'Collection Grid keeps the checkbox beside the title on the Albums Browse card during Spotify selection. <b>Still to convert:</b> manual add results, album listening names, recording versions, duplicate review, the track match pickers (Spotify, TIDAL, Sonovault), provider results on the Search page, and Search results for directory-only kinds (playlists, collections, people, channels, shows). The MusicBrainz series members table on a collection’s Series tab stays as it is: its rows are series entries of mixed types (release groups, releases, recordings, artists, works, events, series) with no Browse row.',
                 '<b>Identity cell.</b> Thumbnail, title, and the play pair at its end. The thumbnail is 24px; posters keep their shape. A label beside the title (<code>ds-cell-sub</code>) gives way first when the cell is narrow: the title stays whole until the label is gone.',
                 '<b>Numbers align right</b> in tabular figures. Show dates as <code>2 Oct 2026</code>. Sort by the underlying date.',
@@ -1728,6 +1728,38 @@
                 '<b>Tone by kind.</b> Danger for a missing key or sign-in, a stopped queue and failed jobs; attention for a held queue (paused, cooling down, budget used). The reason names the problem, then how many jobs a held queue holds (<code>Cooldown · 16 held</code>), or how many failed when that is the only problem (<code>2 failed jobs</code>). The full reason is its tooltip.',
                 '<b>One fix per row:</b> Add key, Sign in, Clear cooldown, Resume or Show jobs, whichever clears the reason. On that row it leaves the Actions column, so a phone reaches it without scrolling sideways. Keyboard order follows: title, then fix.',
                 '<b>Never a notice per row.</b> Above such a table the page shows one neutral summary line and a Needs attention filter in the toolbar (<a class="g-link" href="screens-ops.html#providers">Providers</a>).',
+              ]) +
+              g.sub('An album’s own tracklist') +
+              g.spec(
+                `<div class="g-stack">${[
+                  [
+                    D.data.COMPILATION,
+                    { compilation: true },
+                    'A compilation: tracks 3 and 7 repeat the album’s cover and keep an empty slot',
+                  ],
+                  [
+                    D.data.ONE_COVER,
+                    {},
+                    'One track with its own cover: the others keep an empty slot',
+                  ],
+                  [
+                    { album: A[0], tracks: D.data.ALBUM_TRACKS },
+                    {},
+                    'Every cover is the album’s: no covers, no slot, and Title 32px narrower',
+                  ],
+                ]
+                  .map(
+                    ([c, o, cap]) =>
+                      `<div><div class="ds-table-wrap">${D.albumTrackTable(c.album, c.tracks.slice(0, 5), o)}</div><div class="g-cap">${cap}</div></div>`,
+                  )
+                  .join('')}</div>`,
+                { flush: true },
+              ) +
+              g.rules([
+                '<b>An album’s own tracklist leaves out a cover that is the album’s.</b> A track’s cover is its own artwork or, when it has none, the album’s, which the header already shows. A cover counts as the album’s only when its address is the same.',
+                '<b>The slot.</b> While any row in the list shows a cover, a row without one keeps an empty slot the size of the thumbnail (<code>ThumbSlot</code>, <code>ds-thumb-slot</code>) so the titles line up. It draws nothing and is hidden from screen readers.',
+                '<b>No cover in the list:</b> no slot, and the Title column’s default width drops by 32px, the thumbnail and its gap.',
+                '<b>Only there.</b> Selection, the number, the title opening the track, the play group and every other column stay. Every other track list, the album’s Appears in and Similar included, keeps a cover on every row.',
               ]),
           },
           {
@@ -1913,7 +1945,61 @@
               g.note(
                 'Replaces',
                 'three-line album rows with a ragged rating line, 68px artist rows that hold one name, and track rows with the play icons at the far right.',
-              ),
+              ) +
+              g.sub('Recently played from') +
+              g.spec(
+                `<div class="g-search" style="max-width:720px">${D.recentSources(
+                  [
+                    {
+                      kind: 'track',
+                      seed: 0,
+                      title: 'Harbour Lights',
+                      line: ['Similar · Explore', 'Mira Kestrel'],
+                      playing: true,
+                      opens: 'Harbour Lights · Similar, Explore',
+                    },
+                    {
+                      kind: 'album',
+                      seed: 1,
+                      title: 'Glasshouse Weather',
+                      line: ['Album', 'The Lowlands'],
+                      when: '2 h ago',
+                      opens: 'Glasshouse Weather',
+                    },
+                    {
+                      icon: 'search',
+                      title: 'Tracks matching “harbour lights live”',
+                      line: ['Search', 'Tracks'],
+                      when: '1 day ago',
+                      opens: 'Tracks with this search',
+                    },
+                    {
+                      icon: 'grid',
+                      title: 'Albums',
+                      line: ['Browse', 'Tag: shoegaze', 'Added, newest first'],
+                      when: '3 days ago',
+                      opens: 'Albums with these filters',
+                    },
+                    {
+                      icon: 'listMusic',
+                      title: 'Sunday slow',
+                      line: ['Playlist', 'Removed from the library'],
+                      when: '6 days ago',
+                      removed: true,
+                    },
+                  ],
+                  { hover: 1 },
+                )}</div><div class="g-cap">Playing now, under the pointer, a search, a Browse view and a removed playlist</div>`,
+                { flush: true },
+              ) +
+              g.rules([
+                '<b>A source</b> is what playback was started from: an album, a playlist, an artist’s tracks, a mix, a Browse view with its filters and sort, a search, or a track’s Similar list, in Explore mode or not. The start page lists up to eight, newest first, above Recently opened, kept on this device; a source played again moves to the top once. With none the section is not drawn.',
+                '<b>The row is the Search list row:</b> artwork, or the page icon for a Browse or search source; the source’s name as the title; then kind, detail and when it was played from, as <code>formatAge</code> writes it.',
+                '<b>The title and artwork open the source</b> where it was played from, as Back to source does in the queue: Explore opens the track on its Similar tab in Explore mode, a search opens Tracks with its text. Only Play and Add to queue play.',
+                '<b>Play then Add to queue</b> on every source that can be played again, then More. The source playing now shows Pause and <code>Playing now</code> in place of when, with the row’s playing state.',
+                '<b>A removed source</b> keeps its name as plain text, says <code>Removed from the library</code> and keeps More alone, holding Remove from this list.',
+                '<b>Never</b> start playback when the page opens, or list a source twice.',
+              ]),
           },
           {
             id: 'listening-meter',
@@ -2773,7 +2859,39 @@
                 `<div style="width:196px;background:var(--ds-page);padding:8px;border-radius:8px;display:grid;gap:2px">${D.libraryNav('').map(D.navItem).join('')}${D.systemNav('Jobs')}</div><div class="g-cap">A System page: its tabs follow System</div>`,
               ) +
               g.spec(
-                `<div style="width:343px;background:var(--ds-page);padding:4px 0 4px 8px;display:flex;align-items:center;gap:4px">${D.select(['Albums', 'Tracks', 'Films'], { label: 'Library' }).replace('ds-select', 'ds-select ds-library')}${D.select(['Browse', 'Ratings'], { label: 'Page' })}<span style="flex:1"></span>${btn('', { icon: 'refresh', variant: 'ghost', aria: 'Refresh' })}${btn('', { icon: 'user', variant: 'ghost', aria: 'Account' })}</div><div class="g-cap">Phone: the top row on Albums and Films Browse and Ratings</div>`,
+                `<div class="g-cols">${[
+                  [{}, 'Rail foot: Refresh, then User'],
+                  [
+                    { player: true },
+                    'Playback not connected and its prompt dismissed: Show player follows Refresh',
+                  ],
+                ]
+                  .map(
+                    ([o, cap]) =>
+                      `<div><div style="width:196px;background:var(--ds-page);padding:8px;border-radius:8px;display:grid">${D.railFoot(o).replace('class="ds-rail-foot"', 'class="ds-rail-foot" style="padding-top:0"')}</div><div class="g-cap">${cap}</div></div>`,
+                  )
+                  .join('')}</div>`,
+              ) +
+              g.spec(
+                `<div class="g-stack">${[
+                  [
+                    { library: 'Albums', page: 'Browse', player: true },
+                    'Phone: the top row on Albums and Films Browse and Ratings, with the Page select',
+                  ],
+                  [
+                    { library: 'Tracks', player: true },
+                    'Tracks has one page: no Page select, so the Library select takes the room',
+                  ],
+                  [
+                    { library: 'Subscriptions' },
+                    'Playback connected: no Show player',
+                  ],
+                ]
+                  .map(
+                    ([o, cap]) =>
+                      `<div style="min-width:0"><div class="g-scroll"><div style="width:360px">${D.phoneTop(o)}</div></div><div class="g-cap">${cap}</div></div>`,
+                  )
+                  .join('')}</div>`,
               ) +
               g.spec(
                 `<div class="g-stack">${[
@@ -2850,7 +2968,8 @@
                 "<b>Rail.</b> Each library's items end with one <b>System</b> item, the same in every library. It carries the job activity count when something is running, waiting or failed, so that state is visible from every page. On a phone the count leaves the tab: Activity is its own 40px square button beside System, holding the count (<code>ds-nav-activity</code>), and opens Activity above the tab bar; the whole System tab opens System. With nothing running, waiting or failed there is no count and no button, and System is one tab. The tabs give up the button's width between them.",
                 '<b>Section navigation</b> (<code>SectionSidebar</code>) sits in the rail under the main navigation as second-level items, and above the page as tabs on a phone. On a System page the System tabs follow System: Jobs, Providers, Metadata, Matches, History, Tags. Providers counts the providers that need a look. A section inside another, such as Tags, puts its own items under a rail label with its name, and a second tab row on a phone.',
                 '<b>Second-level pages.</b> A page that belongs under another, such as Ratings under Browse in Films and Albums, follows it as a level-2 item (<code>data-level="2"</code>): 28px high, regular weight and no icon. The icon keeps its room, so the label lines up with its parent’s. It is current on its own page, and its parent is then not current.',
-                '<b>On a phone</b> the bottom tab bar lists no second-level items. On Browse and Ratings a <b>Page</b> select sits beside the library select. For Tracks Browse it contains Browse alone.',
+                '<b>On a phone</b> the bottom tab bar lists no second-level items. On Albums and Films Browse and Ratings a <b>Page</b> select sits beside the library select and switches between them. A Page select with one option is not drawn, so Tracks has none and its Library select takes the room.',
+                '<b>Rail foot.</b> Refresh, then Show player while playback is not connected and its prompt was dismissed, then User, which opens the User page in the drawer. On a phone the same controls end the top row with their labels hidden, after the Library and Page selects. <b>Sign out</b> is not in the rail or the top row: it is the last action in the User page head, after API documentation, at every width (see <a class="g-link" href="screens-ops.html#user">User</a>).',
                 '<b>The view in the rail.</b> Browse puts its active filters under <b>Filters</b>, then the actions on the view (<code>RailActions</code>, <code>ds-rail-actions</code>, extra-small buttons): <b>Save as smart playlist</b> while the view has a search or a filter, range or listening condition.',
                 '<b>An open smart playlist</b> is headed <b>Smart playlist</b> with its name above the filters (<code>RailView</code> and <code>ViewName</code>: <code>ds-rail-view</code>, <code>ds-view-name</code>), cut with an ellipsis. While the view differs from the saved one the name is followed by “Changed” in the muted colour and the actions are <b>Update</b> (primary) and <b>Save as new</b>; <b>Close</b>, a ghost button, always ends them and clears the view.',
                 '<b>On a phone</b> the name, the filters and the same buttons share the filter row above the results. The name and buttons come first; the filters follow in one line that scrolls sideways to the screen edge (<code>bi-filter-row</code> inside <code>bi-filter-bar</code>), so a chip that does not fit is cut by the edge, not by a button. Filters → Active filters lists them all.',

@@ -172,6 +172,19 @@
       )
       const phone = (body) =>
         `<div class="g-phone">${body}${phoneNow}${phoneTabs}</div>`
+      /* The whole phone screen from the top: the workspace tab, the top row
+         (DS.phoneTop: o.library, o.page), the white panel with o.toolbar
+         above the scrolling body, then the mini player (o.now, false for
+         none) and the tab bar (o.tabs); at most the screen's width less
+         the page's margins */
+      const appPhone = (body, o = {}) =>
+        `<div class="g-phone" style="width:min(375px, calc(100vw - 32px));background:var(--ds-page)">${D.workspaceTabs([{ label: o.tab || o.library, glyph: o.glyph || 'grid' }])}${D.phoneTop(o)}<div style="display:flex;flex:1;flex-direction:column;min-height:0;overflow:hidden;border-radius:var(--ds-r-lg) var(--ds-r-lg) 0 0;background:var(--ds-surface)">${o.toolbar || ''}<div data-touch style="flex:1;min-height:0;overflow:auto">${body}</div></div>${o.now === false ? '' : o.now || phoneNow}${o.tabs || phoneTabs}</div>`
+      const trackPhoneTable = D.table([D.checkCol(), ...D.COLS.tracks], T, {
+        label: 'Tracks',
+      }).replace(
+        /<button type="button" data-row-secondary="" aria-label="Add to queue">[\s\S]*?<\/button>/g,
+        '',
+      )
 
       /* Tags panel: the tags of 96 albums beside them */
       const TAGS = D.data.TAG_COUNTS
@@ -648,6 +661,105 @@
                 ]),
                 { flush: true },
               )
+              /* Sources played from, newest first: the one playing is a
+                 track's Similar in Explore mode */
+              const SOURCES = [
+                {
+                  kind: 'track',
+                  seed: 0,
+                  title: 'Harbour Lights',
+                  line: ['Similar · Explore', 'Mira Kestrel'],
+                  playing: true,
+                  opens: 'Harbour Lights · Similar, Explore',
+                },
+                {
+                  kind: 'album',
+                  seed: 1,
+                  title: 'Glasshouse Weather',
+                  line: ['Album', 'The Lowlands'],
+                  when: '2 h ago',
+                  opens: 'Glasshouse Weather',
+                },
+                {
+                  kind: 'playlist',
+                  seed: 3,
+                  title: 'Late shift',
+                  line: ['Playlist', '42 tracks'],
+                  when: '5 h ago',
+                  opens: 'Late shift',
+                },
+                {
+                  icon: 'search',
+                  title:
+                    'Tracks matching “harbour lights live at the old customs house”',
+                  line: ['Search', 'Tracks'],
+                  when: '1 day ago',
+                  opens: 'Tracks with this search',
+                },
+                {
+                  kind: 'artist',
+                  seed: 2,
+                  title: 'Odile Varga',
+                  line: ['Artist', 'Tracks'],
+                  when: '2 days ago',
+                  opens: 'Odile Varga · Tracks',
+                },
+                {
+                  icon: 'grid',
+                  title: 'Albums',
+                  line: ['Browse', 'Tag: shoegaze', 'Added, newest first'],
+                  when: '3 days ago',
+                  opens: 'Albums with these filters',
+                },
+                {
+                  kind: 'album',
+                  seed: 9,
+                  title: 'Night Service 14',
+                  line: ['Mix', 'Tenth Floor'],
+                  when: '4 days ago',
+                  opens: 'Night Service 14',
+                },
+                {
+                  icon: 'listMusic',
+                  title: 'Sunday slow',
+                  line: ['Playlist', 'Removed from the library'],
+                  when: '6 days ago',
+                  removed: true,
+                },
+              ]
+              const recentPhone = list([
+                D.searchRow(it('album', 'Sodium Glow', 0), {
+                  line: 'Album · Mira Kestrel · 2019',
+                }),
+                D.searchRow(it('film', 'The Quiet Meridian', 3), {
+                  line: 'Film · Dov Arendt · 2021',
+                }),
+                D.searchRow(it('playlist', 'Late shift', 1), {
+                  line: 'Playlist · 24 tracks',
+                  more: false,
+                }),
+              ])
+              /* The start page on a phone: the Search tab, All libraries,
+                 System alone in the tab bar, the track playing from
+                 Explore in the mini player (o.idle: nothing playing) */
+              const exploreNow = `<div class="g-phone-now">${D.artBox(A[1])}<div class="ds-row-main"><span class="ds-row-title">Conservatory</span><span class="ds-row-by">The Lowlands · Kitchen</span></div><span class="ds-actions ds-toolbar-end">${btn('', { icon: 'pause', variant: 'ghost', aria: 'Pause' })}${btn('', { icon: 'next', variant: 'ghost', aria: 'Next' })}</span></div>`
+              const startPhone = (sources, o = {}) =>
+                appPhone(
+                  D.searchScreen({
+                    body:
+                      D.recentSources(sources) +
+                      D.section('Recently opened', recentPhone, {
+                        flush: true,
+                      }),
+                  }),
+                  {
+                    library: 'All libraries',
+                    tab: 'Search',
+                    glyph: 'search',
+                    now: o.idle ? false : exploreNow,
+                    tabs: D.tabBar([], {}),
+                  },
+                )
               const spotifyMark = D.mark('spotify', {
                 size: 'sm',
                 hidden: true,
@@ -773,8 +885,16 @@
                       'Spotify not connected',
                     ),
                     g.item(
+                      panel(
+                        D.searchScreen({
+                          body: D.recentSources(SOURCES, { hover: 1 }) + recent,
+                        }),
+                      ),
+                      'The empty field while a track plays from Explore: Recently played from above Recently opened; the pointer is on Glasshouse Weather',
+                    ),
+                    g.item(
                       panel(D.searchScreen({ body: recent })),
-                      'The empty field: Recently opened on this device',
+                      'Nothing played from yet: no Recently played from section',
                     ),
                     g.item(
                       panel(
@@ -842,6 +962,18 @@
                       ),
                       'Phone: the same column with Spotify on, controls always shown, menus as sheets',
                     ),
+                    g.item(
+                      startPhone(SOURCES),
+                      'Phone start page: eight sources, the playing one first, a removed playlist last',
+                    ),
+                    g.item(
+                      startPhone(SOURCES.slice(0, 1)),
+                      'Phone: one source, the one playing now',
+                    ),
+                    g.item(
+                      startPhone([], { idle: true }),
+                      'Phone: nothing played from yet, so no section',
+                    ),
                   ],
                   { top: true },
                 ) +
@@ -851,7 +983,9 @@
                   '<b>Groups</b> follow the search’s ranking, each with its count and four results. Show all lists the rest in place; Show fewer returns to four. Both are in the URL with the text and the scope.',
                   '<b>A row</b> has the controls of its kind’s own list: Play, Add to queue and More on albums and tracks, the play pair on playlists, More alone on films, subscription items and mixes, nothing on artists, collections, people, channels and shows. Outside the library it says so and its More menu starts with Add to library, then Add to playlist… for kinds that have playlists; a kind with no More gets More alone, holding Add to library. <code>Matched “name”</code> names the other name that found it.',
                   '<b>Keys:</b> the first result is highlighted; Up and Down move, Enter opens, Option or Alt with Enter opens a background tab, Escape clears.',
-                  '<b>The empty field</b> lists Recently opened: the last six results opened from Search on this device, with their kind named.',
+                  '<b>The empty field</b> lists Recently played from, then Recently opened: the last six results opened from Search on this device, with their kind named. A list with nothing in it is not drawn.',
+                  '<b>Recently played from</b> lists up to eight sources playback was started from on this device, newest first; a source played again moves to the top once. The row is the Search list row: artwork, or the page icon for a Browse or search source, the source’s name, then kind, detail and when (<code>5 min ago</code>, <code>2 h ago</code>, <code>2 days ago</code>). See <a class="g-link" href="components.html#row">List row</a>.',
+                  '<b>A source’s title and artwork open it where it was played from:</b> Explore opens the track on its Similar tab in Explore mode, a search opens Tracks with its text, Browse opens the library with its filters and sort, an album, playlist, artist or mix opens it. The page never starts playback by itself.',
                   '<b>The rail</b> names no library on Search: the Library selector shows All libraries, which is also how the rail opens Search, and only System is listed under it.',
                   '<b>One toggle and one section per provider the app plays from.</b> Spotify is the only one: its toggle follows Include outside library and leads with the Spotify mark. While it is off nothing is asked of Spotify; its state is in the URL as <code>providers=spotify</code>.',
                   '<b>The provider section is always under the library groups</b>, never above or between them, so a slower answer never moves a library row. It leaves out what the library results already show, ranks by title match across kinds, shows six rows and Show all lists the rest in place. Its note says the count, <code>Searching…</code> or why it cannot search. The status line adds <code>· N on Spotify</code>.',
@@ -916,15 +1050,38 @@
               g.flow(
                 [
                   g.item(
-                    phone(
-                      `${phoneBar(0)}<div class="g-phone-scroll" data-touch><div class="ds-grid" style="--ds-card-min:164px;grid-template-columns:repeat(2, minmax(0, 1fr))">${A.slice(
+                    appPhone(
+                      `<div class="ds-grid" style="--ds-card-min:164px;grid-template-columns:repeat(2, minmax(0, 1fr))">${A.slice(
                         0,
                         6,
                       )
                         .map((a) => albumCard(a, { playSize: 'touch' }))
-                        .join('')}</div></div>`,
+                        .join('')}</div>`,
+                      {
+                        library: 'Albums',
+                        page: 'Browse',
+                        toolbar: phoneBar(0),
+                      },
                     ),
-                    'Grid at Standard: two columns, touch-size play group',
+                    'Albums, Grid at Standard: the Page select switches Browse and Ratings; two columns, touch-size play group',
+                  ),
+                  g.item(
+                    appPhone(trackPhoneTable, {
+                      library: 'Tracks',
+                      toolbar: D.toolbar({
+                        actions: btn('Add track'),
+                        placeholder:
+                          'Search titles, artists, albums, playlists…',
+                        sort: ['Added', 'Title', 'Scrobbles'],
+                        view: 2,
+                        short: true,
+                        count: '652 tracks',
+                      }).replace(
+                        /<\/div>$/,
+                        `${btn('Select all matching', { variant: 'link' })}</div>`,
+                      ),
+                    }),
+                    'Tracks, Table: one page, so no Page select; Select all matching follows the count',
                   ),
                   g.item(
                     phone(
@@ -975,6 +1132,7 @@
               ) +
               g.rules([
                 '<b>Controls are 40px tall</b> on touch; type sizes do not change.',
+                '<b>The top row</b> under the workspace tab: the Library select, the Page select on Albums and Films only (Browse and Ratings), then Refresh, Show player while playback is not connected, and User. Tracks has one page, so it has no Page select and its Library select takes the room. Sign out is in the User page head (<a class="g-link" href="screens-ops.html#user">User</a>).',
                 '<b>Grid sizes on a phone.</b> Standard and Roomy keep at least two columns, and their cards draw the play group at the <a class="g-link" href="components.html#play">touch size</a>: at 375px covers are 168px (160px at 360px). Compact keeps three columns of 106px covers with the 24px group.',
                 '<b>The tab bar</b> ends with System and, while jobs run, wait or fail, the Activity button with its count beside it (<a class="g-link" href="components.html#shell">Rail and player dock</a>).',
                 '<b>A detail’s More</b> is in the drawer bar, not the header. A header with no other action has no action row.',

@@ -431,6 +431,15 @@ tr:focus-within .ds-play[data-place='row'],
   height: 55%;
   margin: auto;
 }
+/* A thumbnail's place kept empty, so a title lines up under titles that
+   have one: an album's own tracklist leaves out a cover that is the
+   album's while another row shows its own. Nothing is drawn in it. */
+.ds-thumb-slot {
+  display: block;
+  flex: none;
+  width: var(--ds-thumb, var(--ds-8));
+  height: var(--ds-thumb, var(--ds-8));
+}
 
 /* 4 Pill and count -------------------------------------------------------- */
 

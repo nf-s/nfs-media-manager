@@ -44,6 +44,19 @@ export function ArtFallback({ children }: { children: ReactNode }) {
   return <span className="ds-art-fallback">{children}</span>
 }
 
+/**
+ * A thumbnail's place kept empty, the size of a `Thumb`, so a title lines up
+ * under titles that have one. An album's own tracklist uses it for a cover
+ * that is the album's while another row shows its own.
+ */
+export function ThumbSlot({ size }: { size?: number }) {
+  const custom: Record<string, string> = size
+    ? { '--ds-thumb': `${size}px` }
+    : {}
+  const style: CSSProperties = { ...custom }
+  return <span className="ds-thumb-slot" aria-hidden="true" style={style} />
+}
+
 /** Small artwork in rows and tables: 24px, or 40px in a list row. */
 export function Thumb({
   ratio,

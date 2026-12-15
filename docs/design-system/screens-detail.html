@@ -173,8 +173,29 @@
       })
 
       /* Album */
-      const trackTable = (cols, rows) =>
-        `<div class="ds-table-wrap">${table(cols, rows, { row: (r) => ({ 'data-state': r.n === 2 ? 'playing' : r.n === 5 ? 'hover' : undefined }) })}</div>`
+      /* An album's own tracklist: Tracks heard, then the shared track table
+         with the album's cover rule (DS.albumTrackTable). o.phone: the
+         sheet's widths; o.drawn: playing on track 2 and the pointer on 5. */
+      const albumTracks = (album, rows, o = {}) =>
+        section(
+          'Tracks',
+          `<div><span class="ds-muted">Tracks heard</span>${D.progress(o.heard, rows.length)}</div><div class="ds-table-wrap"${o.phone ? ' data-touch' : ''}>${D.albumTrackTable(
+            album,
+            rows,
+            {
+              phone: o.phone,
+              compilation: o.compilation,
+              playing: o.drawn ? 2 : undefined,
+              row: o.drawn
+                ? (r) => ({
+                    'data-state':
+                      r.n === 2 ? 'playing' : r.n === 5 ? 'hover' : undefined,
+                  })
+                : undefined,
+            },
+          )}</div>`,
+          { note: o.note, flush: true },
+        )
       const albumTags =
         section('Album tags', pills(['Dream Pop'], sourced), {
           aside: linkBtn('Manage tags'),
@@ -189,10 +210,7 @@
         ['Catalogue no.', 'TDW-041'],
       ]
       const albumOverview =
-        section('Tracks', trackTable(D.COLS.albumTracks, AT), {
-          note: '11 · 42:18',
-          flush: true,
-        }) +
+        albumTracks(A[0], AT, { note: '11 · 42:18', heard: 11, drawn: true }) +
         albumTags +
         section('Details', facts(albumDetails), {
           aside: linkBtn('All fields'),
@@ -1135,11 +1153,11 @@
         facts: ['New Zealand', '3 albums', '31 tracks'],
         figures: [{ text: '902 scrobbles', link: true }],
       })
-      const phoneTracks = section(
-        'Tracks',
-        `<div class="ds-table-wrap">${table(D.COLS.albumTracks, AT.slice(0, 6))}</div>`,
-        { note: '11 · 42:18', flush: true },
-      )
+      const phoneTracks = albumTracks(A[0], AT, {
+        phone: true,
+        note: '11 · 42:18',
+        heard: 11,
+      })
       const phoneField = (label, type, value = '') =>
         `<label class="ds-field"><span class="ds-label">${label}</span><input class="ds-input" data-size="md" type="${type}" value="${D.esc(value)}" /></label>`
       const phoneEdit = `<div class="g-stack" style="margin-top:16px">${[
@@ -1196,6 +1214,101 @@
             'Artist, eight tabs: Appears in selected, clear of the control',
           ),
         ],
+        { top: true },
+      )}</div>`
+
+      /* Track artwork in an album's own tracklist: an ordinary album, a
+         compilation and an album with one track of its own cover, in the
+         drawer at its default width and in the phone sheet */
+      const { COMPILATION: COMP, ONE_COVER: ONE } = D.data
+      const coverAlbums = [
+        {
+          album: A[0],
+          rows: AT,
+          by: 'by <a href="#">Mira Kestrel</a>',
+          facts: ['8 Mar 2019', '11 tracks', '42:18'],
+          figures: [
+            { text: '412 scrobbles', link: true },
+            'Last played 9 Nov 2026',
+          ],
+          note: '11 · 42:18',
+          heard: 11,
+          cap: 'Every cover is the album’s: no covers and no slot; the Title column is 32px narrower, so Scrobbles fits the drawer',
+        },
+        {
+          album: COMP.album,
+          rows: COMP.tracks,
+          compilation: true,
+          by: 'by Various Artists',
+          facts: ['14 Jun 2024', '10 tracks', '43:26'],
+          figures: [
+            { text: '56 scrobbles', link: true },
+            'Last played 2 Dec 2026',
+          ],
+          note: '10 · 43:26',
+          heard: 9,
+          cap: 'A compilation: covers that differ stay; tracks 3 and 7 repeat the album’s and keep an empty slot',
+        },
+        {
+          album: ONE.album,
+          rows: ONE.tracks,
+          by: 'by <a href="#">Imogen Hale</a>',
+          facts: ['17 Apr 2020', '10 tracks', '40:09'],
+          figures: [
+            { text: '130 scrobbles', link: true },
+            'Last played 28 Nov 2026',
+          ],
+          note: '10 · 40:09',
+          heard: 10,
+          cap: 'One track with its own cover: it shows; the other nine keep an empty slot',
+        },
+      ]
+      const coverHead = (c, phone) =>
+        D.detailHead({
+          item: c.album,
+          kind: 'Album',
+          by: c.by,
+          facts: c.facts,
+          figures: c.figures,
+          play: D.play('header'),
+          actions: phone
+            ? addToPlaylist
+            : D.headActions({ lead: addToPlaylist }),
+        })
+      const coverTracks = (c, phone) =>
+        albumTracks(c.album, c.rows, {
+          phone,
+          compilation: c.compilation,
+          note: c.note,
+          heard: c.heard,
+        })
+      const coverDrawers = `<div class="g-scroll"><div style="display:flex;flex-wrap:wrap;gap:16px;align-items:start">${coverAlbums
+        .map(
+          (c) =>
+            `<div style="flex:none;width:var(--ds-inspector)">${inspectorFrame(
+              inspector({
+                crumbs: ['Albums', c.album.title],
+                head: coverHead(c, false),
+                tabs: ALBUM_TABS,
+                tab: 0,
+                body: coverTracks(c, false),
+              }),
+              820,
+            )}<div class="g-cap">${c.cap}</div></div>`,
+        )
+        .join('')}</div></div>`
+      const coverPhones = `<div class="g-scroll">${g.flow(
+        coverAlbums.map((c) =>
+          g.item(
+            phoneSheet(
+              D.esc(c.album.title),
+              coverHead(c, true),
+              D.tabs(ALBUM_TABS, 0, { edges: true, label: 'Album details' }),
+              coverTracks(c, true),
+            ),
+            c.cap,
+          ),
+        ),
         { top: true },
       )}</div>`
 
@@ -1310,14 +1423,23 @@
               )}</div><div>${g.label('Now', 'new')}${inspectorFrame(albumInspector(0, albumOverview), 900)}</div></div>` +
               g.rules([
                 '<b>Figures in the header:</b> scrobbles, the headline ratings and last played follow the facts in the header’s facts line, with no sparkline; the scrobble trend is on the Listening tab. Scrobbles opens Listening in place. Each rating opens the page that supplied its score, in a new tab; a provider with no rating shown keeps its icon in the header. Provider statistics (votes, have, want, listeners) move to each source.',
-                '<b>Tracks are a compact table</b> in the overview: number, title, duration, scrobbles. No toolbar, no Artist or Album column. An Artist column appears only on a compilation. Long albums preview at least 20 tracks, showing extra rows when the panel has room. Show all opens the remaining tracks.',
+                '<b>Tracks are a compact table</b> in the overview, under Tracks heard: selection, number, title, duration, scrobbles and share. No toolbar, no Artist or Album column. An Artists column appears only on a compilation. Long albums preview at least 20 tracks, showing extra rows when the panel has room. Show all opens the remaining tracks.',
                 '<b>Each tag group is its own section</b> (Album tags, Artist tags, or Genres and Keywords on a film), set flush left like Details. The sources icon inside each tag pill opens the stored evidence for the open item. Inherited tags identify their contributing album or artists. The tag label still filters the library.',
                 '<b>A track’s own tags come first</b> as Track tags: Sonovault’s verified genres and subgenres and the ones you added, each filtering Tracks by Track tags. Sonovault tags from a record that may be another version, and tags you removed (with Restore), are listed under the pills. Edit tags adds a tag with the tag picker, which can create one, removes one with the pill’s remove control, and offers Reset to Sonovault once you have changed something.',
                 '<b>Details</b> holds six facts. All fields opens the full list with the source of each.',
                 '<b>A section has one action,</b> a link button at the end of its heading: Manage tags, All fields. No section uses a bordered button or an icon for it.',
               ]) +
               g.sub('The drawer over the grid') +
-              `<div class="g-scroll"><div class="g-screen" style="--g-h:720px">${gridScreen}${albumInspector(0, albumOverview)}</div></div>`,
+              `<div class="g-scroll"><div class="g-screen" style="--g-h:720px">${gridScreen}${albumInspector(0, albumOverview)}</div></div>` +
+              g.sub('Track artwork') +
+              coverDrawers +
+              coverPhones +
+              g.rules([
+                '<b>An album’s own tracklist leaves out a cover that is the album’s.</b> A track’s cover is its own artwork or, when it has none, the album’s; the header already shows the album’s, so a row repeating it draws nothing. A cover counts as the album’s only when its address is the same.',
+                '<b>A cover that differs stays</b>, on a compilation or on one track of an album. While any row shows a cover, a row without one keeps an empty slot of the same size (<code>ds-thumb-slot</code>), so the titles stay in line.',
+                '<b>With no cover in the list</b> the slot goes too and the Title column’s default width is 32px narrower: 248px in the drawer, 216px in the phone sheet.',
+                '<b>Everything else stays:</b> selection, the number, the title opening the track, the play group, Artists on a compilation, Duration, Scrobbles and Share. This applies to an album’s own tracklist only; every other track list keeps a cover on every row.',
+              ]),
           },
           {
             id: 'album-listening',

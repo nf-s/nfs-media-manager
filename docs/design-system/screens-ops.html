@@ -875,6 +875,91 @@
               ],
             )}</div></div>`,
           },
+          {
+            id: 'user',
+            title: 'User',
+            body: (() => {
+              /* The User page as the drawer and the phone sheet show it: the
+                 head with API documentation, then Sign out, then its
+                 sections. The sheet starts under the top row, as the
+                 detail sheet does on a phone. */
+              const userPage = `<div style="display:grid;gap:var(--ds-6)">${D.pageHead(
+                'User',
+                {
+                  actions: `${btn('API documentation', { end: 'external' })}${btn('Sign out', { size: 'md' })}`,
+                },
+              ).replace(
+                'class="ds-pagehead"',
+                'class="ds-pagehead" style="flex-wrap:wrap;padding:0"',
+              )}${section(
+                'Key notation',
+                D.seg(['Musical (Am)', 'Camelot (8A)', 'Open Key (1m)'], 0, {
+                  label: 'Key notation',
+                }),
+                { note: 'Saved in this browser' },
+              )}${section(
+                'Library copy',
+                D.seg(['Off', 'On'], 0, { label: 'Library copy' }),
+                { note: 'Saved in this browser' },
+              )}${section(
+                'MCP connections',
+                `<div class="g-stack"><label class="ds-field"><span class="ds-label">MCP server URL</span><input class="ds-input" readonly value="https://media.example.test/mcp" /></label><span>${btn('Copy URL', { size: 'md' })}</span><p class="ds-help">Connect with read access by default. You can allow changes when the client requests them.</p></div>`,
+              )}${section(
+                'Agent access',
+                `<p class="ds-help">API keys allow reads and writes as your user. Key management requires browser sign-in.</p>${btn('Grant agent access', { variant: 'primary', size: 'md' })}`,
+              )}</div>`
+              const drawer = D.inspector({
+                crumbs: ['Account'],
+                head: '',
+                body: userPage,
+              })
+              const tracks = D.data.TRACKS
+              const desktop = D.shell({
+                library: 'Tracks',
+                nav: [
+                  { label: 'Browse', icon: 'grid', current: true },
+                  { label: 'Playlists', icon: 'listMusic' },
+                  { label: 'Imports', icon: 'download' },
+                ],
+                userOpen: true,
+                main:
+                  D.toolbar({
+                    actions: btn('Add track'),
+                    placeholder: 'Search titles, artists, albums, playlists…',
+                    sort: ['Added'],
+                    view: 2,
+                    count: '652 tracks',
+                  }) +
+                  `<div class="ds-main-scroll">${D.table([D.checkCol(), ...D.COLS.tracks], tracks, { label: 'Tracks' })}</div>`,
+              })
+              const sheet = `<div class="g-phone-scrim"></div><aside class="ds-inspector g-phone-sheet" aria-label="Account" style="top:calc(var(--ds-h-touch) + var(--ds-9))"><div class="ds-inspector-bar"><div class="ds-crumbs"><b>Account</b></div>${btn('', { icon: 'x', variant: 'ghost', aria: 'Close' })}</div><div class="ds-inspector-body">${userPage}</div></aside>`
+              const phone = `<div class="g-phone" style="width:min(375px, calc(100vw - 32px));background:var(--ds-page)">${D.workspaceTabs([{ label: 'Tracks', glyph: 'grid' }])}${D.phoneTop({ library: 'Tracks', userOpen: true })}<div class="g-phone-scroll" data-touch style="background:var(--ds-surface)">${D.table([D.checkCol(), ...D.COLS.tracks], tracks, { label: 'Tracks' })}</div>${D.tabBar(
+                [
+                  ['Browse', 'grid'],
+                  ['Playlists', 'listMusic'],
+                  ['Imports', 'download'],
+                ],
+                { current: 'Browse' },
+              )}${sheet}</div>`
+              return (
+                `<div class="g-scroll"><div class="g-screen" style="--g-h:720px">${desktop}${drawer}</div></div>` +
+                g.flow(
+                  [
+                    g.item(
+                      phone,
+                      'Phone: User opens the Account sheet; Sign out ends its head',
+                    ),
+                  ],
+                  { top: true },
+                ) +
+                g.rules([
+                  '<b>User</b> in the rail foot, or at the end of the top row on a phone, opens the User page in the drawer, a sheet on a phone. It is marked expanded while the page is open.',
+                  '<b>Sign out</b> is the last action in the page head, after API documentation, at every width: two taps from any page (User, then Sign out). It is never in the rail or the phone’s top row.',
+                  '<b>The head’s actions wrap</b> under the title when the sheet is narrow; neither is cut short.',
+                ])
+              )
+            })(),
+          },
         ],
       })
     </script>
