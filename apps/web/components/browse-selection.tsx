@@ -260,21 +260,37 @@ function SelectionFooter({
       })
     }
   }
-  const label = `${formatCount(count)} selected`
+  const recordCount = records ?? count
+  const recommendationCount = count - recordCount
+  const label =
+    recommendationCount > 0
+      ? `${formatItemCount(recordCount, { one: 'track', other: 'tracks' })} selected`
+      : `${formatCount(count)} selected`
+  const recommendationLabel =
+    recommendationCount > 0
+      ? `${formatItemCount(recommendationCount, { one: 'recommendation', other: 'recommendations' })} selected`
+      : undefined
+  const announcement =
+    recommendationLabel && recordCount > 0
+      ? `${label} · ${recommendationLabel}`
+      : (recommendationLabel ?? label)
   return (
     <div className="ds-selection-footer" ref={revealDetailRows}>
       <span className="sr-only" aria-live="polite">
-        {label}
+        {announcement}
       </span>
       {count > 0 ? (
         <TableSelectionBar>
-          <Button
-            type="button"
-            title="Inspect selected rows and IDs"
-            onClick={() => void inspect()}
-          >
-            {label}
-          </Button>
+          {recordCount > 0 && (
+            <Button
+              type="button"
+              title="Inspect selected rows and IDs"
+              onClick={() => void inspect()}
+            >
+              {label}
+            </Button>
+          )}
+          {recommendationLabel && <span>{recommendationLabel}</span>}
           {selection.canRange && (
             <Button
               type="button"

@@ -419,3 +419,42 @@
 .dtl-similar-evidence > .ds-btn {
   flex: none;
 }
+
+.dtl-explore-read-label {
+  display: inline-grid;
+  justify-items: center;
+}
+.dtl-explore-read-label > span {
+  grid-area: 1 / 1;
+}
+.dtl-explore-read-size {
+  visibility: hidden;
+}
+
+.ds-selection-actions:has(> .dtl-explore-lookup-status) {
+  flex: 1 1 0;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.dtl-explore-lookup-status {
+  flex: 1 1 0;
+  align-content: safe center;
+  block-size: var(--ds-h-touch);
+  min-width: 0;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
+.dtl-explore-lookup-status > .ds-selectbar-result > span {
+  white-space: normal;
+}
+@media (max-width: 700px) {
+  .ds-selection-actions:has(> .dtl-explore-lookup-status) {
+    flex-basis: 100%;
+    flex-wrap: wrap;
+  }
+  .dtl-explore-lookup-status {
+    flex-basis: 100%;
+    order: 1;
+  }
+}

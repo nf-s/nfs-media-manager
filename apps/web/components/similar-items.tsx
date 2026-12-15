@@ -75,7 +75,11 @@ import {
   suggestionPlaceLabels,
 } from '@repo/ui/components/ds/suggestion'
 import { FilterLine } from '@repo/ui/components/ds/toolbar'
-import { Button, type ButtonFeedback } from '@repo/ui/components/ui/button'
+import {
+  Button,
+  ButtonFeedbackLabel,
+  type ButtonFeedback,
+} from '@repo/ui/components/ui/button'
 import {
   TableCell,
   TableRow,
@@ -912,6 +916,13 @@ export function SimilarTrack({
   const playbackTrack = similarPlaybackTrack({ ...row, detailId })
   const playable = libraryTrackPlayable(playbackTrack)
   const lookupState = !playable && lookup ? lookup.state : null
+  const [menuOpen, setMenuOpen] = useState(false)
+  const checkLookup = lookupState === 'ready' || lookupState === 'failed'
+  const onMenuOpenChange = menuOpen || checkLookup ? setMenuOpen : undefined
+  const plan = useSimilarLookupPlan(
+    seedId,
+    menuOpen && !playlistEntry && checkLookup ? [exploreLookupRow(item)] : [],
+  )
   const unavailableReason = playlistEntry
     ? item.occurrence?.unavailableReason
     : lookupState && lookupState !== 'ready'
@@ -976,8 +987,22 @@ export function SimilarTrack({
         view: { [SIMILAR_SOURCE_PARAM]: 'explore' },
       },
     })
-  if (lookup && (lookupState === 'ready' || lookupState === 'failed'))
-    menuItems.push({ label: 'Match on Spotify', onSelect: lookup.onLookup })
+  if (lookup && checkLookup && menuOpen) {
+    if (plan.isSuccess && !plan.isFetching && plan.data.rows > 0) {
+      menuItems.push({ label: 'Match on Spotify', onSelect: lookup.onLookup })
+    } else {
+      menuItems.push({
+        label:
+          plan.isFetching || plan.isPending
+            ? 'Checking Spotify match…'
+            : plan.isError
+              ? 'Could not check Spotify match. Reopen to retry.'
+              : 'No Spotify lookup available',
+        disabled: true,
+        onSelect: lookup.onLookup,
+      })
+    }
+  }
   // A playlist entry names its library track in `track`.
   const libraryMatchId =
     item.library?.id ?? (item.track?.inLibrary ? item.track.id : undefined)
@@ -1035,9 +1060,14 @@ export function SimilarTrack({
         detailView={track.detailView}
         addition={addition}
         extraItems={menuItems}
+        onMenuOpenChange={onMenuOpenChange}
       />
     ) : (
-      <RowMoreMenu title={title} items={menuItems} />
+      <RowMoreMenu
+        title={title}
+        items={menuItems}
+        onOpenChange={onMenuOpenChange}
+      />
     )
   const play = (
     <LibraryTrackPlayButton
@@ -2149,6 +2179,10 @@ function LastfmSimilarTrack({
 }
 
 const LISTS = { one: 'list', other: 'lists' }
+const READING_HOP_LISTS: ButtonFeedback = {
+  phase: 'running',
+  label: 'Reading lists…',
+}
 
 /** Where the stored TIDAL and Last.fm lists placed an Explore track. */
 export function ExploreEvidenceDetails({
@@ -2327,7 +2361,7 @@ function ExploreDepthLine({
           .filter(Boolean)
           .join(' · ')
       : ''
-  const canRead = read && missing && (missing.tidal > 0 || missing.lastfm > 0)
+  const canRead = missing && (missing.tidal > 0 || missing.lastfm > 0)
   return (
     <FilterLine>
       <Segmented
@@ -2337,16 +2371,22 @@ function ExploreDepthLine({
         onChange={onDepthChange}
       />
       {cost && <span className="ds-help">{cost}</span>}
-      {depth === 'two' && read && canRead && (
+      {depth === 'two' && read && (canRead || reading) && (
         <Button
           size="xs"
           disabled={reading}
-          feedback={
-            reading ? { phase: 'running', label: 'Reading lists…' } : undefined
-          }
+          feedback={reading ? READING_HOP_LISTS : undefined}
           onClick={read.onRequest}
         >
-          Read lists
+          <span className="dtl-explore-read-label">
+            <span>Read lists</span>
+            <span
+              aria-hidden="true"
+              className="ds-actions dtl-explore-read-size"
+            >
+              <ButtonFeedbackLabel feedback={READING_HOP_LISTS} />
+            </span>
+          </span>
         </Button>
       )}
       {radio}
@@ -2439,9 +2479,8 @@ function exploreLookupRows(
  * The selection's Match on Spotify (SIMILAR-24) with one line beside it: what
  * the click would spend now, counting only the selected rows that still need
  * each lookup; then the request running, what it queued or why it failed,
- * while the selection holds no row it did not send. The line goes before the
- * button where the bar's actions end on the right, and after it on phones,
- * where they start on the left, so the button keeps its place as it changes.
+ * while the selection holds no row it did not send. The status slot keeps
+ * the selection's actions in place as the message changes.
  */
 export function ExploreLookupAction({
   seedId,
@@ -2452,7 +2491,6 @@ export function ExploreLookupAction({
   rows: readonly SimilarLookupRow[]
   lookup: ExploreLookup
 }) {
-  const phone = usePhoneWidth()
   const over = rows.length > SIMILAR_LOOKUP_ROW_LIMIT
   const plan = useSimilarLookupPlan(seedId, rows)
   const requesting = lookup.requesting.length > 0
@@ -2474,39 +2512,35 @@ export function ExploreLookupAction({
       : plan.isError
         ? 'Could not count the lookups'
         : 'Counting lookups…'
-  const line = requesting ? (
-    <span role="status">
-      {`Matching ${formatItemCount(lookup.requesting.length, ROWS)}…`}
-    </span>
-  ) : error !== undefined ? (
-    <span role="alert">{error}</span>
-  ) : done ? (
-    <TableSelectionResult
-      icon={<Check className="ds-i" data-size="sm" aria-hidden="true" />}
-    >
-      {`Queued ${formatItemCount(done.queued, ROWS)}`}
-      {done.refused !== null && ` · Spotify: ${done.refused}`}
-    </TableSelectionResult>
-  ) : (
-    <span className="ds-muted">{cost}</span>
-  )
-  const button = (
-    <Button
-      disabled={requesting || over || !plan.data?.rows}
-      onClick={() => lookup.onLookup(rows)}
-    >
-      Match on Spotify
-    </Button>
-  )
-  return phone ? (
+  const status = requesting
+    ? `Matching ${formatItemCount(lookup.requesting.length, ROWS)}…`
+    : (error ??
+      (done
+        ? `Queued ${formatItemCount(done.queued, ROWS)}${done.refused !== null ? ` · Spotify: ${done.refused}` : ''}`
+        : cost))
+  return (
     <>
-      {button}
-      {line}
-    </>
-  ) : (
-    <>
-      {line}
-      {button}
+      <span className="dtl-explore-lookup-status" tabIndex={0} title={status}>
+        {requesting ? (
+          <span role="status">{status}</span>
+        ) : error !== undefined ? (
+          <span role="alert">{status}</span>
+        ) : done ? (
+          <TableSelectionResult
+            icon={<Check className="ds-i" data-size="sm" aria-hidden="true" />}
+          >
+            {status}
+          </TableSelectionResult>
+        ) : (
+          <span className="ds-muted">{status}</span>
+        )}
+      </span>
+      <Button
+        disabled={requesting || over || !plan.data?.rows}
+        onClick={() => lookup.onLookup(rows)}
+      >
+        Match on Spotify
+      </Button>
     </>
   )
 }

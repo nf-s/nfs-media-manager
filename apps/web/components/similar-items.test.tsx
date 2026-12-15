@@ -1974,7 +1974,7 @@ test('the Match on Spotify line reports the request beside a plain button', () =
   )
 })
 
-test('Explore keeps manual search beside the title when More already offers a lookup', () => {
+test('Explore keeps manual search beside the title before More checks for a lookup', () => {
   const html = render(
     <components.ExploreSimilarBody
       tidal={neverReadTidal}
@@ -1992,7 +1992,7 @@ test('Explore keeps manual search beside the title when More already offers a lo
     />,
   )
   assert.match(html, /aria-label="Match Other song to Spotify"/)
-  assert.match(html, /role="menuitem"[^>]*>Match on Spotify</)
+  assert.doesNotMatch(html, /role="menuitem"[^>]*>Match on Spotify</)
   assert.doesNotMatch(html, />Match to Spotify</)
 })
 

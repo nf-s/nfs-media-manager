@@ -561,7 +561,8 @@ test('Explore rows with no track in the app neither scrape, add to a playlist no
     )
   try {
     const none = bar(0)
-    assert.match(none, />2 selected<\/button>/)
+    assert.match(none, />2 recommendations selected<\/span>/)
+    assert.doesNotMatch(none, /title="Inspect selected rows and IDs"/)
     assert.match(
       none,
       /<button[^>]*disabled=""[^>]*title="Rows not in the app cannot be scraped\."[^>]*>.*?Scrape…<\/button>/,
@@ -575,6 +576,8 @@ test('Explore rows with no track in the app neither scrape, add to a playlist no
       /<button[^>]*disabled=""[^>]*title="Select two or more tracks to merge"[^>]*>Merge<\/button>/,
     )
     const one = bar(1)
+    assert.match(one, />1 track selected<\/button>/)
+    assert.match(one, />1 recommendation selected<\/span>/)
     assert.match(
       one,
       /<button class="ds-btn" type="button"><svg[^]*?Scrape…<\/button>/,
