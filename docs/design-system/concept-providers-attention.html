@@ -1,0 +1,831 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>
+      Concept: providers that need attention · Media Manager design library
+    </title>
+    <link rel="icon" href="data:," />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      rel="stylesheet"
+      href="../../packages/ui/src/design-system/tokens.css"
+    />
+    <link
+      rel="stylesheet"
+      href="../../packages/ui/src/design-system/components.css"
+    />
+    <link rel="stylesheet" href="assets/gallery.css" />
+    <link rel="stylesheet" href="concept-kit.css" />
+    <!--
+      Styles for the concepts go here while they are concepts. Use only the
+      tokens. The accepted concept's styles move to components.css.
+    -->
+    <style>
+      /* The app's layout, as it is today: the System tabs above the page on
+         a phone (shell.css .shell-section-tabs), the notices above the
+         table (providers.css .providers-notices) and the rail foot
+         (Refresh, then the user and Sign out). */
+      .x-section-tabs {
+        flex: none;
+        margin: 0 var(--ds-gutter);
+      }
+      .x-notices {
+        display: grid;
+        gap: var(--ds-3);
+        padding: 0 var(--ds-gutter) var(--ds-4);
+      }
+      .x-foot {
+        display: flex;
+        align-items: center;
+        gap: var(--ds-2);
+      }
+      .x-foot > .ds-nav-item {
+        flex: 1;
+        min-width: 0;
+      }
+
+      /* Concept A: the reason under the provider's name takes the tone of
+         its problem, and the row's fix ends the identity cell. */
+      .x-reason[data-tone='danger'] {
+        color: var(--ds-danger);
+      }
+      .x-reason[data-tone='attention'] {
+        color: var(--ds-attention);
+      }
+      .ds-cell-id > .x-fix {
+        flex: none;
+        margin-left: auto;
+      }
+    </style>
+  </head>
+  <body class="ds g" data-page="concept-providers-attention.html">
+    <script src="assets/ds.js"></script>
+    <script src="concept-kit.js"></script>
+    <script>
+      const D = DS
+      const { g, btn, status, count, esc } = D
+
+      /* The logos of apps/web/public/icons inlined: a page opened from disk
+         cannot load them as masks. */
+      const LOGOS = {
+        spotify:
+          'data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz48c3ZnIGlkPSJMYXllcl8xIiB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyMzYuMDUgMjI1LjI1Ij48ZGVmcz48c3R5bGU+LmNscy0xe3N0cm9rZS13aWR0aDowcHg7fTwvc3R5bGU+PC9kZWZzPjxwYXRoIGNsYXNzPSJjbHMtMSIgZD0ibTEyMi4zNywzLjMxQzYxLjk5LjkxLDExLjEsNDcuOTEsOC43MSwxMDguMjljLTIuNCw2MC4zOCw0NC42MSwxMTEuMjYsMTA0Ljk4LDExMy42Niw2MC4zOCwyLjQsMTExLjI2LTQ0LjYsMTEzLjY2LTEwNC45OEMyMjkuNzQsNTYuNTksMTgyLjc0LDUuNywxMjIuMzcsMy4zMVptNDYuMTgsMTYwLjI4Yy0xLjM2LDIuNC00LjAxLDMuNi02LjU5LDMuMjQtLjc5LS4xMS0xLjU4LS4zNy0yLjMyLS43OS0xNC40Ni04LjIzLTMwLjIyLTEzLjU5LTQ2Ljg0LTE1LjkzLTE2LjYyLTIuMzQtMzMuMjUtMS41My00OS40MiwyLjQtMy41MS44NS03LjA0LTEuMy03Ljg5LTQuODEtLjg1LTMuNTEsMS4zLTcuMDQsNC44MS03Ljg5LDE3Ljc4LTQuMzIsMzYuMDYtNS4yMSw1NC4zMi0yLjY0LDE4LjI2LDIuNTcsMzUuNTgsOC40Niw1MS40OSwxNy41MSwzLjEzLDEuNzksNC4yMyw1Ljc3LDIuNDUsOC45MVptMTQuMzgtMjguNzJjLTIuMjMsNC4xMi03LjM5LDUuNjYtMTEuNTEsMy40My0xNi45Mi05LjE1LTM1LjI0LTE1LjE2LTU0LjQ1LTE3Ljg2LTE5LjIxLTIuNy0zOC40Ny0xLjk3LTU3LjI2LDIuMTYtMS4wMi4yMi0yLjAzLjI2LTMuMDEuMTItMy40MS0uNDgtNi4zMy0zLjAyLTcuMTEtNi41OS0xLjAxLTQuNTgsMS44OS05LjExLDYuNDctMTAuMTIsMjAuNzctNC41Nyw0Mi4wNi01LjM4LDYzLjI4LTIuNCwyMS4yMSwyLjk4LDQxLjQ2LDkuNjIsNjAuMTYsMTkuNzQsNC4xMywyLjIzLDUuNjYsNy4zOCwzLjQzLDExLjUxWm0xNS45NC0zMi4zOGMtMi4xLDQuMDQtNi40Nyw2LjEzLTEwLjczLDUuNTMtMS4xNS0uMTYtMi4yOC0uNTItMy4zNy0xLjA4LTE5LjctMTAuMjUtNDAuOTItMTcuMDItNjMuMDctMjAuMTMtMjIuMTUtMy4xMS00NC40Mi0yLjQ1LTY2LjE4LDEuOTctNS42NiwxLjE1LTExLjE3LTIuNTEtMTIuMzItOC4xNi0xLjE1LTUuNjYsMi41MS0xMS4xNyw4LjE2LTEyLjMyLDI0LjEtNC44OSw0OC43NC01LjYyLDczLjI1LTIuMTgsMjQuNTEsMy40NCw0Ny45OSwxMC45NCw2OS44MSwyMi4yOSw1LjEyLDIuNjYsNy4xMSw4Ljk3LDQuNDUsMTQuMDlaIi8+PC9zdmc+Cg==',
+        tidal:
+          'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAxNiI+PHBhdGggZD0iTTQgMGw0IDQtNCA0LTQtNFptOCAwbDQgNC00IDQtNC00Wm04IDBsNCA0LTQgNC00LTRabS04IDhsNCA0LTQgNC00LTRaIi8+PC9zdmc+Cg==',
+        lastfm:
+          'data:image/png;base64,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',
+        discogs:
+          'data:image/png;base64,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',
+        musicbrainz:
+          'data:image/svg+xml;base64,PHN2ZyByb2xlPSJpbWciIHZpZXdCb3g9IjAgMCAyNCAyNCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48dGl0bGU+TXVzaWNCcmFpbno8L3RpdGxlPjxwYXRoIGQ9Ik0xMS41ODIgMEwxLjQxOCA1LjgzMnYxMi4zMzZMMTEuNTgyIDI0VjEwLjAxTDcuMSAxMi42Njh2My42NjRjLjAxLjExMS4wMS4yMjUgMCAuMzM2LS4xMDMuNDM1LS41NC44MDQtMSAxLjExMS0uODAyLjUzNy0xLjc1Mi41MDktMi4xNjYtLjExMS0uNDEzLS42Mi0uMTQxLTEuNjMxLjY2Ni0yLjE2OC4zODQtLjI4Ljg2My0uMzk5IDEuMzM0LS4zMzJWNi42MTljMC0uMTU0LjEzNC0uMjUyLjIyNi0uMzA4TDExLjU4MiAzem0uODM2IDB2Ni4xNjJjLjU3NC4wMyAxLjE0LjE2IDEuNjY4LjM4N2EyLjIyNSAyLjIyNSAwIDAgMCAxLjY1Ni0uNzE3IDEuMDIgMS4wMiAwIDEgMSAxLjgzMi0uODAzbC4wMDQuMDA2YTEuMDIyIDEuMDIyIDAgMCAxLTEuMjk1IDEuMTk3Yy0uMzQuNDAzLS43OTIuNjk4LTEuMjk3Ljg1LjM0LjI2My42NDEuNTc2Ljg5MS45MjhhMS4wNCAxLjA0IDAgMCAxIC43NzcuMTI1Yy43NjguNDg2LjU2OCAxLjY1Ny0uMzE4IDEuODU3LS44ODYuMi0xLjU3NC0uNzctMS4wOS0xLjUzOS4wMi0uMDMuMDQyLS4wNi4wNjUtLjA5YTMuNTk4IDMuNTk4IDAgMCAwLTEuNDM2LTEuMTY2IDQuMTQyIDQuMTQyIDAgMCAwLTEuNDU3LS4zNjl2NC4wMWMuODU1LjA2IDEuMjU2LjQ5MyAxLjU1NS44MzQuMjI3LjI1Ni4zNTYuMzkuNTc4LjQwMi4zMjMuMDE4LjU2OC4wMDguODA2IDBhNS40NCA1LjQ0IDAgMCAxIC44OTUuMDIyYy45NC0uMDE3IDEuMjcyLS4yMjYgMS42MDUtLjQ0NmEyLjUzMyAyLjUzMyAwIDAgMSAxLjEzMS0uNDYzIDEuMDI3IDEuMDI3IDAgMCAxIC4xMi0uMjYzIDEuMDQgMS4wNCAwIDAgMSAuMTA1LS4xMzdjLjAyMy0uMDI1LjA0Ny0uMDQ0LjA3LS4wNjZhNC43NzUgNC43NzUgMCAwIDEgMC0yLjQwNWwtLjAxMi0uMDFhMS4wMiAxLjAyIDAgMSAxIC42OTIuMjcyaC0uMDU3YTQuMjg4IDQuMjg4IDAgMCAwIDAgMS44NzdoLjA2M2ExLjAyIDEuMDIgMCAxIDEtLjU0NSAxLjg4M2wtLjA0Ny0uMDMzYTEgMSAwIDAgMS0uMzUyLS40NDIgMS44ODUgMS44ODUgMCAwIDAtLjgxNC4zNTQgMy4wMyAzLjAzIDAgMCAxLS43MDMuMzY1Yy43NTcuNTU1IDEuNzcyIDEuNiAyLjE5OSAyLjI5OWExLjAzIDEuMDMgMCAwIDEgLjI1Ni0uMDMzIDEuMDIgMS4wMiAwIDEgMS0uNTQ1IDEuODhsLS4wNDctLjAzYTEuMDE3IDEuMDE3IDAgMCAxLS4yNy0xLjM3Ni43Mi43MiAwIDAgMSAuMDUxLS4wNzJjLS40NDUtLjc3NS0yLjAyNi0yLjI4LTIuNDYtMi4zODdhNC4wMzcgNC4wMzcgMCAwIDAtMS4zMS0uMTE3Yy0uMjQuMDA4LS41MTMuMDE4LS44NjYgMC0uNTE1LS4wMjctLjc4My0uMzMzLTEuMDQzLS42MjktLjI2LS4yOTYtLjUxLS41Ni0xLjA1NS0uNjExVjE4LjVhMS44NzcgMS44NzcgMCAwIDAgLjQyNi0uMTM1LjMzMy4zMzMgMCAwIDEgLjA1OC0uMDI3Yy41Ni0uMjY3IDEuNDIxLS45MSAyLjA5Ni0yLjQ0N2ExLjAyIDEuMDIgMCAwIDEtLjI3LTEuMzQ0IDEuMDIgMS4wMiAwIDEgMSAuOTE1IDEuNTQgNi4yNzMgNi4yNzMgMCAwIDEtMS40MzIgMi4xMzYgMS43ODUgMS43ODUgMCAwIDEgLjY5MS4zMDYuNjY3LjY2NyAwIDAgMCAuMzcuMTY4IDMuMzEgMy4zMSAwIDAgMCAuODg4LS4yMjIgMS4wMiAxLjAyIDAgMCAxIDEuNzg3LS43OXYtLjAwNWExLjAyIDEuMDIgMCAwIDEtLjc3MyAxLjY4MyAxLjAyMiAxLjAyMiAwIDAgMS0uNzE5LS4yODcgMy45MzUgMy45MzUgMCAwIDEtMS4xNjguMjg3aC0uMDVhMS4zMTMgMS4zMTMgMCAwIDEtLjcxLS4yNzVjLS4yNjItLjE3Ny0uNTEtLjM0NS0xLjQwMi0uMTJhMi4wOTggMi4wOTggMCAwIDEtLjcwNy4yVjI0bDEwLjE2NC01LjgzMlY1LjgzMnptNC4xNTQgNC45MDRhLjM1Mi4zNTIgMCAwIDAtLjE5Ny42MzlsLjAxOC4wMWMuMTYzLjEuMzc4LjA1My40ODQtLjEwOHYtLjAwMmEuMzUyLjM1MiAwIDAgMC0uMzAzLS41Mzl6bS00Ljk5IDEuOTI4TDcuMDgyIDkuNXYybDQuNS0yLjY2OHptOC4zODUuMzhhLjM1Mi4zNTIgMCAwIDAtLjI5NS4xNjV2LjAwMmEuMzUuMzUgMCAwIDAgLjA5Ni40NzNsLjAxMy4wMWEuMzU3LjM1NyAwIDAgMCAuNDg3LS4xMDguMzUyLjM1MiAwIDAgMC0uMzAxLS41NDF6TTE2LjA5IDguNjQ3YS4zNTIuMzUyIDAgMCAwLS4yNzcuMTYzLjM1NS4zNTUgMCAwIDAgLjI5Ni41NGMuNDgyIDAgLjQ2My0uNzMtLjAyLS43MDN6bTMuODc3IDIuNDc3YS4zNTIuMzUyIDAgMCAwLS4yOTUuMTY0LjM1LjM1IDAgMCAwIC4wOTQuNDc1bC4wMTUuMDFhLjM1Ny4zNTcgMCAwIDAgLjQ4NS0uMTEuMzUyLjM1MiAwIDAgMC0uMy0uNTM5em0tNC4zNzUgMy41OTRhLjM1Mi4zNTIgMCAwIDAtLjI5MS4xNzIuMzUuMzUgMCAwIDAtLjA0LjI2NS4zNTIuMzUyIDAgMSAwIC4zMy0uNDM3em00LjM3NS43ODlhLjM1Mi4zNTIgMCAwIDAtLjI5NS4xNjR2LjAwMmEuMzUyLjM1MiAwIDAgMCAuMDk0LjQ3M2wuMDE1LjAxYS4zNTcuMzU3IDAgMCAwIC40ODUtLjEwOC4zNTIuMzUyIDAgMCAwLS4zLS41NHptLTIuODAzIDIuNDg4di4wMDJhLjM0Ny4zNDcgMCAwIDAtLjIyMy4wODQuMzUyLjM1MiAwIDAgMCAuMjMuNjIuMzQ3LjM0NyAwIDAgMCAuMjMtLjA4NS4zNDguMzQ4IDAgMCAwIC4xMi0uMjQuMzUzLjM1MyAwIDAgMC0uMzUtLjM4LjM0Ny4zNDcgMCAwIDAtLjAwNyAwWiIvPjwvc3ZnPg==',
+        rym: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAACXBIWXMAAAPoAAAD6AG1e1JrAAANLElEQVR42u1d3XMcRxGf3b2TEluWFEm2X6CKV6p4oXiNYkzKJi5/wJ/CR1EEE6wDghN4AP4NXqBiK47BDyQKVfB38BTZUWRbifDd7e0yW+qpNM3M7Mzefsyeuqu6pJLu9m63e7p7+uM3QjAxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExtU8RYaZTIvQhcEz+p/6esEIsHsUagS9LXpO8KvmcRuhDVoTFoAQJ9LzktyT/TPJDyRPJzyQ/kfy25HclvyF5AAqToPcz9dDcK3N+RvI9yTPJqeTcwmNQiF9KPkuUiKlHJn8Av9+S/IXkDAQ8AU7hb4rp34vXfix5G66zxC6hXyZ/AKs+Rys/K1n9ipVC5PC+6xwX9Ef4MZj8+2jFzxwFT3kKPz+XPEIuIeZHHR4N4ecNMPku/t7XGuwiJWMlCFD415HQ6xA+VoIXrAT9EP5sDpNfxsoSvM9KcPqEz0rAwmclYOGzEgSzz+9S+KwEHQv/ChJ8V8KnSrCLvh+njkVzKd7i4T4iiZo8ICU4g74nU83CFyjDlwYi/Bx9nxkkoW6QWIWpJtN/U3yZ288D5NRQP2Cqye+nAQs/R8o54yKSqK2mL4jfTwNXAKwEU7BaAqqTAxZptf3+iARbfeAMBan3kPDZGniu/k3Jn6KHmvdUCXBzyZCtgbsC3As88PMJDlVfwQpybbxdtAR+3+3pyjcpgXJhe5IvkfvldnTN6n/Yo8DPp7lEKfSHSBEi5B6S0zywom56S5y0bC+KBaDWACv1R5JfEyeNpwlJfi0RhVh4pRiQyH/ag1WtOEXdxZjxa0yKULzuE8l/hJxHIfiXDe5xSDjRjLpV4YRcs7PVvwK9+aGtfp2gq9QNJuS+psQiHIuT+YQPYCFcg4XxijiZaOLgryPfnWr+/lzyIfz/r5J/KvlXILg7ku+CMh+BS8sMFiCzfE7Rj/gZKAr+jOL6v4XnVazadXEy6ubL6/D+4jrviJMJqW930QGtzP/dAMy/ThhqZT6E8bK3IFZZgYe4bLBqq/Ca4rVvwgPeRxaEBofY0owdtsCFgjwFBavKT+E66n7vEpm0Zv7PwcPpygKkxLS7+maTfx4aXrcEgd8eEvJM4x5s7mcy59yDLoU9ht/3Ub4i6sL8dx2ZP5b8B8lXYRXQ6HyI0rplETr+/5Ckg5fAMuxAokhnEXyD0apMr3mtzQaXLsx/ppkHLHzsD8XJJDGtS9S5P480CaAroHT7SCmnHTa47LRV0sbRfxvmPyPbM5ekTBvAFepzNohFSFtOhqnP+kAjo8aTP0cNKgA1rdjMC7IXjjraBWH0km1IElE3lbVgGXMIDlfbUABl/m83aP7xXvsAtmkbmnx8HXhDJq5qES6BhcrJmHudyqAblc8BMKPxOKDJun9KqnE7RPBVsl5RCd6Q7T59rAtVyktgEcbEJZgwD1zYtJMYNxUHqJtfRxdVFuA3NVoAignwEarHxxXMfGTZ1mG8IRNTHCIfV5MQqJuLkn8g+W+aLGJVfgFJrSeQp3gTAuGkqe7eb8FDEzWnf8sqbj6CjzQWIgKcgC0N3tChIclyRB7sBaRIUUVFsOEeHTokfo4INpLKJq61Hf+oD1utofqHg6QvAB6Gbrl8tmf4QV9AWbzH8ACzit9xCqsXbzd9FCEyuC4XS2SzSlVdVWVLENWkABjEgfr5xDGdSQXgYmp9fa+ugEQD0sQz/VolFrHhI0ZtNXuuE5dQdQuIW8U/Jn4+8XiAphRtaqjkzeumaMr5AJDJ5mkXq1IC7oTWIAZQqVABPswnAMzItg7DurmYL13yZQR+cUyE3uTeOyNRuKldTHDr9//u6ZWivCdO5vF8/DzO7SvBH3SQcNEVYkzBa1cJqkYsRYRMv1KAHQcFwL4eD124buuwf10Bq3EwRwGmyT6DrlLUUcmWtzMLMDP02A8cgh9dZm0PXbcLwWMLo+r5z1FdnirCQ0uRaljBr5tawXS9DMtdK0BqwOtzNfdDTW69yxVPaxFX4DtuwM9rcJ/va4LifUuZmiqFjU1KcRaUrNjy/ho+806TVUGbAuAHRseuE0csAWXuR2iXMe2g1Twlu5Z7KHax5UdoHQDXAvZRckl1Jq06BsDnSCvYu5AUeoJyHMri/rjJ7iCTAszQ7/fRw3L19bHG3E86qq8r4X8Gsc4W2v28RLKCyiS/hHIlVBHG5D4ykt27C6t2pGHap3iIXI4ux5GjamnSVhBY1eRjBTkDO4Su/DwV/n2y4geOiRs1RxghjIQpqnVMaiiezSwt7EUf5FeaLAlTC/AfA9JG7FhLFwguNuugmYI+WAUdM9DcywDM72Wi4IVp/iZYgSWUL9EhomaWcq6Ns5KEVqM9AbZEkK/Jx5k85es/D2CkLENJqg2Na/oGmPWviZN+f0H6BIv7/7rk14kFxEowbXBotlEF0KWCN2H1P/BA28LnAmzD9jBv+MH4Io3vkJWvK4dj309rJCugQJdJ0Qe7zWmDCnAIAWPtLiAmF1wnpjB27CI+S1b9JICBEt3q12EIxsS/C0u/wPeBcQyVQKGqCWuHFWC1zb7A2NHkR5pzAUKZIlYrckTcHO6BwEfarMGqLhbAV0GplzVbr9fRahySNrq60VPGqEu6lYaQyCPKp4FeCKvetvoFCO47ml2Quo+n4AKfwbZsj1Q2Y0sjbZ0IKrg4ddzUFpD6QOHROHo2oEDPxfcPSLMGfpg3iP+ekch8ipDGTC4Ew+flNW0HcSAeBHAFPgdot4ajYNpop940+E3dBLSuoWSqsSRRg/MU86TbG40LljRR/jhQ0Ajd1oluewdkBG7mMKEzsqRi6UTVZI76hG/upZVpmSaPgmkq6/fIsu31LX/nYClMg5rzzFTOk24XbeACU38/bQHlw2d4smzFDi2Zz5873JNLMqZqT2WQJl+QXPluA3v7soEIX3SPqhZg5GEBXBRgHfoJyhRghoLNoEw+9mmbCB/wRQ3C1zVh+oIrPDege2SeMYBSgKua91XJxvkoAG6gfS8kk09v5s81JTdSTX+BaSDCBq+ygpokbOgeWAHO12CyXbJxLtejq/6WZ+e0aLtBdN4h0ZQEjXgQ4wL4u2iOLakN3UMpxm1k0XDiB3/u/RJFnzpk48qCQNOqT0I83kY9nPOO/qwM5UOBPVzUBGRVINZc0D2mqIfPlD83xTmYsWJdsQRopm2gaUqqN6eZ+KCEUsF/qOmkTUjzZNPoHnmJ4NT3wIdcZ+QnPnMgEXZA7Sdka1d11cehAEW6DIqUCb6NXvqIKFbxsP/iWEjB9Y83APLtDvDvUB5+4AiqeWwYMIkdS+txaFCxn1qCmtTQO9/VNA1VtiJz+S9RDrQUWR58VPI+tcN4jJ6TbsTMpbSuFHib7GCCgou1jX63MU/nc7KZADi5Vxxr6SYI2LJn9A5qFx95DpnGqPxexDP/kPz7UGoAAm7mgLRyzzP6PQ+6h+/YdJNWCFvJP0n+CfwuKnZO30RopFttYgP6WIGZYfTbdRA0mQPdoyrCR9MTuDE0jvoKPtF0Thf8i7bRQV37BorkzT8lv+q5laFCr4LuUYbw0fX0buI5Da1W/S2wpDNUcNoIZfXTLcll2Mvj0W9TZxEVivKFeJt2NGfdXCWWfkSaPOJAz18wQc/hecuboR57GxlWmq6ziL7mKgj9E022rQqy1oRMLlXZbrUteBv4JC4Fi5APo0g8GkWFAVcvrQndgxaXTAmXQUCCH6FgWlkw3Lu4GboCVJ3+TVtoGE1r2p00LXi6hZ6RnsNeopDQ2YCjjrB1adGlzcSUr+B1beuDPp8mjnsFJx0fMuGaoYxqEjpWKhfB49rKrseAapBBYZG5+p74coAhpNmAshpFZDlvwHag0xIRGK5GukDdzBw6jXtj9rfB56YBnynsejycbWROl4004RfaFoHuVPPeoo/FqFtY3fQs8G7h1IDscR4he6xBZm9F/P+BTgo25oEG4WTi2Ae4EMKnqeLrKAAL/XxhahHUqWPPIBNZuLO/S/43WDd6oFNeAb9QJ/yhEIuFMdgnJcgtsLEuOII++IULLXybEkx7oASmmYSUzAhWTVxNT4PwTUqwSAdOz4tItvDCp0rQhxnCJq3JWAOmufDC79sUcVNJqIkGlCoRp4z6giPQhMmnc34DcUopChAyro1C1A0PuPxTowQhgUY2dcZAkHN+IcUFcSAo4U0eLhGfRn8vKrRq03MCujogwrf5JC05XiZmMVc7KcR2REzWYWKIFrnG8F1HcxwwxeR5SBRNv2YNC3xMtqzqb3uaKiL7+po7aXCZ9RE8+GNhRgmZVDimVQfmTK9/DJ/9CL7LxYqHTDJVmPQVaKRriZRgJ1CVy2pe/U/h2g/gs67BZ7/cQCcR0xwncp6D7pvbICh86MIzR8YHOozgWltw7eWKAx9MDZ6cpWvDoseurHqy6bjWGPn4iAUfpkJEovzgJeExZDoM4RRPpnoUI/jjWpmYmJiYmJiYmJiYmJiYmJiYmJiY6qX/AmV+Ucb6IcdeAAAAAElFTkSuQmCC',
+        tmdb: 'data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PSIwIDAgMjQgMjQiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHRpdGxlPlRoZSBNb3ZpZSBEYXRhYmFzZTwvdGl0bGU+PHBhdGggZmlsbD0iIzA4N2Q3NyIgZD0iTTYuNjIgMTJhMi4yOTEgMi4yOTEgMCAwIDEgMi4yOTItMi4yOTVoLS4wMTNBMi4yOTEgMi4yOTEgMCAwIDEgMTEuMTg5IDEyYTIuMjkxIDIuMjkxIDAgMCAxLTIuMjkgMi4yOTFoLjAxM0EyLjI5MSAyLjI5MSAwIDAgMSA2LjYyIDEyem0xMC43Mi00LjA2Mmg0LjI2NmEyLjI5MSAyLjI5MSAwIDAgMCAyLjI5LTIuMjkxIDIuMjkxIDIuMjkxIDAgMCAwLTIuMjktMi4yOTZIMTcuMzRhMi4yOTEgMi4yOTEgMCAwIDAtMi4yOTEgMi4yOTYgMi4yOTEgMi4yOTEgMCAwIDAgMi4yOSAyLjI5ek0yLjY4OCAyMC42NDVoOC4yODVhMi4yOTEgMi4yOTEgMCAwIDAgMi4yOTEtMi4yOTIgMi4yOTEgMi4yOTEgMCAwIDAtMi4yOS0yLjI5NUgyLjY4N2EyLjI5MSAyLjI5MSAwIDAgMC0yLjI5MSAyLjI5NSAyLjI5MSAyLjI5MSAwIDAgMCAyLjI5IDIuMjkyem0xMC44ODEtNi4zNTRoLjgxbDEuODk0LTQuNTg2SDE1LjE5bC0xLjE1NCAzLjAwOGgtLjAxM2wtMS4xMzUtMy4wMDhoLTEuMTU0em00LjIwOCAwaDEuMDExVjkuNzA1aC0xLjAxMXptMi44NzggMGgzLjIzNXYtLjkzaC0yLjIyM3YtLjkzM2gxLjk5di0uOTM0aC0xLjk5di0uODU1aDIuMTA3di0uOTM0aC0zLjExMnpNMS4zMSA3Ljk0MWgxLjAxVjQuMjQ3aDEuMzF2LS44OTVIMHYuODk1aDEuMzF6bTMuNzQ3IDBoMS4wMTFWNS45NTloMS45NTh2MS45ODRoMS4wMTF2LTQuNTloLTEuMDF2MS43MTFINi4wNjFWMy4zNTFINS4wNTd6bTUuMzQ4IDBoMy4yNDJ2LS45MzNIMTEuNDF2LS45MzRoMS45OXYtLjkzM2gtMS45OXYtLjg1NmgyLjEwN3YtLjkzNGgtMy4xMTJ6TS4xNjIgMTQuMjk2aDEuMDA1di0zLjUyaC4wMTNsMS4xNjcgMy41MmguNzY1bDEuMjA2LTMuNTJoLjAxM3YzLjUyaDEuMDExdi00LjU5SDMuODJMMi43NTUgMTIuN2gtLjAxM0wxLjY4NiA5LjcwNUguMTU2em0xNC41MzQgNi4zNTNoMS42NDFhMy4xODggMy4xODggMCAwIDAgLjk4LS4xNDkgMi41MzEgMi41MzEgMCAwIDAgLjgyNC0uNDM3IDIuMTIzIDIuMTIzIDAgMCAwIC41NjctLjcxMyAyLjE5MyAyLjE5MyAwIDAgMCAuMjIzLS45ODMgMi4zOTkgMi4zOTkgMCAwIDAtLjIxOC0xLjA3IDEuOTU4IDEuOTU4IDAgMCAwLS41ODYtLjcxNiAyLjQwNSAyLjQwNSAwIDAgMC0uODczLS4zOTIgNC4zNDkgNC4zNDkgMCAwIDAtMS4wNDYtLjEzaC0xLjUxOXptMS4wMTMtMy42NTZoLjU5NmEyLjI2IDIuMjYgMCAwIDEgLjYwNi4wOCAxLjUxNCAxLjUxNCAwIDAgMSAuNTAzLjI0NCAxLjE2NyAxLjE2NyAwIDAgMSAuMzQuNDEyIDEuMjggMS4yOCAwIDAgMSAuMTMuNTg3IDEuNTQ2IDEuNTQ2IDAgMCAxLS4xMy42NTggMS4xMjcgMS4xMjcgMCAwIDEtLjM0Ny40MzMgMS40MSAxLjQxIDAgMCAxLS41MTguMjM4IDIuNzk3IDIuNzk3IDAgMCAxLS42NDkuMDdoLS41Mzh6bTQuNjg2IDMuNjU2aDEuODhhMi45OTcgMi45OTcgMCAwIDAgLjYxMy0uMDY0IDEuNzM1IDEuNzM1IDAgMCAwIC41NTQtLjIxNCAxLjIyMSAxLjIyMSAwIDAgMCAuNDAyLS4zOSAxLjEwNSAxLjEwNSAwIDAgMCAuMTU1LS42MDYgMS4xODggMS4xODggMCAwIDAtLjA3MS0uNDE1IDEuMDEgMS4wMSAwIDAgMC0uMjA0LS4zNCAxLjA4NyAxLjA4NyAwIDAgMC0uMzE3LS4yNCAxLjI5NyAxLjI5NyAwIDAgMC0uNDEzLS4xM3YtLjAxMmExLjIwMyAxLjIwMyAwIDAgMCAuNTc1LS4zNjYuOTYyLjk2MiAwIDAgMCAuMjE2LS42NDggMS4wODEgMS4wODEgMCAwIDAtLjE0OS0uNjAzIDEuMDIyIDEuMDIyIDAgMCAwLS4zODktLjM1NCAxLjY3MyAxLjY3MyAwIDAgMC0uNTQtLjE2OSA0LjQ2MyA0LjQ2MyAwIDAgMC0uNi0uMDQxaC0xLjcxMnptMS4wMTEtMy43MzRoLjY4N2ExLjQgMS40IDAgMCAxIC4yNC4wMjIuNzQ4Ljc0OCAwIDAgMSAuMjIuMDc1LjQzMi40MzIgMCAwIDEgLjE2LjE0Ny40MTguNDE4IDAgMCAxIC4wNjEuMjM2LjQ3LjQ3IDAgMCAxLS4wNTUuMjMzLjQzMy40MzMgMCAwIDEtLjE0Ni4xNTYuNjIuNjIgMCAwIDEtLjIwNC4wODQgMS4wNTggMS4wNTggMCAwIDEtLjIzLjAyNmgtLjc0NXptMCAxLjgzNWguNzY1YTEuOTYgMS45NiAwIDAgMSAuMjY2LjAyIDEuMDE1IDEuMDE1IDAgMCAxIC4yNi4wNy41MTkuNTE5IDAgMCAxIC4yMDQuMTUyLjQwNi40MDYgMCAwIDEgLjA4LjI2LjQ4MS40ODEgMCAwIDEtLjA2LjI1My41MTkuNTE5IDAgMCAxLS4xNi4xNjguNjIuNjIgMCAwIDEtLjIxNy4wOSAxLjE1NSAxLjE1NSAwIDAgMS0uMjM3LjAyN0gyMS40eiIvPjwvc3ZnPgo=',
+        youtube:
+          'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyOCAyMCI+PHBhdGggZmlsbC1ydWxlPSJldmVub2RkIiBkPSJNNSAxaDE4YTUgNSAwIDAgMSA1IDV2OGE1IDUgMCAwIDEtNSA1SDVhNSA1IDAgMCAxLTUtNVY2YTUgNSAwIDAgMSA1LTVabTYgNXY4bDgtNFoiLz48L3N2Zz4K',
+        imdb: 'data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PSIyLjUgOCAxOC41IDgiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHRpdGxlPklNRGI8L3RpdGxlPjxwYXRoIGQ9Ik00Ljc5NTQgOC4yNjAzdjcuMzYzNkgyLjg4OTlWOC4yNjAzaDEuOTA1NXptNi41MzY3IDB2Ny4zNjM2SDkuNjcwN3YtNC45NzA0bC0uNjcxMSA0Ljk3MDRINy44MTNsLS42OTg2LTQuODYxOC0uMDA2NiA0Ljg2MThoLTEuNjY4VjguMjYwM2gyLjQ2OGMuMDc0OC40NDc2LjE0OTIuOTY5NC4yMzA3IDEuNTczNGwuMjcxMiAxLjg3MTMuNDQwNy0zLjQ0NDdoMi40ODE3em0yLjk3NzIgMS4zMjg5Yy4wNzQyLjA0MDQuMTIyLjEwOC4xNDE3LjIwMzQuMDI3OS4wOTUzLjAzNDUuMzExOC4wMzQ1LjY0NDJ2Mi44NTQ4YzAgLjQ4ODEtLjAzNDUuNzg2Ny0uMDk1NS44OTU0LS4wNjA5LjExNTItLjIzMDQuMTY5NS0uNTAxOC4xNjk1VjkuNTIxMWMuMjA0IDAgLjM0NTcuMDIwNS40MjExLjA2ODF6bS0uMDIxMSA2LjAzNDdjLjQ1NDMgMCAuODAwNi0uMDI2NSAxLjAyNDUtLjA3NDIuMjMwNC0uMDQ3Ny40MjA0LS4xMzU3LjU2OTQtLjI2NDguMTU1Ni0uMTIxOC4yNjQyLS4yOTguMzI1MS0uNTIxOS4wNjExLS4yMjM4LjEwMjEtLjY2NDguMTAyMS0xLjMyMjR2LTIuNTgzMmMwLS42OTg2LS4wMjcxLTEuMTY2OC0uMDc0Mi0xLjQwMzktLjA0MS0uMjM3LS4xNDMxLS40NTQzLS4zMTI2LS42NDM3LS4xNjk1LS4xOTczLS40MTk4LS4zMzI0LS43NDU2LS40MjEtLjMxOTEtLjA4MDgtLjg1NDItLjEyODUtMS43Njk0LS4xMjg1aC0xLjQyNDR2Ny4zNjM2aDIuMzA1MXptNS4xNC0xLjc4MjdjMCAuMzUyMy0uMDE5OS41NzYyLS4wNTQ0LjY3MDgtLjAzMy4wOTQ3LS4xODk0LjE0MjQtLjMwNDYuMTQyNC0uMTA4NiAwLS4xOS0uMDQ3Ny0uMjIzOC0uMTM1MS0uMDQxLS4wODg3LS4wNjA5LS4yOTg2LS4wNjA5LS42MjM4di0xLjk0NjljMC0uMzMyNC4wMTk5LS41NDIzLjA1NDMtLjYyMzcuMDMzOC0uMDgwOC4xMDg2LS4xMjIuMjE3MS0uMTIyLjExNTMgMCAuMjcwOS4wNDEyLjMxMTQuMTQyNS4wNDEuMDk0Ny4wNjA5LjI5ODYuMDYwOS42MDMydjEuODkyNnptLTIuNDc0Ny01LjU4MDl2Ny4zNjM2aDEuNzE1N2wuMTE1Mi0uNDY3NWMuMTU1Ni4xODk0LjMyNTEuMzMyNC41MTUyLjQyNzEuMTgyOC4wODgxLjQ2MDguMTM1Ny42NzguMTM1Ny4zMDQ3IDAgLjU2MjktLjA3NDguNzgwMi0uMjM3LjIxNjUtLjE1NjIuMzU4OS0uMzQ2Mi40MTk4LS41NjI4LjA1NDMtLjIxNzMuMDg4Ny0uNTQzLjA4ODctLjk4NDF2LTIuMDY3NWMwLS40NDA5LS4wMTM5LS43MzI0LS4wMzQ0LS44NjgxLS4wMTk5LS4xMzU3LS4wNzQyLS4yNzgxLS4xNjk1LS40MjA0LS4xMDIxLS4xNDI1LS4yNDM3LS4yNTEtLjQyNzItLjMzMjUtLjE4MzQtLjA3NDItLjM5OTktLjExNTItLjY1NzYtLjExNTItLjIxNzIgMC0uNDk1Mi4wNDc3LS42ODQ2LjEyODUtLjE4MzUuMDg4Ny0uMzUzLjIyMzgtLjUwODYuNDAwN1Y4LjI2MDNoLTEuODMwOXoiLz48L3N2Zz4K',
+        letterboxd:
+          'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAxNiI+PG1hc2sgaWQ9ImN1dCI+PHJlY3Qgd2lkdGg9IjI0IiBoZWlnaHQ9IjE2IiBmaWxsPSIjZmZmIi8+PHBhdGggZD0iTTguNSA0LjQzYTUgNSAwIDAgMSAwIDcuMTQgNSA1IDAgMCAxIDAtNy4xNG03IDBhNSA1IDAgMCAxIDAgNy4xNCA1IDUgMCAwIDEgMC03LjE0IiBmaWxsPSIjMDAwIi8+PC9tYXNrPjxnIG1hc2s9InVybCgjY3V0KSI+PGNpcmNsZSBjeD0iNSIgY3k9IjgiIHI9IjUiLz48Y2lyY2xlIGN4PSIxMiIgY3k9IjgiIHI9IjUiLz48Y2lyY2xlIGN4PSIxOSIgY3k9IjgiIHI9IjUiLz48L2c+PC9zdmc+Cg==',
+        trakt:
+          'data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PSIwIDAgMjQgMjQiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHBhdGggZmlsbD0iI2VkMWMyNCIgZD0ibTE1LjA4MiAxNS4xMDctLjczLS43MyA5LjU3OC05LjU4M2E0LjQ5OSA0LjQ5OSAwIDAgMC0uMTE1LS41NzVMMTMuNjYyIDE0LjM4MmwxLjA4IDEuMDgtLjczLjczLTEuODEtMS44MUwyMy40MjIgMy4xNDRjLS4wNzUtLjE1LS4xNTUtLjMtLjI1LS40NEwxMS41MDggMTQuMzc3bDIuMTU0IDIuMTU1LS43My43My03LjE5My03LjE5OS43My0uNzMgNC4zMDkgNC4zMUwyMi41NDYgMS44NkE1LjYxOCA1LjYxOCAwIDAgMCAxOC4zNjIgMEg1LjYzNUE1LjYzNyA1LjYzNyAwIDAgMCAwIDUuNjM0VjE4LjM3QTUuNjMyIDUuNjMyIDAgMCAwIDUuNjM1IDI0aDEyLjczMkMyMS40NzcgMjQgMjQgMjEuNDggMjQgMTguMzdWNi4xOWwtOC45MTMgOC45MTh6bS00LjMxNC0yLjE1NUw2LjgxNCA4Ljk4OGwuNzMtLjczIDMuOTU0IDMuOTZ6bTEuMDc1LTEuMDg0LTMuOTU0LTMuOTYuNzMtLjczIDMuOTU5IDMuOTZ6bTkuODUzIDUuNjg4YTQuMTQxIDQuMTQxIDAgMCAxLTQuMTQgNC4xNEg2LjQzOGE0LjE0NCA0LjE0NCAwIDAgMS00LjEzOS00LjE0VjYuNDM4QTQuMTQxIDQuMTQxIDAgMCAxIDYuNDQgMi4zaDEwLjM4N3YxLjA0SDYuNDM4Yy0xLjcxIDAtMy4wOTkgMS4zOS0zLjA5OSAzLjFWMTcuNTVjMCAxLjcxIDEuMzkgMy4xMDUgMy4xIDMuMTA1aDExLjExN2MxLjcxIDAgMy4xLTEuMzk1IDMuMS0zLjEwNXYtMS43NTRoMS4wNHYxLjc1NHoiLz48L3N2Zz4K',
+        metacritic:
+          'data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PSIwIDAgMjQgMjQiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHBhdGggZmlsbD0iIzMzMyIgZD0iTTExLjk5IDBBMTIgMTIgMCAxIDAgMjQgMTJ2LS4wMTRBMTIgMTIgMCAwIDAgMTEuOTkgMFptLS4wNTUgMi41NjRhOS4zOTkgOS4zOTkgMCAwIDEgOS40MDcgOS4zODl2LjAxYTkuMzk5IDkuMzk5IDAgMSAxLTkuNDA4LTkuMzk5Wm0tMS42MSAxNy4xOTggMi4wNDYtMi4wNDYtMy45NC0zLjk0Yy0uMTY1LS4xNjYtLjM0NS0uMzczLS40NDItLjYwOC0uMjIxLS40Ny0uMzE4LTEuMjAzLjIyMS0xLjc0Mi42NjQtLjY2NCAxLjU0OC0uMzg3IDIuNDA2LjQ3bDMuNzg4IDMuNzg4IDIuMDQ2LTIuMDQ2LTMuOTU0LTMuOTU0YTIuNDggMi40OCAwIDAgMS0uNDU2LS42MjJjLS4yNjMtLjUzOS0uMjUtMS4yMTYuMjM1LTEuNy42NzctLjY3OCAxLjU2Mi0uNDI5IDIuNTQ0LjU1M2wzLjY3NyAzLjY3NyAyLjA0Ni0yLjA0Ni0zLjk4Mi0zLjk4MmMtMi4wMTgtMi4wMTgtMy45MTItMS45NDktNS4yMTItLjY1LS40OTguNDk5LS44MDIgMS4wMjQtLjk1NCAxLjYxOGE0LjAyNiA0LjAyNiAwIDAgMC0uMDU1IDEuNjg2bC0uMDI3LjAyOGMtLjk5Ni0uNDE0LTIuMTMtLjE2Ni0zIC43MDUtMS4xNjIgMS4xNjEtMS4xMiAyLjM5Mi0uOTgyIDMuMTFsLS4wNDIuMDQzLTEuMDA5LS44MTYtMS43NyAxLjc3YTY0LjEgNjQuMSAwIDAgMSAyLjIxMyAyLjF6Ii8+PC9zdmc+Cg==',
+        rottentomatoes:
+          'data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PSIwIDAgMjQgMjQiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHRpdGxlPlJvdHRlbiBUb21hdG9lczwvdGl0bGU+PHBhdGggZmlsbD0iI2UyMjYyNSIgZD0iTTUuODY2IDBMNC4zMzUgMS4yNjJsMi4wODIgMS44Yy0yLjYyOS0uOTg5LTQuODQyIDEuNC01LjAxMiAyLjMzOCAxLjM4NC0uMzIzIDIuMjQtLjQyMiAzLjM0NC0uMzM1LTcuMDQyIDQuNjM0LTQuOTc4IDEzLjE0OC0xLjQzNCAxNi4wOTQgNS43ODQgNC42MTIgMTMuNzcgMy4yMDIgMTcuOTEtMS4zMTZDMjcuMjYgMTMuMzYzIDIyLjk5My42NSAxMC44NiAyLjc2NmMuMTA3LTEuMTcuNjMzLTEuNTAzIDEuMjQzLTEuNjAyLS44OS0xLjQ5My0zLjY3LS43MzQtNC41NTYgMS4zNzRDNy41MiAyLjYwMiA1Ljg2NiAwIDUuODY2IDB6TTQuNDIyIDcuMjE3SDYuOWMyLjY3MyAwIDIuODk4LjAxMiAzLjU1LjIwMiAxLjA2LjMwNyAxLjg2OC45NzMgMi4zMTMgMS45MDQuMDUuMTA2LjA5Mi4yMDYuMTMuMzA1bDcuNjIzLjAwOC4wMjcgMi45MTItMi43NDUtLjAyNHY3LjU0OWwtMi45ODItLjAxNnYtNy41MjJsLTIuMTI3LjAxNmEyLjkyIDIuOTIgMCAwIDEtMS4wNTYgMS4xMzRjLS4yODcuMTc2LS4zLjE5LS4yNTQuMjY0LjEyNy4yIDIuMTI1IDMuNjQyIDIuMTI1IDMuNjU5bC0zLjM5LjAxOS0yLjAxMy0zLjM3NmMtLjAzNC0uMDQ3LS4xMjItLjA2OC0uMzQ0LS4wODRsLS4yOTctLjAyLjAzNyAzLjQ4LTMuMDc1LS4wMzh6bTMuMDE2IDIuMjg4bC4wMjQuMzM4Yy4wMTQuMTg2LjAyNC43MjkuMDI0IDEuMjA2di44NjdsLjU4Mi0uMDI1Yy4zMi0uMDEzLjY5NS0uMDQ5LjgzMy0uMDc4LjY5NC0uMTQ2IDEuMDQ4LS40NzggMS4wODctMS4wMTguMDI3LS4zNzgtLjA2My0uNjM2LS4zMDMtLjg3LS4zMTgtLjMwOS0uNzYxLS40MTYtMS43MzMtLjQxOFoiLz48L3N2Zz4K',
+      }
+      Object.entries(LOGOS).forEach(([id, uri]) => {
+        D.PROVIDERS[id].logo = uri
+      })
+
+      /* Providers, invented, every one fine. Names from DS.PROVIDERS. */
+      const IDLE = { state: 'done', label: 'Idle' }
+      const base = (id, group, purpose, conn, o = {}) => ({
+        id,
+        group,
+        purpose,
+        conn,
+        queue: IDLE,
+        queued: 0,
+        running: 0,
+        failed: 0,
+        last: '1 h ago',
+        seed: 3,
+        budget: null,
+        runsOn: 'Server',
+        ...o,
+      })
+      const FINE = [
+        base(
+          'lastfm',
+          'account',
+          'Scrobbles, listeners and tags',
+          'connected',
+          { last: '4 min ago', seed: 5 },
+        ),
+        base('letterboxd', 'account', 'Film diary and ratings', 'connected', {
+          seed: 7,
+        }),
+        base('sonos', 'account', 'Rooms and what they play', 'connected', {
+          last: '6 min ago',
+          seed: 9,
+        }),
+        base(
+          'spotify',
+          'account',
+          'Playback, library and playlists',
+          'connected',
+          { last: '6 min ago', seed: 3 },
+        ),
+        base('tidal', 'account', 'Track matches and playback', 'connected', {
+          last: '2 h ago',
+          seed: 11,
+        }),
+        base('trakt', 'account', 'Film and series history', 'connected', {
+          last: '3 h ago',
+          seed: 13,
+        }),
+        base(
+          'youtube',
+          'account',
+          'Subscribed channels and their videos',
+          'connected',
+          { last: '25 min ago', seed: 15, budget: [820, 10000] },
+        ),
+        base('discogs', 'metadata', 'Album metadata and releases', 'key', {
+          last: '2 min ago',
+          seed: 17,
+          budget: [41, 60],
+        }),
+        base('imdb', 'metadata', 'Film ratings and votes', 'not-required', {
+          last: '34 min ago',
+          seed: 19,
+        }),
+        base('mdblist', 'metadata', 'Film keywords and lists', 'key', {
+          last: '3 h ago',
+          seed: 21,
+          budget: [640, 1000],
+        }),
+        base(
+          'metacritic',
+          'metadata',
+          'Album and film scores',
+          'not-required',
+          { last: '1 day ago', seed: 23 },
+        ),
+        base(
+          'musicbrainz',
+          'metadata',
+          'Release groups, genres and identifiers',
+          'not-required',
+          { seed: 25 },
+        ),
+        base('omdb', 'metadata', 'Film metadata and ratings', 'key', {
+          last: '5 h ago',
+          seed: 27,
+          budget: [120, 1000],
+        }),
+        base('rym', 'metadata', 'Album ratings and genres', 'key', {
+          last: '5 h ago',
+          seed: 29,
+          runsOn: 'Local worker · online',
+        }),
+        base('rottentomatoes', 'metadata', 'Film scores', 'not-required', {
+          last: '2 days ago',
+          seed: 31,
+        }),
+        base('tmdb', 'metadata', 'Films, people and artwork', 'key', {
+          last: '34 min ago',
+          seed: 33,
+        }),
+      ]
+
+      /* What is wrong. kind: 'access' (a key or sign-in is missing),
+         'queue' (the queue is held), 'jobs' (only failed jobs). notice:
+         [sentence, tone, action] as the app writes it today; leave it out
+         where the app shows no notice. reason and fix: Concept A's line on
+         the row and the row's button. */
+      const KEY = 'Add the required credentials'
+      const DISCOGS = {
+        conn: 'needs-key',
+        queue: {
+          state: 'attention',
+          label: 'Stopped · access denied',
+          detail:
+            'Access was denied. Requests stay halted until the credentials are updated.',
+        },
+        queued: 2,
+        failed: 2,
+        last: '9 days ago',
+        kind: 'access',
+        notice: [
+          'Access was denied. Requests stay halted until the credentials are updated. 2 jobs are queued.',
+          'danger',
+          'Add key',
+        ],
+        reason: 'Access denied · 2 held',
+        fix: 'Add key',
+      }
+      const PROBLEMS = {
+        spotify: {
+          conn: 'needs-key',
+          failed: 2,
+          last: '1 day ago',
+          kind: 'access',
+          notice: ['The app credentials are incomplete', 'danger', 'Add key'],
+          reason: 'Credentials incomplete',
+          fix: 'Add key',
+        },
+        tidal: {
+          conn: 'needs-key',
+          last: null,
+          kind: 'access',
+          notice: [KEY, 'danger', 'Add key'],
+          reason: 'No key yet',
+          fix: 'Add key',
+        },
+        letterboxd: {
+          conn: 'needs-key',
+          last: null,
+          kind: 'access',
+          notice: [KEY, 'danger', 'Add key'],
+          reason: 'No key yet',
+          fix: 'Add key',
+        },
+        trakt: {
+          conn: 'needs-key',
+          last: null,
+          kind: 'access',
+          notice: [KEY, 'danger', 'Add key'],
+          reason: 'No key yet',
+          fix: 'Add key',
+        },
+        youtube: {
+          conn: 'needs-sign-in',
+          failed: 1,
+          last: '2 days ago',
+          kind: 'access',
+          notice: [
+            'Sign-in expired. Subscriptions have not synced for 2 days',
+            'danger',
+            'Open',
+          ],
+          reason: 'Sign-in expired',
+          fix: 'Sign in',
+        },
+        discogs: DISCOGS,
+        omdb: {
+          conn: 'needs-key',
+          last: null,
+          kind: 'access',
+          notice: [KEY, 'danger', 'Add key'],
+          reason: 'No key yet',
+          fix: 'Add key',
+        },
+        musicbrainz: {
+          queue: {
+            state: 'waiting',
+            label: 'Waiting until 14:20',
+            detail: 'Rate limited the request (HTTP 503)',
+          },
+          queued: 16,
+          failed: 6,
+          kind: 'queue',
+          notice: [
+            'Cooling down: rate limited the request (HTTP 503). 16 jobs are queued.',
+            'attention',
+            'Open',
+          ],
+          reason: 'Cooldown · 16 held',
+          fix: 'Clear cooldown',
+        },
+        mdblist: {
+          queue: {
+            state: 'waiting',
+            label: 'Waiting until 00:00',
+            detail: 'Daily budget used',
+          },
+          queued: 2,
+          budget: [1000, 1000],
+          kind: 'queue',
+          notice: [
+            'Daily budget used. 2 jobs are queued.',
+            'attention',
+            'Open',
+          ],
+          reason: 'Budget used · 2 held',
+          fix: 'Show jobs',
+        },
+        metacritic: {
+          queue: { state: 'paused', label: 'Paused' },
+          queued: 5,
+          kind: 'queue',
+          notice: ['Paused. 5 jobs are queued.', 'attention', 'Open'],
+          reason: 'Paused · 5 held',
+          fix: 'Resume',
+        },
+        lastfm: {
+          queue: {
+            state: 'waiting',
+            label: 'Waiting · next in line',
+            detail: 'Queued; nothing is blocking this job',
+          },
+          queued: 2,
+          failed: 2,
+          kind: 'jobs',
+          reason: '2 failed jobs',
+          fix: 'Show jobs',
+        },
+        rym: {
+          failed: 1,
+          kind: 'jobs',
+          reason: '1 failed job',
+          fix: 'Show jobs',
+        },
+        imdb: {
+          failed: 1,
+          kind: 'jobs',
+          reason: '1 failed job',
+          fix: 'Show jobs',
+        },
+        tmdb: {
+          queue: { state: 'running', label: 'Running' },
+          queued: 24,
+          running: 1,
+        },
+      }
+      const withProblems = (changes) =>
+        FINE.map((p) => (changes[p.id] ? { ...p, ...changes[p.id] } : p))
+      const SETS = {
+        many: withProblems(PROBLEMS),
+        one: withProblems({ discogs: DISCOGS }),
+        zero: FINE,
+      }
+      const name = (p) => D.PROVIDERS[p.id].name
+      const byName = (a, b) => name(a).localeCompare(name(b))
+      const flagged = (set) => set.filter((p) => p.kind)
+      const noticed = (set) => set.filter((p) => p.notice).sort(byName)
+      /* The System count: jobs that need attention, else none (nothing is
+         running in these frames). The Providers count: providers that need
+         a look. */
+      const failedJobs = (set) => set.reduce((n, p) => n + p.failed, 0)
+      const kinds = (set) => ({
+        access: set.filter((p) => p.kind === 'access').length,
+        queue: set.filter((p) => p.kind === 'queue').length,
+        jobs: set.filter((p) => p.kind === 'jobs').length,
+      })
+
+      /* The overview table, columns as provider-overview-table.tsx draws
+         them. o.reasons: Concept A's reason and fix in the provider cell. */
+      const CONN = {
+        key: ['done', 'Key set'],
+        connected: ['done', 'Connected'],
+        'needs-key': ['attention', 'Needs key'],
+        'needs-sign-in': ['attention', 'Needs sign-in'],
+        'not-required': ['never', 'Not required'],
+      }
+      const muted = (text) => `<span class="ds-muted">${esc(text)}</span>`
+      const jobCount = (n) => (n ? `<a href="#">${n}</a>` : muted('0'))
+      const budget = ([used, limit]) => {
+        const pct = Math.round((used / limit) * 100)
+        return `<div class="ds-progress" title="${used.toLocaleString('en')} of ${limit.toLocaleString('en')} requests today">${D.meter(pct, pct > 80 ? 'attention' : undefined)}<span>${pct}%</span></div>`
+      }
+      const TONE = { access: 'danger', queue: 'attention', jobs: 'danger' }
+      function providerCell(p, o) {
+        const reason = o.reasons && p.kind
+        const sub = reason
+          ? `<span class="ds-cell-sub x-reason" data-tone="${p.queue.state === 'attention' ? 'danger' : TONE[p.kind]}" title="${esc(p.reason)}">${esc(p.reason)}</span>`
+          : `<span class="ds-cell-sub" title="${esc(p.purpose)}">${esc(p.purpose)}</span>`
+        const fix = reason
+          ? `<span class="ds-cell-actions x-fix">${btn(p.fix, { size: 'xs' })}</span>`
+          : ''
+        return `<span class="ds-cell-id">${D.mark(p.id, { hidden: true })}<span class="ds-cell-two"><a class="ds-cell-title" href="#">${esc(name(p))}</a>${sub}</span>${fix}</span>`
+      }
+      /* The Actions column holds Clear cooldown and Pause or Resume. In
+         Concept A a row's fix moves to the provider cell. */
+      function actions(p, o) {
+        if (o.reasons && p.kind) return ''
+        if (p.queue.label.startsWith('Waiting until 14'))
+          return btn('Clear cooldown', { size: 'xs', variant: 'ghost' })
+        if (p.queue.state === 'paused')
+          return btn('Resume', { size: 'xs', variant: 'ghost' })
+        return ''
+      }
+      const columns = (o) => [
+        {
+          h: 'Provider',
+          w: 240,
+          sticky: 0,
+          edge: true,
+          c: (p) => providerCell(p, o),
+        },
+        { h: 'Connection', w: 128, c: (p) => status(...CONN[p.conn]) },
+        {
+          h: 'Queue',
+          w: 196,
+          c: (p) =>
+            `<span class="ds-cell-two">${status(p.queue.state, p.queue.label)}${p.queue.detail ? `<span class="ds-cell-sub" title="${esc(p.queue.detail)}">${esc(p.queue.detail)}</span>` : ''}</span>`,
+        },
+        { h: 'Queued', w: 72, end: true, c: (p) => jobCount(p.queued) },
+        { h: 'Running', w: 72, end: true, c: (p) => jobCount(p.running) },
+        {
+          h: 'Needs attention',
+          w: 112,
+          end: true,
+          c: (p) =>
+            p.failed
+              ? `<a href="#" aria-label="${p.failed} jobs need attention">${count(p.failed, 'danger')}</a>`
+              : muted('0'),
+        },
+        {
+          h: 'Last success',
+          w: 104,
+          c: (p) => (p.last ? esc(p.last) : status('never')),
+        },
+        {
+          h: 'Requests · 24h',
+          w: 104,
+          c: (p) => (p.last ? D.sparkSeed(p.seed) : D.EMPTY),
+        },
+        {
+          h: 'Budget',
+          w: 112,
+          c: (p) => (p.budget ? budget(p.budget) : muted('No limit')),
+        },
+        { h: 'Runs on', w: 148, c: (p) => esc(p.runsOn) },
+        { h: '', w: 184, end: true, c: (p) => actions(p, o) },
+      ]
+      function table(set, o = {}) {
+        const rows = o.only ? flagged(set) : set
+        const groups = [
+          ['account', 'Accounts'],
+          ['metadata', 'Metadata'],
+        ].flatMap(([key, label]) => {
+          const list = rows.filter((p) => p.group === key)
+          return list.length ? [{ _group: label }, ...list] : []
+        })
+        return `<div class="ds-table-wrap">${D.table(columns(o), groups, { layout: 'fixed', rows: 'two', label: 'Providers' })}</div>`
+      }
+
+      /* The page above the table */
+      const head = (n) =>
+        `<div class="ds-pagehead"><h1>Providers</h1>${n ? `<p>${n} need attention</p>` : ''}</div>`
+      const headA = (n) =>
+        `<div class="ds-pagehead"><h1>Providers</h1>${n ? `<p>${n} ${n === 1 ? 'needs' : 'need'} attention</p>` : ''}</div>`
+      const library = D.select(['All libraries'], { label: 'Library' })
+      const toolbar = (set) =>
+        `<div class="ds-toolbar">${library}<span class="ds-toolbar-count">${set.length} providers</span></div>`
+      const notices = (list) =>
+        list.length ? `<div class="x-notices">${list.join('')}</div>` : ''
+      const appNotice = (p) =>
+        D.notice(`${esc(name(p))}: ${esc(p.notice[0])}`, {
+          tone: p.notice[1],
+          action: btn(p.notice[2], { size: 'xs' }),
+        })
+
+      /* Today */
+      const nowPage = (set) =>
+        head(flagged(set).length) +
+        toolbar(set) +
+        notices(noticed(set).map(appNotice)) +
+        table(set)
+
+      /* Concept A. o.all: Show all pressed (the toggle released). */
+      function pageA(set, o = {}) {
+        const n = flagged(set).length
+        const only = n > 0 && !o.all
+        const k = kinds(set)
+        const parts = [
+          k.access &&
+            `${k.access} ${k.access === 1 ? 'needs' : 'need'} a key or sign-in`,
+          k.queue &&
+            `${k.queue} ${k.queue === 1 ? 'has' : 'have'} a held queue`,
+          k.jobs &&
+            `${k.jobs} ${k.jobs === 1 ? 'has' : 'have'} only failed jobs`,
+        ].filter(Boolean)
+        const summary = only
+          ? notices([
+              D.notice(
+                `${parts.join(' · ')}. Held: jobs waiting on the problem.`,
+                { action: btn(`Show all ${set.length}`, { size: 'xs' }) },
+              ),
+            ])
+          : ''
+        const toggle = D.toolbarToggle('Needs attention', {
+          pressed: only,
+          count: n || undefined,
+        })
+        const shown = only
+          ? `${n} of ${set.length} providers`
+          : `${set.length} providers`
+        return (
+          headA(n) +
+          `<div class="ds-toolbar">${library}${toggle}<span class="ds-toolbar-count">${shown}</span></div>` +
+          summary +
+          table(set, { reasons: true, only })
+        )
+      }
+
+      /* Concept B. o.open: the group expanded. One problem keeps its notice
+         as today; two or more fold into one line. */
+      function pageB(set, o = {}) {
+        const list = flagged(set).sort(byName)
+        const n = list.length
+        if (n < 2) return nowPage(set)
+        const k = kinds(set)
+        const parts = [
+          k.access && `${k.access} need a key or sign-in`,
+          k.queue && `${k.queue} have a held queue`,
+          k.jobs && `${k.jobs} have failed jobs`,
+        ].filter(Boolean)
+        const toggle = btn(o.open ? 'Hide' : 'Show', {
+          icon: o.open ? 'chevD' : 'chevR',
+          size: 'xs',
+        }).replace('<button ', `<button aria-expanded="${Boolean(o.open)}" `)
+        const group = D.notice(
+          `${n} providers need attention: ${parts.join(', ')}.`,
+          { tone: 'danger', action: toggle },
+        )
+        const each = (p) =>
+          p.notice
+            ? D.notice(`${esc(name(p))}: ${esc(p.notice[0])}`, {
+                tone: p.notice[1],
+                action: btn(
+                  p.conn === 'needs-sign-in' ? 'Sign in' : p.notice[2],
+                  { size: 'xs' },
+                ),
+              })
+            : D.notice(
+                `${esc(name(p))}: ${p.failed} ${p.failed === 1 ? 'job' : 'jobs'} failed`,
+                { tone: 'danger', action: btn('Show jobs', { size: 'xs' }) },
+              )
+        return (
+          head(n) +
+          toolbar(set) +
+          notices([group, ...(o.open ? list.map(each) : [])]) +
+          table(set)
+        )
+      }
+
+      /* Screens. The rail and the phone bar carry this data's counts. */
+      function desktop(set, main) {
+        const jobs = failedJobs(set)
+        const looks = flagged(set).length
+        const html = CK.appDesktop({
+          library: 'Albums',
+          nav: D.libraryNav(''),
+          current: 'Providers',
+          main: `<div class="ds-main-scroll">${main}</div>`,
+        })
+        return html
+          .replace(
+            `<span>System</span>${count(3, 'attention')}`,
+            `<span>System</span>${jobs ? count(jobs, 'danger') : ''}`,
+          )
+          .replace(
+            `<span>Providers</span>${count(3, 'attention')}`,
+            `<span>Providers</span>${looks ? count(looks, 'attention') : ''}`,
+          )
+          .replace(
+            `<div class="ds-rail-foot">${D.navItem({ label: 'Account', icon: 'user' })}</div>`,
+            `<div class="ds-rail-foot">${D.navItem({ label: 'Refresh', icon: 'refresh' })}<div class="x-foot">${D.navItem({ label: 'User', icon: 'user' })}${btn('Sign out')}</div></div>`,
+          )
+      }
+      const SYSTEM_TABS = [
+        'Jobs',
+        'Providers',
+        'Metadata',
+        'Matches',
+        'History',
+        'Tags',
+      ]
+      function phone(set, page) {
+        const jobs = failedJobs(set)
+        const looks = flagged(set).length
+        const tabs = `<nav class="ds-tabs x-section-tabs" aria-label="System">${SYSTEM_TABS.map(
+          (label) =>
+            `<a class="ds-tab" href="#"${label === 'Providers' ? ' aria-current="page"' : ''}><span class="ds-truncate">${label}</span>${label === 'Providers' && looks ? count(looks, 'attention') : ''}</a>`,
+        ).join('')}</nav>`
+        const html = CK.appPhone({
+          library: 'Albums',
+          tab: 'Providers',
+          current: 'System',
+          nav: [
+            ['Browse', 'grid'],
+            ['Playlists', 'listMusic'],
+            ['Imports', 'download'],
+            ['System', 'activity', jobs || undefined],
+          ],
+          body: `${tabs}<div class="c-scroll" data-touch>${page}</div>`,
+        })
+        return jobs
+          ? html.replace(
+              `<span>System</span>${count(jobs, 'attention')}`,
+              `<span>System</span>${count(jobs, 'danger')}`,
+            )
+          : html
+      }
+
+      /* Now */
+      const nowPhone = CK.frame(
+        'now-phone',
+        'phone',
+        phone(SETS.many, nowPage(SETS.many)),
+        '<b>Now</b> 13 need attention: ten notices fill the screen; the table starts below it',
+      )
+      const nowDesktop = CK.frame(
+        'now-desktop',
+        'desktop',
+        desktop(SETS.many, nowPage(SETS.many)),
+        '<b>Now</b> Ten notices push the table to the bottom edge. Last.fm, IMDb and Rate Your Music are counted but have no notice',
+      )
+      const nowOne = CK.frame(
+        'now-one',
+        'phone',
+        phone(SETS.one, nowPage(SETS.one)),
+        '<b>Now</b> One problem: one notice, then the table',
+      )
+      const nowZero = CK.frame(
+        'now-zero',
+        'phone',
+        phone(SETS.zero, nowPage(SETS.zero)),
+        '<b>Now</b> No problems: no note, no notices',
+      )
+
+      /* Concept A */
+      const aPhone = CK.frame(
+        'a-phone',
+        'phone',
+        phone(SETS.many, pageA(SETS.many)),
+        '<b>Concept A</b> Opens on Needs attention: one summary line, then only the 13 rows, each with its reason and fix',
+      )
+      const aDesktop = CK.frame(
+        'a-desktop',
+        'desktop',
+        desktop(SETS.many, pageA(SETS.many)),
+        '<b>Concept A</b> Desktop: the same filter; the fix sits in the provider cell, not in Actions off to the right',
+      )
+      const aAll = CK.frame(
+        'a-all',
+        'phone',
+        phone(SETS.many, pageA(SETS.many, { all: true })),
+        '<b>Concept A</b> After Show all (or releasing the toggle): every provider; the 13 keep their reason and fix',
+      )
+      const aOne = CK.frame(
+        'a-one',
+        'phone',
+        phone(SETS.one, pageA(SETS.one)),
+        '<b>Concept A</b> One problem: one row until Show all',
+      )
+      const aZero = CK.frame(
+        'a-zero',
+        'phone',
+        phone(SETS.zero, pageA(SETS.zero)),
+        '<b>Concept A</b> No problems: the toggle has no count and is not pressed; every provider shows',
+      )
+
+      /* Concept B */
+      const bPhone = CK.frame(
+        'b-phone',
+        'phone',
+        phone(SETS.many, pageB(SETS.many)),
+        '<b>Concept B</b> Folded to one line with the count and the three kinds',
+      )
+      const bDesktop = CK.frame(
+        'b-desktop',
+        'desktop',
+        desktop(SETS.many, pageB(SETS.many)),
+        '<b>Concept B</b> Desktop, folded: the table starts under one line',
+      )
+      const bOpen = CK.frame(
+        'b-open',
+        'phone',
+        phone(SETS.many, pageB(SETS.many, { open: true })),
+        '<b>Concept B</b> Shown: 13 notices, three of them new for failed jobs; the table is off screen again',
+      )
+
+      CK.start({
+        title: 'Concept: providers that need attention',
+        lede: 'How the Providers page shows connection, queue and job problems without pushing the table off screen.',
+        sections: [
+          {
+            id: 'decision',
+            title: 'Decision',
+            body:
+              '<p>When providers need attention, how should the Providers page say which and why, and offer the fix, while the first table row stays in view on desktop and phone? Fixed: the one provider table (grouped Accounts and Metadata, the same columns), the rule for “needs attention” (a key or sign-in missing, a held queue, or jobs that need attention), the Providers count in the System tabs, and the Add key, sign-in and queue destinations.</p>' +
+              g.rules([
+                'Review, 14 Dec: 11 notices took about 650 of 900px on desktop and the whole phone screen; each repeats the Connection column (“Needs key”). The page has no upper bound.',
+                'Preview, today: the head says 15 need attention but 11 notices show. A provider counted only for failed jobs gets no notice; its only mark is the red count in the Needs attention column. On a phone the table header is 783px down an 812px screen.',
+                'Each notice’s button is Add key when a key is missing and Open otherwise, so a sign-in that has expired says Open. Clear cooldown and Pause or Resume are in the Actions column, the 11th of a 1,472px table: off screen at 1440px and on a phone until scrolled sideways.',
+                'With one problem the head reads “1 need attention”.',
+                'Existing: Jobs’ Needs attention is a toolbar toggle with its count; pressing it filters the table, the filter is in the address, and releasing it shows every job. Concept A follows it. Existing: the Providers button on Jobs folds every held queue into one control with a count and lists them when opened; Concept B folds the notices the same way, in the page.',
+              ]) +
+              g.sub('Source notes') +
+              g.rules([
+                'Plan, <code>[design.1]</code>: “<b>D5 · How should connection and queue problems appear?</b> | Make the existing attention count filter the table. Keep one short summary above it and put each reason, blocked-job count and action on the affected row. Compare with a collapsible group of notices. A filtered table saves space but needs a clear way back to all providers.”',
+                'Plan, <code>[design.2]</code> work item 8: “Reuse the Jobs attention filter pattern and provider row actions. Distinguish missing credentials, blocked queues and failed jobs. The attention count includes job problems that do not produce a notice. | With zero, one and many problems, the first table row stays visible. The filtered rows explain the count. Keep direct access to Add key, sign-in, queue details and Show all.”',
+                'In these frames 13 of 16 invented providers need attention: 7 a key or sign-in, 3 a held queue, 3 only failed jobs. 15 jobs need attention, the System count.',
+              ]),
+          },
+          {
+            id: 'now',
+            title: 'Now',
+            body:
+              CK.compare([nowPhone]) +
+              CK.compare([nowDesktop]) +
+              CK.compare([nowOne, nowZero]),
+          },
+          {
+            id: 'concept-a',
+            title: 'Concept A · Filter, reason and fix on the row',
+            body:
+              CK.compare([
+                CK.again('now-phone', '<b>Now</b> 13 need attention'),
+                aPhone,
+              ]) +
+              CK.compare([aDesktop]) +
+              CK.compare([aAll, aOne, aZero]) +
+              CK.trade(
+                'The first row is in view with zero, one or many problems. Every counted provider appears, including those with only failed jobs, and its row says why (and how many jobs are held, or how many failed when that is the only problem) and offers the fix (Add key, Sign in, Clear cooldown, Resume, Show jobs) where a phone can see it. Show all and the toggle lead back to every provider, and the filter is in the address like Jobs.',
+                'While anything needs attention the page opens on part of the list, so a healthy provider is one tap away; with one problem it opens on one row. The reason replaces the purpose line on those rows, and the reason line in a tone is a new variant of the table’s second line.',
+              ),
+          },
+          {
+            id: 'concept-b',
+            title: 'Concept B · Fold the notices',
+            body:
+              CK.compare([
+                CK.again('now-phone', '<b>Now</b> 13 need attention'),
+                bPhone,
+              ]) +
+              CK.compare([bDesktop]) +
+              CK.compare([
+                bOpen,
+                CK.again(
+                  'now-one',
+                  '<b>Concept B</b> One problem: its notice as today, unchanged',
+                ),
+                CK.again('now-zero', '<b>Concept B</b> No problems: unchanged'),
+              ]) +
+              CK.trade(
+                'The table keeps every provider and its order, and the page looks as it does today with one problem. The folded line names the three kinds; showing the notices gives the same list as today, plus one for each provider with only failed jobs, and YouTube’s button says Sign in.',
+                'Shown, the notices push the table off screen as today, so the first row is in view only while folded. The fix is still away from the row, the notices still repeat the Connection column, and the folding line is a new variant of the notice.',
+              ),
+          },
+          {
+            id: 'scope',
+            title: 'Scope',
+            body: `<div class="ds-table-wrap">${g.doc(
+              ['Concept', 'New visual element or variant', 'Reuses', 'Needs'],
+              [
+                [
+                  'A',
+                  'The reason as the provider cell’s second line in the danger or attention tone, in place of the purpose, on rows that need attention. Needs approval as a variant of <code>.ds-cell-sub</code>.',
+                  '<code>.ds-cell-two</code>, <code>--ds-danger</code>, <code>--ds-attention</code>',
+                  g.tag(),
+                ],
+                [
+                  'A',
+                  'The row’s fix at the end of the provider cell (Add key, Sign in, Clear cooldown, Resume, Show jobs); it leaves the Actions column on those rows. No new look.',
+                  '<code>.ds-btn</code> xs, <code>.ds-cell-actions</code>, the play pair’s place in an identity cell',
+                  g.tag(),
+                ],
+                [
+                  'A',
+                  'Needs attention toggle on Providers, pressed on open while anything needs attention, and one neutral summary line with Show all. The notices go. No new look.',
+                  '<code>ToolbarToggle</code> and the address filter from Jobs, <code>.ds-notice</code>, <code>.ds-toolbar-count</code>',
+                  g.tag(),
+                ],
+                [
+                  'B',
+                  'A folding line: one notice with the count, the three kinds and Show or Hide (chevron), open or folded remembered. Needs approval as a variant of <code>.ds-notice</code>.',
+                  '<code>.ds-notice</code>, <code>.ds-btn</code> xs with <code>aria-expanded</code>',
+                  g.tag(),
+                ],
+                [
+                  'B',
+                  'A notice for each provider with only failed jobs, with Show jobs; Sign in on sign-in notices. No new look.',
+                  '<code>.ds-notice</code>, the Needs attention count’s link to Jobs',
+                  g.tag(),
+                ],
+              ],
+            )}</div>`,
+          },
+          {
+            id: 'recommendation',
+            title: 'Recommendation',
+            body: g.note(
+              'Recommended',
+              'Concept A, because it is the only one that keeps the first row in view in every state, explains each counted provider on its own row (including those with only failed jobs, which have no notice today) and puts the fix where a phone can reach it; this agrees with the plan’s starting recommendation. The owner decides.',
+            ),
+          },
+        ],
+      })
+    </script>
+  </body>
+</html>
