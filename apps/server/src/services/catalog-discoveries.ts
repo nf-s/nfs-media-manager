@@ -1316,7 +1316,7 @@ export async function promoteCatalogMedia(id: string, ownerId: string) {
     )
   })
   await wakeAlbumAdmissionMetadata(result.metadataJobId)
-  return result
+  return { mediaItemId: result.mediaItemId, created: result.created }
 }
 
 export async function promoteNativeResource(

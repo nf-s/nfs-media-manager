@@ -1113,7 +1113,7 @@ export async function addStoredSpotifyAlbum(
   mediaItemId: string,
   releaseId: string,
   ownerId?: string,
-): Promise<{ mediaItemId: string; created: boolean; metadataJobId?: string }> {
+): Promise<{ mediaItemId: string; created: boolean }> {
   const result = await withLookupLock(`albums/${releaseId}`, async (tx) => {
     // Check under the write lock, then release it before any provider request.
     const cached = await db.transaction(async (writer) => {
@@ -1172,7 +1172,7 @@ export async function addStoredSpotifyAlbum(
   await wakeAlbumAdmissionMetadata(
     'metadataJobId' in result ? result.metadataJobId : undefined,
   )
-  return result
+  return { mediaItemId: result.mediaItemId, created: result.created }
 }
 
 export async function addCatalogItem(mediaItemId: string, ownerId: string) {
@@ -1234,7 +1234,7 @@ export async function openSpotifyAlbumReference(
   if (!('mediaItemId' in parent)) throw releaseUnavailable()
   if (parent.releaseId) {
     if (input.add)
-      return addStoredSpotifyAlbum(parent.mediaItemId, parent.releaseId, userId)
+      await addStoredSpotifyAlbum(parent.mediaItemId, parent.releaseId, userId)
     else await loadSpotifyAlbumDetails(parent.mediaItemId, parent.releaseId)
   }
   return { mediaItemId: parent.mediaItemId }

@@ -1169,7 +1169,6 @@ export async function addManualMedia(
     return {
       mediaItemId: outcome.id,
       created: outcome.created,
-      ...(outcome.metadataJobId && { metadataJobId: outcome.metadataJobId }),
     }
   }
   const outcome = await commitFilmImportRecord(

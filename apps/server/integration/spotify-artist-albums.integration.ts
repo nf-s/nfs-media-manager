@@ -6,6 +6,8 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import type { JsonValue } from '@repo/media-plugin-sdk'
+import { ALBUM_ADMISSION_METADATA_TASK } from '@repo/schemas/album-admission'
+import { LIBRARY_JOB_PROVIDER } from '@repo/schemas/job'
 import {
   DIRECT_PROVIDER_RESPONSE_SOURCE,
   ProviderResponseCaptureSchema,
@@ -579,6 +581,7 @@ it('opens an exact recorded parent once, then adds its complete track list', asy
     openSpotifyAlbumReference({ ...reference, add: true }, ownerId),
   ).rejects.toMatchObject({ response: { statusCode: 429 } })
   expect(request).not.toHaveBeenCalled()
+  expect(await fixture.$count(schema.scrapeJob)).toBe(jobsBefore)
   await fixture.delete(schema.providerRequestState)
   expect(
     await openSpotifyAlbumReference({ ...reference, add: true }, ownerId),
@@ -647,7 +650,19 @@ it('opens an exact recorded parent once, then adds its complete track list', asy
       eq(schema.catalogAddition.mediaItemId, trackId),
     ),
   ).toBe(1)
-  expect(await fixture.$count(schema.scrapeJob)).toBe(jobsBefore)
+  expect(await fixture.$count(schema.scrapeJob)).toBe(jobsBefore + 1)
+  expect(
+    await fixture.query.scrapeJob.findFirst({
+      where: eq(schema.scrapeJob.provider, LIBRARY_JOB_PROVIDER),
+      columns: { status: true, options: true },
+    }),
+  ).toMatchObject({
+    status: 'queued',
+    options: {
+      task: ALBUM_ADMISSION_METADATA_TASK,
+      albumId: first.mediaItemId,
+    },
+  })
   expect(
     await fixture.$count(
       schema.catalogAddition,

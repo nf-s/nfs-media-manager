@@ -270,5 +270,5 @@ export async function addTidalSimilarToLibrary(
     },
   )
   await wakeAlbumAdmissionMetadata(result.metadataJobId)
-  return result
+  return { id: result.id }
 }

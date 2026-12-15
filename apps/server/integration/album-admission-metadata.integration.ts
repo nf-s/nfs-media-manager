@@ -237,17 +237,27 @@ async function seed(albumId: string, title: string) {
   })
 }
 
+async function admissionId(albumId: string) {
+  const jobs = await fixture.query.scrapeJob.findMany({
+    columns: { id: true, options: true },
+  })
+  const admissions = jobs.filter(
+    ({ options }) =>
+      options.task === ALBUM_ADMISSION_METADATA_TASK &&
+      options.albumId === albumId,
+  )
+  expect(admissions).toHaveLength(1)
+  const [job] = admissions
+  if (!job) throw new Error('Expected one metadata job for the admitted album')
+  return job.id
+}
+
 async function start(albumId: string) {
   const admission = await addCatalogItem(albumId, owner)
-  expect(admission).toMatchObject({ created: true, mediaItemId: albumId })
-  if (!admission.metadataJobId)
-    throw new Error('Expected an album admission job')
-  await processQueuedJobById(
-    admission.metadataJobId,
-    LIBRARY_JOB_PROVIDER,
-    control,
-  )
-  return admission.metadataJobId
+  expect(admission).toEqual({ created: true, mediaItemId: albumId })
+  const parent = await admissionId(albumId)
+  await processQueuedJobById(parent, LIBRARY_JOB_PROVIDER, control)
+  return parent
 }
 
 async function state(jobId: string) {
@@ -448,8 +458,7 @@ it('reuses a complete exact Spotify release and a release MBID for Last.fm witho
     mediaItemId: 'stored-album',
     created: true,
   })
-  const parent = admission.metadataJobId
-  if (!parent) throw new Error('Expected manual Add to queue album metadata')
+  const parent = await admissionId('stored-album')
   await processQueuedJobById(parent, LIBRARY_JOB_PROVIDER, control)
   for (const provider of ['musicbrainz', 'discogs']) {
     await processQueuedJobById(await child(parent, provider), provider, control)
@@ -487,11 +496,9 @@ it('promotes the canonical album before adding to a library playlist, with no se
     {
       mediaItemId: 'playlist-album',
       created: true,
-      metadataJobId: expect.any(String),
     },
   ])
-  const parent = admissions[0]?.metadataJobId
-  if (!parent) throw new Error('Expected one admission job')
+  const parent = await admissionId('playlist-album')
   await expect(
     addLibraryPlaylistEntries(playlist.playlist.id, selection, 'skip'),
   ).resolves.toMatchObject({ added: 1 })

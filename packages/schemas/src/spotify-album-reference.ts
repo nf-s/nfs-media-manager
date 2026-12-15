@@ -18,7 +18,6 @@ export type SpotifyAlbumReferenceInput = z.infer<
 
 export const SpotifyAlbumReferenceResultSchema = z.object({
   mediaItemId: z.string(),
-  metadataJobId: z.string().min(1).optional(),
 })
 
 /** A legacy track may have no stored parent yet. */
