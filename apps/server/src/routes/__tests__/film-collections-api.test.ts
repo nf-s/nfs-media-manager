@@ -11,11 +11,19 @@ const mocks = vi.hoisted(() => ({
   albumDetail: vi.fn(),
   options: vi.fn(),
   spotifyJobs: vi.fn(),
+  preview: vi.fn(),
+  queue: vi.fn(),
+  activity: vi.fn(),
+  pause: vi.fn(),
 }))
 vi.mock('@/env', () => ({
   env: { NODE_ENV: 'test', TRUSTED_ORIGINS: ['http://localhost:3000'] },
 }))
 vi.mock('@/lib/db', () => ({ db: {} }))
+vi.mock('@/services/album-collection-metadata', () => ({
+  albumCollectionActivity: mocks.activity,
+  pauseCollectionMetadata: mocks.pause,
+}))
 vi.mock('@/lib/auth', () => ({ auth: { api: { getSession: mocks.session } } }))
 vi.mock('@/services/collections', () => ({
   listFilmCollectionBrowsePage: mocks.page,
@@ -26,6 +34,8 @@ vi.mock('@/services/collections', () => ({
   getAlbumCollection: mocks.albumDetail,
   getCollectionBrowseOptions: mocks.options,
   queueAlbumCollectionSpotifyJobs: mocks.spotifyJobs,
+  previewAlbumCollectionMetadata: mocks.preview,
+  queueAlbumCollectionMetadata: mocks.queue,
 }))
 import { ServerError } from '@/lib/error'
 import { albumCollections, filmCollections } from '../collections'
@@ -133,6 +143,53 @@ describe('film collections API', () => {
     expect(mocks.count).toHaveBeenCalledExactlyOnceWith(parsed)
     expect(mocks.page).toHaveBeenCalledTimes(1)
     expect(mocks.detail).not.toHaveBeenCalled()
+  })
+  it('validates the reviewed collection scope and paid provider before queuing', async () => {
+    const path = '/album-collections/collection/metadata-'
+    const post = (action: string, body: unknown) =>
+      app.request(path + action, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'http://localhost:3000',
+        },
+        body: JSON.stringify(body),
+      })
+    const input = {
+      query: { libraryScope: 'all' },
+      providers: ['spotify'],
+      selection: { kind: 'matching', excludedIds: [] },
+      limit: '25',
+    }
+    expect((await post('preview', input)).status).toBe(200)
+    expect(mocks.preview).toHaveBeenCalledWith('collection', {
+      ...input,
+      query: { libraryScope: 'all', direction: 'asc', sortBy: 'position' },
+    })
+    expect(mocks.queue).not.toHaveBeenCalled()
+    expect((await post('jobs', input)).status).toBe(422)
+    const queue = {
+      ...input,
+      token: 'a'.repeat(64),
+      batchId: crypto.randomUUID(),
+    }
+    expect(
+      (await post('jobs', { ...queue, providers: ['unknown'] })).status,
+    ).toBe(422)
+    expect((await post('jobs', queue)).status).toBe(200)
+    expect(mocks.queue).toHaveBeenCalledTimes(1)
+    expect(
+      (await post('pause', { batchId: queue.batchId, paused: true })).status,
+    ).toBe(200)
+    expect(mocks.pause).toHaveBeenCalledWith('collection', {
+      batchId: queue.batchId,
+      paused: true,
+    })
+    mocks.session.mockResolvedValue(null)
+    expect(
+      (await app.request('/album-collections/collection/activity')).status,
+    ).toBe(401)
+    expect((await post('jobs', queue)).status).toBe(401)
   })
   it('validates sort and paging before service calls', async () => {
     for (const query of [

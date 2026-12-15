@@ -22,7 +22,9 @@ import { writeArtistCredits } from './artist-names'
 import {
   promoteCatalogMediaInTransaction,
   resolveCatalogMediaId,
+  wakeAlbumAdmissionMetadata,
 } from './catalog-discoveries'
+import { insertAlbumAdmissionMetadataJob } from './jobs'
 import { applyProviderResultInTransaction } from './provider-state'
 import { storeManualTrackInTransaction } from './spotify-track-recordings'
 import { findStoredTidalSuggestionForAdd } from './tidal-similar'
@@ -198,6 +200,7 @@ async function addTrack(
 
 export async function addTidalSimilarToLibrary(
   input: z.infer<typeof TidalSimilarAddParamsSchema>,
+  userId: string | null = null,
 ) {
   const {
     kind: target,
@@ -205,56 +208,67 @@ export async function addTidalSimilarToLibrary(
     tidalId,
   } = TidalSimilarAddParamsSchema.parse(input)
   const kind = target === 'albums' ? 'album' : 'track'
-  return db.transaction(async (tx) => {
-    if (kind === 'album') await lockAlbumImportWrites(tx)
-    else await lockLibraryTrackWrites(tx)
+  const result = await db.transaction(
+    async (tx): Promise<{ id: string; metadataJobId?: string }> => {
+      if (kind === 'album') await lockAlbumImportWrites(tx)
+      else await lockLibraryTrackWrites(tx)
 
-    const item = await findStoredTidalSuggestionForAdd(
-      tx,
-      kind,
-      sourceItemId,
-      tidalId,
-    )
-    if (item === undefined)
-      throw new ServerError({
-        statusCode: 404,
-        message:
-          kind === 'album' ? 'Album not found.' : 'Library track not found.',
-      })
-    if (item === null)
-      throw new ServerError({
-        statusCode: 404,
-        message: 'Similar item not found.',
-      })
-    if (item.library) {
-      await shareSimilarReferences(tx, kind, [item], { seedId: sourceItemId })
-      return { id: item.library.id }
-    }
-    if (item.hiddenLibraryMatch)
-      throw new ServerError({
-        statusCode: 409,
-        message: 'The selected item is hidden in the library.',
-      })
-    if (item.catalogMediaItemId) {
-      await shareSimilarReferences(tx, kind, [item], { seedId: sourceItemId })
-      const { mediaItemId } = await promoteCatalogMediaInTransaction(
+      const item = await findStoredTidalSuggestionForAdd(
         tx,
-        await resolveCatalogMediaId(tx, item.catalogMediaItemId),
+        kind,
+        sourceItemId,
+        tidalId,
       )
-      return { id: mediaItemId }
-    }
-    // A Sonovault link stays in the removable lookup cache. Only a match
-    // returned by Spotify becomes the library item's Spotify identity.
-    const verified = {
-      ...item,
-      spotify: item.spotifySource === 'spotify' ? item.spotify : null,
-    }
+      if (item === undefined)
+        throw new ServerError({
+          statusCode: 404,
+          message:
+            kind === 'album' ? 'Album not found.' : 'Library track not found.',
+        })
+      if (item === null)
+        throw new ServerError({
+          statusCode: 404,
+          message: 'Similar item not found.',
+        })
+      if (item.library) {
+        await shareSimilarReferences(tx, kind, [item], { seedId: sourceItemId })
+        return { id: item.library.id }
+      }
+      if (item.hiddenLibraryMatch)
+        throw new ServerError({
+          statusCode: 409,
+          message: 'The selected item is hidden in the library.',
+        })
+      if (item.catalogMediaItemId) {
+        await shareSimilarReferences(tx, kind, [item], { seedId: sourceItemId })
+        const { mediaItemId, metadataJobId } =
+          await promoteCatalogMediaInTransaction(
+            tx,
+            await resolveCatalogMediaId(tx, item.catalogMediaItemId),
+            userId ?? undefined,
+            true,
+          )
+        return { id: mediaItemId, ...(metadataJobId && { metadataJobId }) }
+      }
+      // A Sonovault link stays in the removable lookup cache. Only a match
+      // returned by Spotify becomes the library item's Spotify identity.
+      const verified = {
+        ...item,
+        spotify: item.spotifySource === 'spotify' ? item.spotify : null,
+      }
 
-    const addedAt = new Date()
-    const id =
-      kind === 'album'
-        ? await addAlbum(tx, verified, sourceItemId, addedAt)
-        : await addTrack(tx, verified, sourceItemId, addedAt)
-    return { id }
-  })
+      const addedAt = new Date()
+      const id =
+        kind === 'album'
+          ? await addAlbum(tx, verified, sourceItemId, addedAt)
+          : await addTrack(tx, verified, sourceItemId, addedAt)
+      const metadataJobId =
+        kind === 'album'
+          ? await insertAlbumAdmissionMetadataJob(tx, id, userId)
+          : undefined
+      return { id, ...(metadataJobId && { metadataJobId }) }
+    },
+  )
+  await wakeAlbumAdmissionMetadata(result.metadataJobId)
+  return result
 }

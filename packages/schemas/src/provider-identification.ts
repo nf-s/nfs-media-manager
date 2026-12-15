@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { AlbumHttpUrlSchema, AlbumRymUrlSchema } from './album-urls'
+export { AlbumHttpUrlSchema, AlbumRymUrlSchema }
 import { spotifyIdPattern } from './playback'
 import { TidalIdSchema } from './tidal'
 import { spotifyAlbumUrlPattern } from './spotify-album-address'
@@ -16,22 +18,6 @@ export function isBlockedFilmReference({
   )
 }
 
-export const AlbumHttpUrlSchema = z
-  .string()
-  .url()
-  .refine((value) => {
-    try {
-      const url = new URL(value)
-      return (
-        ['http:', 'https:'].includes(url.protocol) &&
-        !url.username &&
-        !url.password
-      )
-    } catch {
-      return false
-    }
-  }, 'Expected a public HTTP URL')
-
 export const LastFmUrlSchema = AlbumHttpUrlSchema.refine((value) => {
   try {
     const url = new URL(value)
@@ -47,20 +33,6 @@ export const LastFmUrlSchema = AlbumHttpUrlSchema.refine((value) => {
     return false
   }
 }, 'Expected a Last.fm album URL')
-
-export const AlbumRymUrlSchema = AlbumHttpUrlSchema.refine((value) => {
-  try {
-    const url = new URL(value)
-    return (
-      ['rateyourmusic.com', 'www.rateyourmusic.com'].includes(url.hostname) &&
-      !url.port &&
-      (/^\/release\/[^/]+\/[^/]+\/[^/]+\/?$/.test(url.pathname) ||
-        /^\/music-review\/[^/]+\/[^/]+\/[^/]+\/\d+\/?$/.test(url.pathname))
-    )
-  } catch {
-    return false
-  }
-}, 'Expected a RYM release or album review URL')
 
 export const albumMatchIdentifierMaxLength = 500
 export const legacyRymAlbumUrlMaxLength = 2_048

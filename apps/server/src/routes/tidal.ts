@@ -429,10 +429,12 @@ app.openapi(
     },
   }),
   async (c) => {
-    requireOwnerUser(c)
     return generateJsonResponse(
       c,
-      await addTidalSimilarToLibrary(c.req.valid('param')),
+      await addTidalSimilarToLibrary(
+        c.req.valid('param'),
+        requireOwnerUser(c).id,
+      ),
       200,
     )
   },

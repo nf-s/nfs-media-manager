@@ -6,6 +6,7 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import {
   AlbumCollectionQuerySchema,
+  AlbumCollectionMetadataInputSchema,
   QueueAlbumCollectionSpotifyJobsSchema,
 } from '@repo/schemas/album-collections'
 import { env } from '@/env'
@@ -20,8 +21,15 @@ import {
 import * as schema from '@/schemas/db'
 import {
   getAlbumCollection,
+  previewAlbumCollectionMetadata,
+  queueAlbumCollectionMetadata,
   queueAlbumCollectionSpotifyJobs,
 } from '@/services/collections'
+import {
+  albumCollectionActivity,
+  pauseCollectionMetadata,
+} from '@/services/album-collection-metadata'
+import { listCloudQueuedJobIds } from '@/services/cloud-job-store'
 import {
   createJob,
   getJob,
@@ -1092,4 +1100,156 @@ it('dispatches collection selections with only an accepted Core address or EAN',
       `/v1/search?upc:${barcode}`,
     ].sort(),
   )
+})
+
+it('reviews a large collection without dispatch, queues only the reviewed outside set and pauses just that batch', async () => {
+  const id = 'metadata-collection'
+  await fixture
+    .insert(schema.playlist)
+    .values({ id, kind: 'collection', name: 'Metadata checks' })
+  await fixture.execute(sql`
+    insert into media_item (id,slug,title,media_type,in_library)
+    select 'manual-'||n,'manual-'||n,'Manual '||n,'album',n%5=0 from generate_series(1,3000) n`)
+  await fixture.execute(sql`
+    insert into album(media_item_id)
+    select 'manual-'||n from generate_series(1,3000) n`)
+  await fixture.execute(sql`
+    insert into playlist_item(playlist_id,media_item_id,position,admits_to_library)
+    select ${id},'manual-'||n,n,n%5=0 from generate_series(1,3000) n`)
+  await fixture.execute(sql`
+    insert into media_credit(media_item_id,artist_id,role,billing_order)
+    select 'manual-'||n,${artist},'artist',0 from generate_series(1,3000) n`)
+  const input = AlbumCollectionMetadataInputSchema.parse({
+    query: { libraryScope: 'all' },
+    selection: { kind: 'matching', excludedIds: ['manual-2'] },
+    providers: ['spotify', 'serply'],
+    limit: '25',
+  })
+  const before = await fixture.$count(schema.scrapeJob)
+  const preview = await previewAlbumCollectionMetadata(id, input)
+  expect(preview).toMatchObject({
+    total: 2999,
+    outsideCount: 2399,
+    jobCount: 25,
+    albumCount: 25,
+    paidCount: 0,
+  })
+  expect(
+    preview.items
+      .filter((item) => item.queued.length)
+      .slice(0, 4)
+      .map((item) => item.position),
+  ).toEqual([1, 3, 4, 6])
+  expect(await fixture.$count(schema.scrapeJob)).toBe(before)
+  expect(
+    (await previewAlbumCollectionMetadata(id, { ...input, limit: '100' }))
+      .jobCount,
+  ).toBe(100)
+  expect(
+    (await previewAlbumCollectionMetadata(id, { ...input, limit: 'all' }))
+      .jobCount,
+  ).toBe(2399)
+  const request = {
+    ...input,
+    batchId: randomUUID(),
+    token: preview.token,
+    confirmBroadRun: true,
+  }
+  await expect(
+    queueAlbumCollectionMetadata(
+      id,
+      { ...request, confirmBroadRun: false },
+      owner,
+    ),
+  ).rejects.toMatchObject({ response: { statusCode: 422 } })
+  await fixture
+    .update(schema.mediaItem)
+    .set({ inLibrary: true })
+    .where(eq(schema.mediaItem.id, 'manual-1'))
+  await expect(
+    queueAlbumCollectionMetadata(id, request, owner),
+  ).rejects.toMatchObject({ response: { statusCode: 409 } })
+  expect(await fixture.$count(schema.scrapeJob)).toBe(before)
+  const second = await previewAlbumCollectionMetadata(id, input)
+  const approved = { ...request, token: second.token }
+  const receipt = await queueAlbumCollectionMetadata(id, approved, owner)
+  expect(receipt.queued).toBe(25)
+  expect(await queueAlbumCollectionMetadata(id, approved, owner)).toEqual(
+    receipt,
+  )
+  expect(await fixture.$count(schema.scrapeJob)).toBe(before + 25)
+  const rows = await fixture
+    .select({ id: schema.scrapeJob.id, scope: schema.scrapeJob.scope })
+    .from(schema.scrapeJob)
+    .where(sql`${schema.scrapeJob.options}->>'batchId' = ${receipt.batchId}`)
+  expect(rows.map((row) => row.scope.mediaItemIds)).toEqual(
+    expect.arrayContaining(
+      second.items
+        .filter((item) => item.queued.length)
+        .map((item) => [item.id]),
+    ),
+  )
+  const first = rows[0]
+  if (!first) throw new Error('Expected an album lookup')
+  const selection = AlbumCollectionMetadataInputSchema.parse({
+    ...input,
+    selection: {
+      kind: 'explicit',
+      ids: ['manual-105', 'manual-106', 'outside-collection', 'manual-3'],
+    },
+    limit: 'all',
+  })
+  const selected = await previewAlbumCollectionMetadata(id, selection)
+  expect(
+    selected.items.filter((item) => item.queued.length).map((item) => item.id),
+  ).toEqual(['manual-106'])
+  const other = await queueAlbumCollectionMetadata(
+    id,
+    {
+      ...selection,
+      token: selected.token,
+      batchId: randomUUID(),
+      confirmBroadRun: false,
+    },
+    owner,
+  )
+  const [otherJob] = await fixture
+    .select({ id: schema.scrapeJob.id })
+    .from(schema.scrapeJob)
+    .where(sql`${schema.scrapeJob.options}->>'batchId' = ${other.batchId}`)
+  if (!otherJob) throw new Error('Expected another batch')
+  await pauseCollectionMetadata(id, { batchId: other.batchId, paused: true })
+  expect(await albumCollectionActivity(id)).toMatchObject({
+    batchId: other.batchId,
+    paused: true,
+  })
+  expect(
+    await listCloudQueuedJobIds('spotify', [], 5, [otherJob.id, first.id]),
+  ).toEqual([first.id])
+  const calls = fakeFetch.mock.calls.length
+  await processQueuedJobById(otherJob.id, 'spotify', {
+    canContinue: async () => true,
+    recordOutcome: async () => undefined,
+  })
+  expect(fakeFetch.mock.calls).toHaveLength(calls)
+  await pauseCollectionMetadata('fixture-collection', {
+    batchId: other.batchId,
+    paused: false,
+  })
+  expect((await albumCollectionActivity(id)).paused).toBe(true)
+  await pauseCollectionMetadata(id, { batchId: other.batchId, paused: false })
+  expect(await listCloudQueuedJobIds('spotify', [], 5, [otherJob.id])).toEqual([
+    otherJob.id,
+  ])
+  const missing = await getAlbumCollection(
+    id,
+    AlbumCollectionQuerySchema.parse({
+      libraryScope: 'outside',
+      metadataStatus: 'missing',
+      metadataProvider: 'spotify',
+      includeSources: 'false',
+      size: 1,
+    }),
+  )
+  expect(missing.items.totalCount).toBe(2399)
 })

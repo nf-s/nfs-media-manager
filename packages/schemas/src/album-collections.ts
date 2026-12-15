@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { AlbumAdmissionProviderSchema } from './album-admission'
 import { MusicBrainzCoreSeriesCreditsSchema } from './album-artist-credits'
 import { BrowseCountSchema, BrowsePageSliceSchema } from './browse'
 import { BrowseEligibilityQuerySchema } from './catalog'
@@ -111,9 +112,17 @@ export const AlbumCollectionSortSchema = z.enum([
 ])
 export type AlbumCollectionSort = z.infer<typeof AlbumCollectionSortSchema>
 
+export const albumMetadataProviders: string[] =
+  AlbumAdmissionProviderSchema.options
+const metadataProvider = z
+  .string()
+  .refine((id) => albumMetadataProviders.includes(id))
+
 export const AlbumCollectionQuerySchema = CollectionQuerySchema.extend({
   sortBy: AlbumCollectionSortSchema.default('position'),
   spotifyLink: z.literal('missing').optional(),
+  metadataProvider: metadataProvider.optional(),
+  metadataStatus: z.enum(['have', 'missing', 'review', 'failed']).optional(),
 })
 export type AlbumCollectionQuery = z.infer<typeof AlbumCollectionQuerySchema>
 
@@ -129,6 +138,7 @@ export type AlbumCollectionRosterQuery = z.infer<
 >
 
 export const AlbumCollectionItemSchema = CollectionItemSchema.extend({
+  issueProviders: z.array(metadataProvider).optional(),
   artists: z.array(z.string()),
   partialReleaseDate: z
     .string()
@@ -200,3 +210,85 @@ export const QueueAlbumCollectionSpotifyJobsSchema = z.object({
 export type QueueAlbumCollectionSpotifyJobs = z.infer<
   typeof QueueAlbumCollectionSpotifyJobsSchema
 >
+
+export const AlbumCollectionActivitySchema = z.object({
+  counts: z
+    .object({
+      all: z.int().nonnegative(),
+      outside: z.int().nonnegative(),
+      library: z.int().nonnegative(),
+    })
+    .optional(),
+  scanJobId: z.string().nullable(),
+  batchId: z.string().nullable(),
+  paused: z.boolean(),
+  additions: z
+    .array(z.object({ id: z.string(), title: z.string(), jobId: z.string() }))
+    .optional(),
+})
+export type AlbumCollectionActivity = z.infer<
+  typeof AlbumCollectionActivitySchema
+>
+export const AlbumCollectionMetadataInputSchema = z.object({
+  query: AlbumCollectionQuerySchema.omit({
+    page: true,
+    size: true,
+    includeSources: true,
+  }),
+  selection: QueueAlbumCollectionSpotifyJobsSchema.shape.selection,
+  providers: z.array(metadataProvider).max(albumMetadataProviders.length),
+  limit: z.enum(['25', '100', 'all']),
+})
+export type AlbumCollectionMetadataInput = z.infer<
+  typeof AlbumCollectionMetadataInputSchema
+>
+const metadataCount = z.number().int().nonnegative()
+export const AlbumCollectionMetadataPreviewSchema = z.object({
+  total: metadataCount,
+  outsideCount: metadataCount,
+  providers: z.array(
+    z.object({
+      id: z.string(),
+      label: z.string(),
+      have: metadataCount,
+      missing: metadataCount,
+      eligible: metadataCount,
+    }),
+  ),
+  items: z.array(
+    z.object({
+      id: z.string(),
+      title: z.string(),
+      artists: z.array(z.string()),
+      position: metadataCount,
+      inLibrary: z.boolean(),
+      have: z.array(z.string()),
+      eligible: z.array(z.string()),
+      queued: z.array(z.string()),
+      failed: z.array(z.string()),
+      review: z.array(z.string()),
+      blocked: z.array(z.object({ provider: z.string(), reason: z.string() })),
+    }),
+  ),
+  jobCount: metadataCount,
+  albumCount: metadataCount,
+  paidCount: metadataCount,
+  token: z.string().length(64),
+})
+export type AlbumCollectionMetadataPreview = z.infer<
+  typeof AlbumCollectionMetadataPreviewSchema
+>
+export const QueueAlbumCollectionMetadataSchema =
+  AlbumCollectionMetadataInputSchema.extend({
+    providers: AlbumCollectionMetadataInputSchema.shape.providers.min(1),
+    token: AlbumCollectionMetadataPreviewSchema.shape.token,
+    batchId: z.string().uuid(),
+    confirmBroadRun: z.boolean().default(false),
+  })
+export type QueueAlbumCollectionMetadata = z.infer<
+  typeof QueueAlbumCollectionMetadataSchema
+>
+export const AlbumCollectionMetadataPauseSchema = z.object({
+  batchId: z.string().uuid(),
+  paused: z.boolean(),
+})

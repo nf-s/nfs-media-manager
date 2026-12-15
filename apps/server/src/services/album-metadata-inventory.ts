@@ -146,6 +146,7 @@ function addNativeProviderState(
 export async function readAlbumMetadataInventory(
   ids: string[],
   providers: Pick<ProviderSummary, 'id' | 'browseFields'>[] = [],
+  database: Pick<typeof db, 'select' | 'selectDistinct'> = db,
 ) {
   const results = new Map<string, AlbumInventory>()
   if (!ids.length) return results
@@ -158,7 +159,7 @@ export async function readAlbumMetadataInventory(
     if (keys.length) fieldsBySource.push([id, keys])
   }
   const [albums, states, tags] = await Promise.all([
-    db
+    database
       .select({
         id: album.mediaItemId,
         metadata: album.metadata,
@@ -185,7 +186,7 @@ export async function readAlbumMetadataInventory(
       .from(album)
       .innerJoin(mediaItem, eq(mediaItem.id, album.mediaItemId))
       .where(sql`${album.mediaItemId} = any(${sql.param(ids)}::text[])`),
-    db
+    database
       .select({
         stateId: providerCurrentState.id,
         id: providerCurrentState.mediaItemId,
@@ -203,7 +204,7 @@ export async function readAlbumMetadataInventory(
           ),
         ),
       ),
-    db
+    database
       .selectDistinct({
         id: tagOccurrence.mediaItemId,
         provider: tagOccurrence.provider,
@@ -274,7 +275,7 @@ export async function readAlbumMetadataInventory(
   // Only read raw data for native album results without normalized or
   // canonical evidence. Legacy imports can project just an ID and a link.
   if (unresolvedNative.length) {
-    const native = await db
+    const native = await database
       .select({
         id: providerCurrentState.mediaItemId,
         provider: providerCurrentState.provider,

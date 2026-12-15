@@ -197,10 +197,24 @@ import { writeRequestLog } from '@/lib/request-log'
 import { jobActivityEnding } from '@/lib/job-stage-history'
 import { env } from '@/env'
 import {
+  albumAdmissionDependencyReady,
+  batchReady,
   dispatchPriorityOrder,
   playlistSnapshotDependencyReady,
 } from '@/lib/job-dispatch-order'
 import { PublicSpotifyImportSnapshotSchema } from './spotify-public-playlist-import'
+import {
+  ALBUM_ADMISSION_METADATA_TASK,
+  type AlbumAdmissionConfirmation,
+  AlbumAdmissionAddressSchema,
+  AlbumAdmissionProviderSchema,
+} from '@repo/schemas/album-admission'
+import {
+  albumAdmissionLookupAddress,
+  confirmAdmissionLookup,
+  runAlbumAdmissionMetadata,
+} from './album-admission-metadata'
+import { verifiedRymAlbumAddress } from './album-verified-rym-address'
 import { getScrapePlugin, listLoadedScrapePlugins } from '@/plugins/registry'
 import {
   artistProviderCurrentState,
@@ -748,7 +762,9 @@ async function nextQueuedJob(
     where: (table, operators) =>
       operators.and(
         operators.eq(table.status, 'queued'),
+        batchReady(table.options),
         playlistSnapshotDependencyReady(table.options),
+        albumAdmissionDependencyReady(table.options),
         activeJobIds.length
           ? operators.notInArray(table.id, activeJobIds)
           : undefined,
@@ -890,6 +906,8 @@ export async function processQueuedJobById(
         operators.eq(table.id, jobId),
         operators.eq(table.provider, provider),
         operators.eq(table.status, 'queued'),
+        batchReady(table.options),
+        albumAdmissionDependencyReady(table.options),
         provider === LIBRARY_JOB_PROVIDER
           ? playlistSnapshotDependencyReady(table.options)
           : undefined,
@@ -906,6 +924,8 @@ export async function processQueuedJobById(
     },
     control,
   )
+  if (typeof job.options.albumAdmissionJobId === 'string')
+    await wakeJobProvider(LIBRARY_JOB_PROVIDER).catch(() => undefined)
   if (getJobTask(job.options) === SPOTIFY_LISTING_TASK) {
     const [dependent] = await db
       .select({ id: scrapeJob.id })
@@ -1065,7 +1085,13 @@ async function processJob(
       startedAt: new Date(),
       updatedAt: new Date(),
     })
-    .where(and(eq(scrapeJob.id, nextJob.id), eq(scrapeJob.status, 'queued')))
+    .where(
+      and(
+        eq(scrapeJob.id, nextJob.id),
+        eq(scrapeJob.status, 'queued'),
+        batchReady(scrapeJob.options),
+      ),
+    )
     .returning({ id: scrapeJob.id })
   if (!claimed) return
   await runClaimedJob(nextJob, plugin, execution, control)
@@ -1167,6 +1193,19 @@ async function runClaimedJob(
     })
     if (job?.status !== 'running') throw new Error('Job is no longer running')
     if (stopped || execution.stopped) throw stoppedError
+    if (typeof nextJob.options.albumAdmissionJobId === 'string') {
+      const [admission] = await db
+        .select({ id: scrapeJob.id })
+        .from(scrapeJob)
+        .where(
+          and(
+            eq(scrapeJob.id, nextJob.options.albumAdmissionJobId),
+            eq(scrapeJob.status, 'queued'),
+            sql`${scrapeJob.options}#>>'{albumAdmission,waitingFor}' = ${nextJob.id}`,
+          ),
+        )
+      if (!admission) throw stoppedError
+    }
     if (control) {
       let active: boolean
       try {
@@ -1669,6 +1708,49 @@ async function runClaimedJob(
       if (forced?.address) {
         existingReferences.unshift(forced.address.reference)
         catalogueEvidence.push(forced.address.evidence)
+      }
+      const admissionAddress = AlbumAdmissionAddressSchema.safeParse(
+        nextJob.options.albumAdmissionAddress,
+      ).data
+      const admissionProvider = AlbumAdmissionProviderSchema.safeParse(
+        nextJob.provider,
+      ).data
+      if (admissionAddress && admissionProvider) {
+        if (
+          (
+            await unavailableMatches(db, 'media', admissionProvider, [
+              mediaItemId,
+            ])
+          ).has(mediaItemId)
+        )
+          throw new ProviderItemNotFoundError(
+            'No match at this provider. Reopen the decision in Matches before retrying.',
+          )
+        const current = await albumAdmissionLookupAddress(
+          mediaItemId,
+          admissionProvider,
+        )
+        if (
+          current?.referenceType !== admissionAddress.referenceType ||
+          current.externalId !== admissionAddress.externalId
+        )
+          throw new ProviderItemNotFoundError(
+            'The verified album address changed. Choose a match in Sources.',
+          )
+      }
+      if (
+        nextJob.provider === 'serply' &&
+        nextJob.options.verifiedRymReleaseUrl !== undefined
+      ) {
+        const verified = await verifiedRymAlbumAddress(mediaItemId)
+        if (
+          !verified ||
+          verified.externalId !== nextJob.options.verifiedRymReleaseUrl
+        )
+          throw new ProviderItemNotFoundError(
+            'Review the Rate Your Music release URL before searching.',
+          )
+        existingReferences.unshift(verified)
       }
       await assertActive()
       await activity('Fetching provider metadata')
@@ -2378,6 +2460,21 @@ const taskJobs = new Map<string, TaskJobDefinition>([
     },
   ],
   [
+    ALBUM_ADMISSION_METADATA_TASK,
+    {
+      provider: LIBRARY_JOB_PROVIDER,
+      local: true,
+      continueSameJob: true,
+      async prepare() {
+        throw new ServerError({
+          statusCode: 422,
+          message: 'Use Album Sources to retry an individual provider.',
+        })
+      },
+      run: runAlbumAdmissionMetadata,
+    },
+  ],
+  [
     SPOTIFY_PLAYLIST_LISTING_TASK,
     {
       provider: 'spotify',
@@ -2527,16 +2624,19 @@ function taskJobRow(
       ? SonovaultAlbumLookupParamsSchema.parse(options)
       : null
   const scopeItem: { id: string; mediaType: 'track' | 'album' } | null =
-    options.task === SOUNDCHARTS_PLACEMENTS_TASK &&
-    typeof options.itemId === 'string'
-      ? { id: options.itemId, mediaType: 'track' }
-      : similar
-        ? { id: similar.itemId, mediaType: similar.kind }
-        : trackSearch
-          ? { id: trackSearch.trackId, mediaType: 'track' }
-          : albumLookup
-            ? { id: albumLookup.albumId, mediaType: 'album' }
-            : null
+    options.task === ALBUM_ADMISSION_METADATA_TASK &&
+    typeof options.albumId === 'string'
+      ? { id: options.albumId, mediaType: 'album' }
+      : options.task === SOUNDCHARTS_PLACEMENTS_TASK &&
+          typeof options.itemId === 'string'
+        ? { id: options.itemId, mediaType: 'track' }
+        : similar
+          ? { id: similar.itemId, mediaType: similar.kind }
+          : trackSearch
+            ? { id: trackSearch.trackId, mediaType: 'track' }
+            : albumLookup
+              ? { id: albumLookup.albumId, mediaType: 'album' }
+              : null
   // A Sonovault lookup is one bulk request for up to 100 tracks.
   const lookupTracks =
     options.task === SONOVAULT_TRACK_LOOKUP_TASK
@@ -2586,6 +2686,24 @@ async function insertTaskJob(
   const jobId = row.id
   await logJob(jobId, 'info', message, {}, tx)
   return jobId
+}
+
+export async function insertAlbumAdmissionMetadataJob(
+  tx: JobTransaction,
+  albumId: string,
+  userId: string | null,
+) {
+  return insertTaskJob(
+    tx,
+    LIBRARY_JOB_PROVIDER,
+    {
+      task: ALBUM_ADMISSION_METADATA_TASK,
+      albumId,
+      albumAdmission: { steps: [] },
+    },
+    userId,
+    'Queued metadata for an album added to the library.',
+  )
 }
 
 /** The capture ID remains stable across retries of the publishing import. */
@@ -3442,7 +3560,7 @@ async function processTaskJob(
   if (continued) await wakeJobProvider(nextJob.provider)
 }
 
-async function requireMediaJobProviderSafety(
+export async function requireMediaJobProviderSafety(
   plugin: MediaProviderPlugin,
   deferUntilReady: boolean,
   database: Pick<typeof db, 'select'> = db,
@@ -3494,7 +3612,7 @@ type NewMediaJob = {
   confirmBroadRun: boolean
 }
 
-async function insertMediaJobs(
+export async function insertMediaJobs(
   tx: JobTransaction,
   jobs: NewMediaJob[],
   inRequest: boolean,
@@ -3536,6 +3654,75 @@ async function insertMediaJobs(
       })),
     )
   }
+}
+
+export async function enqueueAlbumAdmissionLookup(
+  tx: JobTransaction,
+  context: Pick<TaskJobContext, 'jobId' | 'requestedByUserId'>,
+  albumId: string,
+  provider: z.infer<typeof AlbumAdmissionProviderSchema>,
+  address: z.infer<typeof AlbumAdmissionAddressSchema>,
+): Promise<{ id: string } | { message: string }> {
+  const plugin = await getScrapePlugin(provider)
+  if (
+    !plugin?.scrapeMediaItem ||
+    !plugin.manifest.mediaTypes.includes('album') ||
+    (plugin.manifest.localWorkerRequired && env.RUNTIME_KIND !== 'cloudflare')
+  )
+    return { message: 'Provider is unavailable.' }
+  const secrets = await tx.query.providerSecret.findMany({
+    where: (table, operators) => operators.eq(table.provider, provider),
+  })
+  if (
+    plugin.manifest.secrets.some(
+      (field) =>
+        field.required &&
+        !isProviderSecretConfigured(
+          provider,
+          field.key,
+          secrets,
+          plugin.manifest.secrets,
+        ),
+    )
+  )
+    return { message: 'Provider credentials are missing.' }
+  try {
+    await requireMediaJobProviderSafety(plugin, true, tx)
+    await requireMatchAvailable(tx, 'media', provider, [albumId])
+  } catch (error) {
+    if (!(error instanceof ServerError)) throw error
+    return { message: error.response.message }
+  }
+  await tx.execute(sql`select pg_advisory_xact_lock(614104)`)
+  const [active] = await activeMediaJobs(tx, provider, [albumId]).limit(1)
+  if (active) return { id: active.jobId }
+  const id = nanoid()
+  await insertMediaJobs(
+    tx,
+    [
+      {
+        id,
+        provider,
+        scope: { mediaItemIds: [albumId], mediaType: 'album', limit: 1 },
+        options: {
+          batchId: context.jobId,
+          albumAdmissionJobId: context.jobId,
+          albumAdmissionAddress: address,
+          ...(provider === 'serply' && {
+            verifiedRymReleaseUrl: address.externalId,
+          }),
+          ...(provider === 'spotify' &&
+            address.referenceType === 'album' && {
+              spotifyAlbumReference: address.externalId,
+            }),
+        },
+        requestedByUserId: context.requestedByUserId,
+        confirmBroadRun: false,
+      },
+    ],
+    false,
+  )
+  return { id }
 }
 
 export async function queueSpotifyAlbumLookupJobs(
@@ -3828,9 +4015,15 @@ export async function createJob(
     retryOf?: string
     skipExistingRetry?: boolean
     confirmRunning?: boolean
+    confirmation?: AlbumAdmissionConfirmation
   } = {},
 ): Promise<Job> {
   const parsedInput = CreateJobSchema.parse(input)
+  if (parsedInput.options.task === ALBUM_ADMISSION_METADATA_TASK)
+    throw new ServerError({
+      statusCode: 422,
+      message: 'Add the album to the library to start automatic metadata.',
+    })
   if (parsedInput.options.task === ALBUM_COLLECTION_SCAN_TASK)
     throw new ServerError({
       statusCode: 422,
@@ -3842,7 +4035,11 @@ export async function createJob(
       message: 'Queue this scan from Spotify Saved Albums.',
     })
   const options = { ...parsedInput.options }
+  delete options.collectionBatchPaused
   delete options.activity
+  delete options.albumAdmission
+  delete options.albumAdmissionJobId
+  delete options.albumAdmissionAddress
   // Only the retry action establishes the two-way link to earlier evidence.
   delete options.retryJobId
   if (scheduling.retryOf) options.retryOf = scheduling.retryOf
@@ -3922,6 +4119,18 @@ export async function createJob(
   const queuedJobId = await db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(614104)`)
     await requireMatchAvailable(tx, 'media', parsedInput.provider, mediaItemIds)
+    if (scheduling.confirmation) {
+      const previous = await confirmAdmissionLookup(
+        tx,
+        scheduling.confirmation,
+        parsedInput.provider,
+        mediaItemIds,
+        jobId,
+      )
+      if (previous) return previous
+      options.verifiedRymReleaseUrl = scheduling.confirmation.url
+      options.batchId = scheduling.confirmation.jobId
+    }
     // Link retries under the same lock as queue deduplication, before workers can see them.
     if (scheduling.retryOf) {
       const [original] = await tx
@@ -4058,6 +4267,7 @@ export async function createRescrapeJob(
   mediaItemId: string,
   providerId: string,
   userId: string | null,
+  confirmation?: AlbumAdmissionConfirmation,
 ): Promise<Job> {
   const item = await db.query.mediaItem.findFirst({
     where: (table, operators) => operators.eq(table.id, mediaItemId),
@@ -4076,6 +4286,7 @@ export async function createRescrapeJob(
       confirmBroadRun: true,
     },
     userId,
+    { confirmation },
   )
 }
 
@@ -4205,6 +4416,7 @@ export async function jobSortField(query: JobListQuery) {
   const title = sql`case ${table.options}->>'task'
     when ${ARTIST_ENRICHMENT_TASK} then concat('Artist enrichment · ', ${table.options}->>'artistName')
     when ${ALBUM_COLLECTION_SCAN_TASK} then 'Album collection scan'
+    when ${ALBUM_ADMISSION_METADATA_TASK} then 'Album metadata on library addition'
     when ${SPOTIFY_ARTIST_ALBUMS_TASK} then concat_ws(' · ', 'Spotify artist albums', ${table.options}->>'artistName')
     when ${LASTFM_SCROBBLE_SYNC_TASK} then 'Scrobble sync'
     when ${YOUTUBE_SYNC_TASK} then 'YouTube subscription sync'
@@ -4637,7 +4849,25 @@ export async function cancelQueuedJobs(
       )
     await logJob(job.id, 'warn', reason)
   }
+  await wakeWaitingAlbumAdmissions(jobs.map(({ id }) => id))
   return { cancelled: jobs.length }
+}
+
+async function wakeWaitingAlbumAdmissions(jobIds: string[]) {
+  if (!jobIds.length) return
+  const [waiting] = await db
+    .select({ id: scrapeJob.id })
+    .from(scrapeJob)
+    .where(
+      and(
+        eq(scrapeJob.provider, LIBRARY_JOB_PROVIDER),
+        eq(scrapeJob.status, 'queued'),
+        sql`${scrapeJob.options}#>>'{albumAdmission,waitingFor}' = any(${sql.param(jobIds)}::text[])`,
+      ),
+    )
+    .limit(1)
+  if (waiting)
+    await wakeJobProvider(LIBRARY_JOB_PROVIDER).catch(() => undefined)
 }
 
 /** Cancels locked jobs that share one status, keeping their finished items. */
@@ -4687,6 +4917,30 @@ async function cancelActiveJobsInTransaction(
       metadata: { userId, ...jobActivityEnding(job.options, now) },
     })),
   )
+  const admissions = cancelled
+    .filter(({ options }) => options.task === ALBUM_ADMISSION_METADATA_TASK)
+    .map(({ id }) => id)
+  if (admissions.length) {
+    const children = await tx
+      .select({ id: scrapeJob.id, status: scrapeJob.status })
+      .from(scrapeJob)
+      .where(
+        and(
+          sql`${scrapeJob.options}->>'albumAdmissionJobId' = any(${sql.param(admissions)}::text[])`,
+          inArray(scrapeJob.status, ['queued', 'running']),
+        ),
+      )
+      .for('update')
+    for (const status of ['queued', 'running'] satisfies Array<
+      'queued' | 'running'
+    >)
+      await cancelActiveJobsInTransaction(
+        tx,
+        children.filter((child) => child.status === status).map(({ id }) => id),
+        userId,
+        status,
+      )
+  }
 }
 
 function cancellationSummary(
@@ -4747,6 +5001,11 @@ export async function cancelJobBatch(
       userId,
     )),
   )
+  await wakeWaitingAlbumAdmissions(
+    results.flatMap((result) =>
+      result.status === 'cancelled' ? [result.jobId] : [],
+    ),
+  )
   return cancellationSummary(results)
 }
 
@@ -4789,9 +5048,13 @@ export async function bulkCancelJobs(
   userId: string | null,
 ): Promise<BulkCancelJobsResult> {
   const { jobIds, confirmRunning } = BulkCancelJobsSchema.parse(input)
-  return cancellationSummary(
-    await cancelEachJob(jobIds, confirmRunning, userId),
+  const results = await cancelEachJob(jobIds, confirmRunning, userId)
+  await wakeWaitingAlbumAdmissions(
+    results.flatMap((result) =>
+      result.status === 'cancelled' ? [result.jobId] : [],
+    ),
   )
+  return cancellationSummary(results)
 }
 
 export async function retryJob(

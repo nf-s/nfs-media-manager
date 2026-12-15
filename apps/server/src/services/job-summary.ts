@@ -94,6 +94,14 @@ export function summarizeJob(
   state: ProviderWaitState | null,
 ): JobSummary {
   if (job.status === 'queued') {
+    if (job.options.collectionBatchPaused === true)
+      return {
+        headline:
+          'This album batch is paused. Resume it in the collection’s Coverage tab.',
+        code: null,
+        retryAt: null,
+        actions: [],
+      }
     const waiting = state ? jobWaiting(state, job.id) : null
     return {
       headline: waiting?.detail ?? 'Queued',

@@ -54,6 +54,7 @@ import { formatItemCount } from '@repo/ui/lib/format'
 import { playlistJobProgress } from './playlist-sync'
 import { ARTIST_ENRICHMENT_TASK } from '@repo/schemas/artist-profiles'
 import { ALBUM_COLLECTION_SCAN_TASK } from '@repo/schemas/album-collections'
+import { ALBUM_ADMISSION_METADATA_TASK } from '@repo/schemas/album-admission'
 import { SPOTIFY_ARTIST_ALBUMS_TASK } from '@repo/schemas/spotify-artist-albums'
 import { SPOTIFY_SAVED_ALBUM_TASK } from '@repo/schemas/spotify'
 import {
@@ -241,6 +242,11 @@ export function jobTaskTitle(
   job: Pick<Job, 'options'> & Partial<Pick<Job, 'subject' | 'provider'>>,
 ): string | null {
   const task = getJobTask(job.options)
+  if (task === ALBUM_ADMISSION_METADATA_TASK)
+    return named(
+      'Album metadata on library addition',
+      subjectName(job, job.options.albumTitle),
+    )
   if (task === SONOVAULT_TRACK_LOOKUP_TASK)
     return sonovaultTrackLookupTitle(job)
   if (task === SONOVAULT_ALBUM_LOOKUP_TASK)

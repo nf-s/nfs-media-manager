@@ -126,6 +126,56 @@ afterEach(() => {
 })
 
 describe('Serply indexed RYM provider', () => {
+  it('does not spend a search on an unverified RYM URL in a bounded job', async () => {
+    const url =
+      'https://rateyourmusic.com/release/album/example-artist/example-album/'
+    const request = replies({ results: [] })
+    await expect(
+      scrape(
+        context(undefined, {
+          media: { title: 'Example Album', artists: ['Example Artist'] },
+          request,
+          options: { verifiedRymReleaseUrl: url },
+          existingReferences: [
+            {
+              referenceType: 'rym-url',
+              externalId: url,
+              isPrimary: false,
+              metadata: { sourceProvider: 'rym', searchHint: true },
+            },
+          ],
+        }),
+      ),
+    ).rejects.toThrow('Review the Rate Your Music release URL')
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('uses exactly one URL-scoped query for a verified RYM URL that misses', async () => {
+    const url =
+      'https://rateyourmusic.com/release/album/example-artist/example-album/'
+    const request = replies({ results: [] })
+    await expect(
+      scrape(
+        context(undefined, {
+          media: { title: 'Example Album', artists: ['Example Artist'] },
+          request,
+          options: { verifiedRymReleaseUrl: url },
+          existingReferences: [
+            {
+              referenceType: 'rym-url',
+              externalId: url,
+              isPrimary: true,
+              metadata: { sourceProvider: 'serply' },
+            },
+          ],
+        }),
+      ),
+    ).rejects.toBeInstanceOf(ProviderItemNotFoundError)
+    expect(
+      request.mock.calls.map(([input]) => new URL(input).searchParams.get('q')),
+    ).toEqual([`site:${url}`])
+  })
+
   it('requests mobile English results while preserving the complete query', async () => {
     const request = replies({
       results: [

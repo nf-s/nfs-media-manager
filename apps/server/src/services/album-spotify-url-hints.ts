@@ -16,6 +16,7 @@ type AlbumHintInput = Pick<LegacyInput, 'spotifyUrl' | 'references'> & {
 export async function readAlbumSpotifyUrlHints(
   albums: AlbumHintInput[],
   storedRejections?: ReadonlyMap<string, LegacyInput['rejected']>,
+  database: Parameters<typeof readAlbumMatchRejectionsForItems>[0] = db,
 ) {
   const candidates = albums.filter(({ spotifyUrl, references }) =>
     legacySpotifyAlbumUrlId(spotifyUrl, references),
@@ -27,7 +28,7 @@ export async function readAlbumSpotifyUrlHints(
   if (!candidates.length) return result
   const ids = candidates.map(({ id }) => id)
   const [overrides, rejections] = await Promise.all([
-    db
+    database
       .select({
         mediaItemId: providerReferenceOverride.mediaItemId,
         provider: providerReferenceOverride.provider,
@@ -45,7 +46,7 @@ export async function readAlbumSpotifyUrlHints(
         asc(providerReferenceOverride.createdAt),
         asc(providerReferenceOverride.id),
       ),
-    storedRejections ?? readAlbumMatchRejectionsForItems(db, ids),
+    storedRejections ?? readAlbumMatchRejectionsForItems(database, ids),
   ])
   const byAlbum = new Map<string, typeof overrides>()
   for (const row of overrides) {

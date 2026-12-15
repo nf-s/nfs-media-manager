@@ -93,6 +93,7 @@ import { albumReferenceLinks } from '@/utils/media-browse-links'
 import { albumSpotifyDestination } from '@/utils/album-links'
 import MediaSources, { MediaEditHistory } from './media-sources'
 import { CatalogDiscoveries, useCatalogLibraryAddition } from './catalog-detail'
+import { AlbumAutomaticLookups } from './album-automatic-lookups'
 import { AlbumSonovaultSource } from './sonovault-album-lookup'
 import MetadataSourceControl from './metadata-source-control'
 import { CreatorLinks } from './creator-links'
@@ -1096,6 +1097,9 @@ export default function MediaDetail({
           )}
         </div>
         <div className="dtl-side">
+          {album && (album.inLibrary === false || album.metadataJobId) && (
+            <AlbumAutomaticLookups album={album} />
+          )}
           {tagSection([
             {
               label: 'Album tags',

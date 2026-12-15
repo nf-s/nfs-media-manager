@@ -1,6 +1,7 @@
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { getJobTask, type Job, type JobSubject } from '@repo/schemas/job'
+import { ALBUM_ADMISSION_METADATA_TASK } from '@repo/schemas/album-admission'
 import { LASTFM_TRACK_STATS_TASK } from '@repo/schemas/lastfm'
 import {
   SOUNDCHARTS_PLACEMENTS_TASK,
@@ -44,6 +45,7 @@ const text = (value: unknown) =>
  */
 export function jobSubjectId(options: Record<string, unknown>): string | null {
   switch (getJobTask(options)) {
+    case ALBUM_ADMISSION_METADATA_TASK:
     case SONOVAULT_ALBUM_LOOKUP_TASK:
       return text(options.albumId)
     case TIDAL_SIMILAR_TASK:

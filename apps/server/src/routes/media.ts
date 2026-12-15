@@ -225,6 +225,7 @@ app.openapi(
       c.req.valid('param').id,
       c.req.valid('json').provider,
       c.get('user')?.id ?? null,
+      c.req.valid('json').confirmation,
     )
 
     return generateJsonResponse(c, job, 200, 'Rescrape job queued')

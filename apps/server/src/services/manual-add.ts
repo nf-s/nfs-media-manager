@@ -52,6 +52,7 @@ import { observeFilmCandidate } from './film-catalog-observations'
 import {
   observeCatalogMedia,
   promoteCatalogMediaInTransaction,
+  wakeAlbumAdmissionMetadata,
   type CatalogOrigin,
 } from './catalog-discoveries'
 import {
@@ -1163,7 +1164,13 @@ export async function addManualMedia(
         ownerId: userId ?? undefined,
       },
     )
-    return { mediaItemId: outcome.id, created: outcome.created }
+    if (outcome.metadataJobId)
+      await wakeAlbumAdmissionMetadata(outcome.metadataJobId)
+    return {
+      mediaItemId: outcome.id,
+      created: outcome.created,
+      ...(outcome.metadataJobId && { metadataJobId: outcome.metadataJobId }),
+    }
   }
   const outcome = await commitFilmImportRecord(
     {

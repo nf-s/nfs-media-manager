@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { AlbumAdmissionConfirmationSchema } from './album-admission'
 import {
   BrowseEligibilityQuerySchema,
   CatalogScopeQuerySchema,
@@ -212,6 +213,7 @@ export const AlbumEditionSchema = z.object({
 export type AlbumEdition = z.infer<typeof AlbumEditionSchema>
 
 export const AlbumDetailSchema = AlbumListItemSchema.extend({
+  metadataJobId: z.string().optional(),
   storedDateAdded: z.string().nullable().optional(),
   tracks: z.array(AlbumTrackEntrySchema),
   /** The other albums of a first album's record. */
@@ -331,6 +333,7 @@ export const FilmPatchSchema = z.object({
 
 export const MediaRescrapeSchema = z.object({
   provider: z.string().min(1),
+  confirmation: AlbumAdmissionConfirmationSchema.optional(),
 })
 
 export type AlbumQuery = z.infer<typeof AlbumQuerySchema>

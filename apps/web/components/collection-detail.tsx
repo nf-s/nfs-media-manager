@@ -6,12 +6,14 @@ import { SubmittedJobIndicator, useSubmittedJob } from './job-indicator'
 import {
   Fragment,
   useDeferredValue,
+  useEffect,
   useLayoutEffect,
   useRef,
+  useState,
   type ReactNode,
 } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Library } from 'lucide-react'
+import { Activity, Library } from 'lucide-react'
 import Link from 'next/link'
 import {
   albumBrowseFields,
@@ -23,6 +25,7 @@ import {
 } from '@repo/schemas/browse'
 import {
   AlbumCollectionDetailSchema,
+  AlbumCollectionMetadataInputSchema,
   AlbumCollectionQuerySchema,
   AlbumCollectionRosterPageSchema,
   AlbumCollectionScanJobSchema,
@@ -83,6 +86,7 @@ import type { MediaScope } from '@/utils/media-scope'
 import { defaultBrowseView, parseBrowseView } from '@/utils/media-grid'
 import { clientCacheStaleTime, clientQueryDefaults } from '@/utils/query-cache'
 import { fetchApiData } from '@/utils/api'
+import { providerLabel } from '@/utils/field-provenance'
 import { parseSeriesCollectionId } from '@repo/schemas/musicbrainz-series-directory'
 import {
   seriesAlbumMemberDestination,
@@ -110,6 +114,7 @@ import BrowseToolbar, {
   BrowseColumnsSection,
 } from './browse-toolbar'
 import { useDetailView } from './detail-inspector-context'
+import { DetailLink } from './detail-link'
 import { useCatalogLibraryAddition, CatalogDiscoveries } from './catalog-detail'
 import { LibraryScopePills } from './library-scope-controls'
 import { CollectionSeriesMatch } from './collection-series-match'
@@ -149,20 +154,38 @@ import {
   mediaCreatorCredits,
 } from './media-browse-cells'
 import { usePlayback } from './playback-provider'
+import type { RowSelectionState } from '@/utils/row-selection'
 import { useDetailListFiltering } from './track-browse-items'
 import {
   RowSelectAll,
   RowSelectRow,
   SelectAllMatching,
+  SelectionBar,
   rowSelectionWidth,
   useRowSelection,
 } from './merge-bar'
+import {
+  CollectionBatchStatus,
+  CollectionMetadataCoverage,
+  CollectionMetadataReview,
+  collectionPosition,
+  refreshCollectionMetadataCoverage,
+  useCollectionActivity,
+  type CollectionMetadataReceipt,
+  type CollectionMetadataRequest,
+  type CollectionMetadataStatus,
+} from './collection-metadata'
 import { CollectionSpotifyLookup } from './collection-spotify-lookup'
 import { DetailListFrame } from './detail-list-frame'
 import { fitDetailList } from '@/utils/detail-list-space'
 import { errorMessage } from './lastfm-sync'
 
 type CollectionDetail = AlbumCollectionDetail | FilmCollectionDetail
+type CollectionMetadataReturn = {
+  request: CollectionMetadataRequest
+  selection: RowSelectionState
+  choosing: boolean
+}
 type CollectionSort = AlbumCollectionSort | FilmCollectionSort
 type CollectionView = {
   q?: string
@@ -170,6 +193,8 @@ type CollectionView = {
   direction: 'asc' | 'desc'
   watchedStates?: FilmCollectionQuery['watchedStates']
   spotifyLink?: 'missing'
+  metadataStatus?: CollectionMetadataStatus
+  metadataProvider?: string
 }
 
 /**
@@ -473,6 +498,28 @@ function CollectionContent({
   const q = useDeferredValue(search.trim())
   const watchedStates = view.watchedStates ?? []
   const missingSpotify = album && view.spotifyLink === 'missing'
+  const metadataStatus = album ? view.metadataStatus : undefined
+  const metadataProvider = metadataStatus ? view.metadataProvider : undefined
+  const returnView = detail.params.toString()
+  const returnKey = ['collection-metadata-return', path, returnView]
+  const [returnDraft] = useState(() =>
+    client.getQueryData<CollectionMetadataReturn>(returnKey),
+  )
+  useEffect(() => {
+    if (returnDraft)
+      client.removeQueries({
+        queryKey: ['collection-metadata-return', path, returnView],
+        exact: true,
+      })
+  }, [client, path, returnDraft, returnView])
+  const [choosing, setChoosing] = useState<boolean | undefined>(
+    returnDraft?.choosing,
+  )
+  const [metadataReview, setMetadataReview] = useState<
+    CollectionMetadataRequest | undefined
+  >(returnDraft?.request)
+  const [metadataReceipt, setMetadataReceipt] =
+    useState<CollectionMetadataReceipt>()
   const requestedCatalog = libraryScopeQuery(requestedScope)
   const identityKey = [...queryKey, 'identity']
   const sourceParams = album ? {} : requestedCatalog
@@ -504,6 +551,7 @@ function CollectionContent({
       watchedStates,
       catalog,
       ...(missingSpotify ? ['missing'] : []),
+      ...(metadataStatus ? [metadataStatus, metadataProvider] : []),
     ]
   }
   const placeholderKind = collectionPlaceholders[mediaType]
@@ -526,6 +574,8 @@ function CollectionContent({
       ...catalog,
       ...(q ? { q } : {}),
       ...(missingSpotify ? { spotifyLink: 'missing' } : {}),
+      ...(metadataStatus ? { metadataStatus } : {}),
+      ...(metadataProvider ? { metadataProvider } : {}),
     }
   }
   function readCollection(
@@ -608,16 +658,20 @@ function CollectionContent({
     Number(!!albumSeries && libraryScope.scope === 'library')
   const catalogParams = libraryScopeQuery(libraryScope)
   const filterParams = filtersFor(catalogParams)
-  const roster = missingSpotify ? undefined : albumSeries
+  const roster = missingSpotify || metadataStatus ? undefined : albumSeries
+  const showsMetadata = album && record !== undefined && !albumSeries
+  const selecting = showsMetadata
+    ? (choosing ?? missingSpotify)
+    : missingSpotify
   const columns = collectionColumns(mediaType, roster !== undefined)
   // The cold identity read may fill the local cache before it finishes identifying
   // the collection. Do not show that page until we know it is the right reader.
   const rowsReady = !album || roster !== undefined || record !== undefined
   const listFrame = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
-    if (rowsReady && missingSpotify && !showSources && listFrame.current)
+    if (rowsReady && selecting && tab === 'overview' && listFrame.current)
       return fitDetailList(listFrame.current)
-  }, [missingSpotify, rowsReady, showSources])
+  }, [selecting, rowsReady, tab])
   const [savedPresentation, setPresentation] = useNestedMediaView(
     `collection-${members}`,
     defaultBrowseView(mediaType),
@@ -657,17 +711,40 @@ function CollectionContent({
     if (albumSeries) params.set('libraryScope', scope.scope)
     detail.replace(params)
   }
+  function showMetadataAlbums(
+    scope: 'all' | 'outside' | 'library',
+    status?: CollectionMetadataStatus,
+    provider?: string,
+    keepSearch = false,
+  ) {
+    const params = new URLSearchParams(detail.params)
+    params.delete('tab')
+    if (!keepSearch) {
+      setChoosing(false)
+      params.delete('q')
+      params.delete('spotifyLink')
+      params.delete('discoverySources')
+      params.delete('discoverySourceMode')
+      params.delete('discoverySourceScope')
+    }
+    params.set('libraryScope', scope)
+    if (status) params.set('metadataStatus', status)
+    else params.delete('metadataStatus')
+    if (provider) params.set('metadataProvider', provider)
+    else params.delete('metadataProvider')
+    detail.replace(params)
+  }
   const table = useTableColumns(`${mediaType}-collection-items`, columns)
   const shownColumns = columns.filter((column) => table.visible(column.key))
   const layout = table.layout([
-    ...(missingSpotify ? [rowSelectionWidth] : []),
+    ...(selecting ? [rowSelectionWidth] : []),
     ...shownColumns.map((column) => column.key),
     ...(roster ? [ALBUM_MATCH_WIDTH] : []),
   ])
   // The selection, position and source number pin at the start and the
   // title beside them, as Browse pins its selection and title.
   const pinned = new Map<string, number>()
-  let pinnedWidth = missingSpotify ? rowSelectionWidth : 0
+  let pinnedWidth = selecting ? rowSelectionWidth : 0
   for (const column of shownColumns) {
     if (!['position', 'sourceNumber', 'title'].includes(column.key)) break
     pinned.set(column.key, pinnedWidth)
@@ -686,7 +763,7 @@ function CollectionContent({
       tagsLine: 'above-compact',
       listHead: true,
     },
-    fitDetail: !missingSpotify,
+    fitDetail: !selecting,
     enabled: tab === 'overview' && rowsReady,
     network: detailNetwork,
     loadPage: async (page, size, signal) => {
@@ -745,12 +822,50 @@ function CollectionContent({
   const selectionIdentity = JSON.stringify([id, filterParams, search])
   const selection = useRowSelection(loadedIds, {
     identity: selectionIdentity,
+    initial: returnDraft?.selection,
     result:
-      missingSpotify && q === search.trim()
+      selecting && q === search.trim()
         ? { ids: loadedIds, total: query.hasTotal ? query.total : undefined }
         : undefined,
   })
   const summary = firstPage?.summary ?? identity.data ?? sources.data
+  const activity = useCollectionActivity(path, album && summary !== undefined)
+  const counts = activity.activity.data?.counts
+  const metadataBusy = Boolean(
+    activity.batch?.active || activity.activity.data?.paused,
+  )
+  function reviewMetadata(provider?: string, explain = false) {
+    const fromOverview = tab === 'overview'
+    const explicitSelection = fromOverview && selection.count > 0
+    setMetadataReview({
+      query: AlbumCollectionMetadataInputSchema.shape.query.parse({
+        sortBy: AlbumCollectionSortSchema.parse(sortBy),
+        direction,
+        ...(fromOverview
+          ? explicitSelection
+            ? filterParams
+            : { ...filterParams, libraryScope: 'outside' }
+          : { libraryScope: 'outside' }),
+      }),
+      selection:
+        explicitSelection && !selection.matching
+          ? { kind: 'explicit', ids: selection.ids }
+          : {
+              kind: 'matching',
+              excludedIds: explicitSelection ? selection.excludeIds : [],
+            },
+      explicitSelection,
+      provider,
+      draft:
+        explain && provider
+          ? {
+              providers: [provider],
+              limit: '25',
+              evidence: { provider, eligibleOnly: false },
+            }
+          : undefined,
+    })
+  }
   const sourceTotal = firstPage?.sourceTotal
   const displayedTotal =
     sourceTotal ??
@@ -760,7 +875,8 @@ function CollectionContent({
   const scanPath = `${path}/scan`
   const scanProviders = useQuery({
     queryKey: [...queryKey, 'scan-providers'],
-    enabled: album && showSources && summary !== undefined,
+    enabled:
+      album && (showSources || tab === 'coverage') && summary !== undefined,
     queryFn: ({ signal }) =>
       fetchApiData(apiBaseUrl, scanPath, AlbumCollectionScanProvidersSchema, {
         signal,
@@ -773,13 +889,93 @@ function CollectionContent({
         method: 'POST',
         body: JSON.stringify({ provider }),
       }),
-    onSuccess: () => {
+    onSuccess: ({ jobId }) => {
+      activity.remember({ scanJobId: jobId })
       void client.invalidateQueries({ queryKey: ['jobs'] })
       void client.invalidateQueries({ queryKey: ['job-activity'] })
+      void activity.activity.refetch()
     },
   })
-  const scanReceipt = useSubmittedJob(scan.data?.jobId)
+  const scanReceipt = useSubmittedJob(
+    activity.activity.data?.scanJobId ?? scan.data?.jobId,
+  )
+  const wasScanning = useRef(false)
+  const scanStatus = scanReceipt.job?.status
+  const refreshActivity = activity.activity.refetch
+  useEffect(() => {
+    if (scanReceipt.active) {
+      wasScanning.current = true
+      return
+    }
+    if (!wasScanning.current || !scanStatus) return
+    wasScanning.current = false
+    void refreshActivity()
+    if (scanStatus === 'succeeded') {
+      void client.invalidateQueries({
+        queryKey: [`${mediaType}-collection`, id],
+      })
+      void client.invalidateQueries({ queryKey: ['album-collections'] })
+      void refreshCollectionMetadataCoverage(client, path)
+    }
+  }, [
+    scanReceipt.active,
+    scanStatus,
+    refreshActivity,
+    client,
+    mediaType,
+    id,
+    path,
+  ])
   const providers = scanProviders.data?.providers ?? []
+  const scanControls = (
+    <>
+      {tab === 'coverage' &&
+        !scanReceipt.jobId &&
+        activity.activity.isSuccess && <span>No scan yet</span>}
+      <SubmittedJobIndicator receipt={scanReceipt} name="Collection scan" />
+      {tab === 'coverage' && scanProviders.isSuccess && !providers.length && (
+        <span>
+          No verified scan source.{' '}
+          <Link href={tabHref('sources')}>Sources</Link>
+        </span>
+      )}
+      {providers.map(({ id, label }) => (
+        <Button
+          key={id}
+          type="button"
+          size="sm"
+          disabled={scan.isPending || scanReceipt.active}
+          onClick={() => scan.mutate(id)}
+          feedback={
+            scan.isPending && scan.variables === id
+              ? { phase: 'pending', label: 'Queueing scan…' }
+              : undefined
+          }
+        >
+          {tab === 'coverage' && providers.length === 1
+            ? 'Refresh collection'
+            : `Scrape collection with ${label}`}
+        </Button>
+      ))}
+      {scan.isError && (
+        <Notice tone="danger">
+          {errorMessage(scan.error, 'Could not queue collection scan.')}
+        </Notice>
+      )}
+      {scanProviders.isError && (
+        <Notice
+          tone="danger"
+          action={
+            <ReadButton size="xs" read={scanProviders.refetch}>
+              Retry
+            </ReadButton>
+          }
+        >
+          Could not load collection scan providers.
+        </Notice>
+      )}
+    </>
+  )
   usePlaceholderCrumb({ title: summary ? '' : (placeholder?.name ?? '') })
   const library = useCatalogLibraryAddition({
     id: summary?.id ?? id,
@@ -885,7 +1081,9 @@ function CollectionContent({
     const member = seriesMemberOf(row)
     return [
       member?.number ? `No. ${member.number}` : null,
-      `#${formatCount(row.position)}`,
+      album
+        ? collectionPosition(row.position)
+        : `#${formatCount(row.position)}`,
     ]
   }
 
@@ -971,6 +1169,36 @@ function CollectionContent({
     )
   }
 
+  function metadataRowAction(row: CollectionRow) {
+    if (metadataStatus !== 'review' && metadataStatus !== 'failed')
+      return undefined
+    const providers = metadataProvider
+      ? [metadataProvider]
+      : 'issueProviders' in row
+        ? row.issueProviders
+        : undefined
+    return (providers?.length ? providers : [undefined]).map((provider) => (
+      <Button key={provider ?? 'all'} size="xs" variant="link" asChild>
+        <DetailLink
+          kind="album"
+          id={row.id}
+          tab="sources"
+          view={{
+            ...(provider ? { sourceProvider: provider } : {}),
+            sourceMode: metadataStatus === 'review' ? 'match' : 'history',
+          }}
+        >
+          {metadataStatus === 'review' ? 'Review' : 'Failed attempt'}
+          {provider &&
+            ' ' +
+              (provider === 'serply'
+                ? 'Rate Your Music'
+                : providerLabel(provider))}
+        </DetailLink>
+      </Button>
+    ))
+  }
+
   /** The member as the Albums or Films Browse card or list row. */
   function renderItem(row: CollectionRow, index: number) {
     const item = row.browseItem
@@ -987,12 +1215,14 @@ function CollectionContent({
           badge={needsId(row) ? 'Needs ID' : undefined}
           play={playGroup(row, 'tile')}
           titleAction={
-            missingSpotify && (
+            selecting ? (
               <RowSelectRow
                 selection={selection}
                 id={row.id}
                 title={row.title}
               />
+            ) : (
+              metadataRowAction(row)
             )
           }
           by={dotted([...positionParts(row), creators(row) ?? <EmptyValue />])}
@@ -1039,11 +1269,13 @@ function CollectionContent({
         tags={roster ? !compactRow && seriesMatch(row) : tags(row, 3)}
         meta={listMeta(row)}
         action={
-          missingSpotify ? (
+          selecting ? (
             <RowSelectRow selection={selection} id={row.id} title={row.title} />
-          ) : compactRow ? (
+          ) : compactRow && roster ? (
             (seriesMatch(row) ?? undefined)
-          ) : undefined
+          ) : (
+            metadataRowAction(row)
+          )
         }
       />
     )
@@ -1051,7 +1283,12 @@ function CollectionContent({
 
   /** One table cell: the member's position or number, or its Browse cell. */
   function renderCell(row: CollectionRow, column: CollectionColumn) {
-    if (column.key === 'position') return formatCount(row.position)
+    if (column.key === 'position')
+      return album && row.position === 0 ? (
+        <EmptyValue />
+      ) : (
+        formatCount(row.position)
+      )
     if (column.key === 'sourceNumber')
       return seriesMemberOf(row)?.number ?? <EmptyValue />
     const { field } = column
@@ -1059,7 +1296,13 @@ function CollectionContent({
     return field.key === 'title' ? (
       <MediaTableTitle
         item={memberIdentity(row)}
-        notes={needsId(row) && <Pill tone="attention">Needs ID</Pill>}
+        notes={
+          needsId(row) ? (
+            <Pill tone="attention">Needs ID</Pill>
+          ) : (
+            metadataRowAction(row)
+          )
+        }
         play={playGroup(row, 'row')}
       />
     ) : (
@@ -1076,6 +1319,8 @@ function CollectionContent({
         watchedStates,
         catalogParams,
         missingSpotify,
+        metadataStatus,
+        metadataProvider,
       ])}
       result={query}
     >
@@ -1088,7 +1333,7 @@ function CollectionContent({
       <BrowseToolbar
         libraryScope={{ value: libraryScope, onChange: changeLibraryScope }}
         activeFilters={
-          scopeFilterCount || missingSpotify ? (
+          scopeFilterCount || missingSpotify || metadataStatus ? (
             <>
               <LibraryScopePills
                 value={libraryScope}
@@ -1101,6 +1346,35 @@ function CollectionContent({
                   onRemove={() => changeView({ spotifyLink: undefined })}
                 >
                   No confirmed Spotify link
+                </BrowseFilterPill>
+              )}
+              {metadataStatus && (
+                <BrowseFilterPill
+                  removeLabel="Remove metadata filter"
+                  onRemove={() =>
+                    showMetadataAlbums(
+                      libraryScope.scope,
+                      undefined,
+                      undefined,
+                      true,
+                    )
+                  }
+                >
+                  {[
+                    metadataStatus === 'have'
+                      ? 'With metadata'
+                      : metadataStatus === 'missing'
+                        ? 'Missing metadata'
+                        : metadataStatus === 'failed'
+                          ? 'Failed'
+                          : 'Needs review',
+                    metadataProvider &&
+                      (metadataProvider === 'serply'
+                        ? 'Rate Your Music'
+                        : providerLabel(metadataProvider)),
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
                 </BrowseFilterPill>
               )}
             </>
@@ -1139,7 +1413,11 @@ function CollectionContent({
             detail.replace(params)
           },
         }}
-        filterCount={watchedStates.length + Number(missingSpotify)}
+        filterCount={
+          watchedStates.length +
+          Number(missingSpotify) +
+          Number(Boolean(metadataStatus))
+        }
         filters={
           <>
             {presentation === 'table' && (
@@ -1152,7 +1430,10 @@ function CollectionContent({
                   { value: 'missing', label: 'No confirmed Spotify link' },
                 ]}
                 value={missingSpotify ? ['missing'] : []}
-                onChange={(values) => changeView({ spotifyLink: values[0] })}
+                onChange={(values) => {
+                  setChoosing(values.length > 0)
+                  changeView({ spotifyLink: values[0] })
+                }}
               />
             ) : !album ? (
               <BrowseColumnFilterSection {...watchedFilter} />
@@ -1175,19 +1456,39 @@ function CollectionContent({
             : undefined
         }
         countAction={
-          missingSpotify && (
-            <SelectAllMatching selection={selection} noun={countNoun} />
+          showsMetadata ? (
+            <span className="ds-actions">
+              <Button
+                size="xs"
+                variant="link"
+                aria-pressed={selecting}
+                onClick={() => {
+                  if (selecting) selection.clear()
+                  setChoosing(!selecting)
+                }}
+              >
+                {selecting ? 'Clear selection' : 'Select'}
+              </Button>
+              {selecting && (
+                <SelectAllMatching selection={selection} noun={countNoun} />
+              )}
+            </span>
+          ) : (
+            missingSpotify && (
+              <SelectAllMatching selection={selection} noun={countNoun} />
+            )
           )
         }
         end={
           summary && (
             <BrowseFilterMenu
               show={{
-                label: missingSpotify
-                  ? 'Show collection in Albums'
-                  : album
-                    ? 'Show in Albums'
-                    : 'Show in Films',
+                label:
+                  missingSpotify || metadataStatus
+                    ? 'Show collection in Albums'
+                    : album
+                      ? 'Show in Albums'
+                      : 'Show in Films',
                 href: collectionBrowseHref(mediaType, summary.name, {
                   ...catalogParams,
                   q,
@@ -1220,12 +1521,12 @@ function CollectionContent({
           Could not load collection {members}.
         </Notice>
       )}
-      <DetailListFrame framed={missingSpotify} frame={listFrame}>
+      <DetailListFrame framed={selecting} frame={listFrame}>
         {presentation === 'table' ? (
           <SecondaryTableScroll
             ref={query.scroller}
             onScroll={query.onScroll}
-            className={missingSpotify ? 'dtl-browse-entries' : 'dtl-entries'}
+            className={selecting ? 'dtl-browse-entries' : 'dtl-entries'}
             role="region"
             aria-label={`Collection ${members}`}
             data-inspector-scroll=""
@@ -1240,7 +1541,7 @@ function CollectionContent({
               {layout.colgroup}
               <TableHeader>
                 <TableRow>
-                  {missingSpotify && (
+                  {selecting && (
                     <TableHead sticky={0}>
                       <RowSelectAll
                         selection={selection}
@@ -1285,25 +1586,21 @@ function CollectionContent({
               <TableBody>
                 {empty && (
                   <TableState
-                    colSpan={
-                      table.count + Number(missingSpotify) + Number(!!roster)
-                    }
+                    colSpan={table.count + Number(selecting) + Number(!!roster)}
                   >
                     {empty}
                   </TableState>
                 )}
                 <SecondaryVirtualRows
                   window={query}
-                  colSpan={
-                    table.count + Number(missingSpotify) + Number(!!roster)
-                  }
+                  colSpan={table.count + Number(selecting) + Number(!!roster)}
                   renderRow={(row, index) => (
                     <TableRow
                       key={row.id}
                       aria-rowindex={index + 2}
                       data-state={playing(row) ? 'playing' : undefined}
                     >
-                      {missingSpotify && (
+                      {selecting && (
                         <TableCell sticky={0}>
                           <RowSelectRow
                             selection={selection}
@@ -1351,13 +1648,32 @@ function CollectionContent({
               <MediaListHead
                 library={album ? 'albums' : 'films'}
                 tags={roster ? 'Album match' : undefined}
-                action={missingSpotify}
+                action={
+                  selecting ||
+                  metadataStatus === 'review' ||
+                  metadataStatus === 'failed'
+                }
               />
             }
             renderItem={renderItem}
           />
         )}
-        {missingSpotify && (
+        {showsMetadata && selecting && (
+          <SelectionBar
+            selection={selection}
+            total={selection.total}
+            actions={
+              <Button
+                size="sm"
+                disabled={metadataBusy}
+                onClick={() => reviewMetadata()}
+              >
+                Scrape albums…
+              </Button>
+            }
+          />
+        )}
+        {albumSeries && missingSpotify && (
           <CollectionSpotifyLookup
             key={selectionIdentity}
             path={path}
@@ -1399,14 +1715,31 @@ function CollectionContent({
         title={summary?.name ?? placeholder?.name ?? 'Collection'}
         facts={[
           summary?.inLibrary === false ? 'Outside library' : null,
-          displayedTotal !== undefined
-            ? formatItemCount(
-                displayedTotal,
-                summary?.series && sourceTotal === undefined
-                  ? { one: 'saved album', other: 'saved albums' }
-                  : countNoun,
-              )
-            : null,
+          showsMetadata && counts ? (
+            <Button
+              variant="link"
+              size="xs"
+              onClick={() => showMetadataAlbums('all')}
+            >
+              {formatItemCount(counts.all, countNoun)}
+            </Button>
+          ) : displayedTotal !== undefined ? (
+            formatItemCount(
+              displayedTotal,
+              summary?.series && sourceTotal === undefined
+                ? { one: 'saved album', other: 'saved albums' }
+                : countNoun,
+            )
+          ) : null,
+          showsMetadata && counts ? (
+            <Button
+              variant="link"
+              size="xs"
+              onClick={() => showMetadataAlbums('outside')}
+            >
+              {formatCount(counts.outside)} outside library
+            </Button>
+          ) : null,
           summary?.series?.type,
           sources.data?.sources?.map(({ label }) => label).join(', '),
         ]}
@@ -1428,7 +1761,16 @@ function CollectionContent({
           summary && (
             <>
               {library.error}
+              {showsMetadata && tab !== 'coverage' && (
+                <Button size="sm" onClick={() => setTab('coverage')}>
+                  <Activity className="ds-i" aria-hidden="true" />
+                  Manage scraping
+                </Button>
+              )}
               <DetailActionsSpacer />
+              {showsMetadata && tab !== 'coverage' && (
+                <CollectionBatchStatus batch={activity.batch} />
+              )}
               <DetailMore
                 crumb={{ title: summary.name }}
                 feedback={library.addition?.feedback}
@@ -1446,6 +1788,15 @@ function CollectionContent({
           )
         }
       />
+      {metadataReceipt && (
+        <Notice action={<CollectionBatchStatus batch={activity.batch} />}>
+          {formatCount(metadataReceipt.queued)} queued ·{' '}
+          {formatCount(metadataReceipt.skipped)} skipped
+          {metadataReceipt.warnings.map((warning) => (
+            <p key={warning}>{warning}</p>
+          ))}
+        </Notice>
+      )}
       <PlaylistDetailTabs
         music={album}
         series={Boolean(summary?.series)}
@@ -1469,6 +1820,18 @@ function CollectionContent({
           <Section
             title={albumSeries && missingSpotify ? 'Saved albums' : label}
             flush
+            aside={
+              showsMetadata && !selection.count ? (
+                <Button
+                  variant="link"
+                  size="xs"
+                  disabled={metadataBusy}
+                  onClick={() => reviewMetadata()}
+                >
+                  Scrape albums…
+                </Button>
+              ) : undefined
+            }
           >
             {rowsReady ? (
               collectionItems
@@ -1493,69 +1856,51 @@ function CollectionContent({
           </TabsContent>
         )}
         <TabsContent value="coverage">
-          {summary && (
-            <Section title="Coverage">
-              <KeyValues
-                items={[
-                  {
-                    label,
-                    value: (
-                      <Link href={collectionItemsHref(mediaType, summary.name)}>
-                        {formatCount(collectionCount(summary))}
-                      </Link>
-                    ),
-                  },
-                  {
-                    label: 'Sources',
-                    value: (
-                      <Link href={tabHref('sources')}>
-                        {sources.data
-                          ? formatCount(sources.data.sources?.length ?? 0)
-                          : 'Open sources'}
-                      </Link>
-                    ),
-                  },
-                ]}
-              />
-            </Section>
+          {showsMetadata ? (
+            <CollectionMetadataCoverage
+              path={path}
+              scan={scanControls}
+              state={activity}
+              onReview={reviewMetadata}
+              onShow={showMetadataAlbums}
+            />
+          ) : (
+            summary && (
+              <Section title="Coverage">
+                <KeyValues
+                  items={[
+                    {
+                      label,
+                      value: (
+                        <Link
+                          href={collectionItemsHref(mediaType, summary.name)}
+                        >
+                          {formatCount(collectionCount(summary))}
+                        </Link>
+                      ),
+                    },
+                    {
+                      label: 'Sources',
+                      value: (
+                        <Link href={tabHref('sources')}>
+                          {sources.data
+                            ? formatCount(sources.data.sources?.length ?? 0)
+                            : 'Open sources'}
+                        </Link>
+                      ),
+                    },
+                  ]}
+                />
+              </Section>
+            )
           )}
         </TabsContent>
         <TabsContent value="sources">
-          {providers.map(({ id, label }) => (
-            <Button
-              key={id}
-              type="button"
-              size="sm"
-              disabled={
-                scan.isPending || (scan.variables === id && scanReceipt.active)
-              }
-              onClick={() => scan.mutate(id)}
-              feedback={
-                scan.isPending && scan.variables === id
-                  ? { phase: 'pending', label: 'Queueing scan…' }
-                  : undefined
-              }
-            >
-              Scrape collection with {label}
+          {album && scanControls}
+          {showsMetadata && (
+            <Button variant="link" size="xs" onClick={() => setTab('coverage')}>
+              Coverage by provider
             </Button>
-          ))}
-          {scan.isError && (
-            <Notice tone="danger">
-              {errorMessage(scan.error, 'Could not queue collection scan.')}
-            </Notice>
-          )}
-          <SubmittedJobIndicator receipt={scanReceipt} name="Collection scan" />
-          {scanProviders.isError && (
-            <Notice
-              tone="danger"
-              action={
-                <ReadButton size="xs" read={() => scanProviders.refetch()}>
-                  Retry
-                </ReadButton>
-              }
-            >
-              Could not load collection scan providers.
-            </Notice>
           )}
           {summary && <CatalogDiscoveries id={summary.id} kind="collection" />}
           <ProviderSources
@@ -1580,6 +1925,43 @@ function CollectionContent({
           />
         </TabsContent>
       </PlaylistDetailTabs>
+      {metadataReview && (
+        <CollectionMetadataReview
+          path={path}
+          request={metadataReview}
+          onClose={() => setMetadataReview(undefined)}
+          onQueued={(receipt) => {
+            activity.remember({ batchId: receipt.batchId, paused: false })
+            setMetadataReceipt(receipt)
+            setMetadataReview(undefined)
+          }}
+          onNavigate={(request) => {
+            client.setQueryData<CollectionMetadataReturn>(returnKey, {
+              request,
+              choosing: selecting,
+              selection: {
+                identity: selectionIdentity,
+                ids: selection.ids,
+                anchor: null,
+                matching: selection.matching
+                  ? {
+                      total:
+                        selection.total ??
+                        selection.count + selection.excludeIds.length,
+                      excluded: selection.excludeIds,
+                      outside: [],
+                    }
+                  : null,
+              },
+            })
+            setMetadataReview(undefined)
+          }}
+          onShowOutside={() => {
+            setMetadataReview(undefined)
+            showMetadataAlbums('outside', undefined, undefined, true)
+          }}
+        />
+      )}
     </article>
   )
 }

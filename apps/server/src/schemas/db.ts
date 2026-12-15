@@ -1663,6 +1663,20 @@ export const scrapeJob = pgTable(
       table.id.desc(),
     ),
     index('scrape_job_batch_idx').on(sql`(${table.options}->>'batchId')`),
+    index('scrape_job_collection_activity_idx')
+      .on(
+        sql`(${table.options}->>'collectionId')`,
+        table.createdAt.desc(),
+        table.id.desc(),
+      )
+      .where(sql`${table.options}->>'collectionId' is not null`),
+    index('scrape_job_album_admission_idx')
+      .on(
+        sql`(${table.options}->>'albumId')`,
+        table.createdAt.desc(),
+        table.id.desc(),
+      )
+      .where(sql`${table.options}->>'task' = 'album-admission-metadata'`),
     index('scrape_job_saved_album_owner_idx')
       .on(table.requestedByUserId, table.createdAt.desc(), table.id.desc())
       .where(sql`${table.options}->>'task' = 'spotify-saved-album-scan'`),

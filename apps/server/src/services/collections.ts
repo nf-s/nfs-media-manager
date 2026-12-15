@@ -22,6 +22,8 @@ import {
   AlbumCollectionBrowsePageSchema,
   AlbumCollectionDetailSchema,
   type AlbumCollectionBrowseQuery,
+  type AlbumCollectionMetadataInput,
+  type QueueAlbumCollectionMetadata,
   type AlbumCollectionQuery,
   type AlbumCollectionSpotifyJobQuery,
   type QueueAlbumCollectionSpotifyJobs,
@@ -43,6 +45,7 @@ import {
 import type { SourceNavigationLink } from '@repo/schemas/tags'
 import type { MediaProviderPlugin } from '@repo/media-plugin-sdk'
 import { albumAddedDateExpression } from './album-added-dates'
+import { visibleRankedCollectionMember } from './album-collection-ranks'
 import {
   albumArtistRows,
   coreSeriesArtistCreditEvidence,
@@ -87,6 +90,10 @@ import {
 import { readAlbumMatchRejectionsForItems } from './album-match-rejections'
 import { requireEnrichmentConfirmation } from './film-enrichment'
 import { queueSpotifyAlbumLookupJobs } from './jobs'
+import {
+  planCollectionMetadata,
+  submitCollectionMetadata,
+} from './album-collection-metadata'
 import { loadAlbums, loadFilms } from './media'
 
 type CollectionMediaType = 'album' | 'film'
@@ -140,7 +147,10 @@ function collectionMembership(
   id: string,
   query: CatalogScopeQuery,
 ) {
-  return and(eq(playlistItem.playlistId, id), visibleMember(mediaType, query))
+  return and(
+    eq(playlistItem.playlistId, id),
+    visibleMember(mediaType, query, sql`${id}`),
+  )
 }
 
 function importedAlbumCollection(mediaType: CollectionMediaType) {
@@ -192,7 +202,7 @@ export function collectionItemCount(
     mediaType,
     and(
       eq(playlistItem.playlistId, playlist.id),
-      visibleMember(mediaType, scope),
+      visibleMember(mediaType, scope, sql`${playlist.id}`),
     ),
   )
   return sql<number>`(${members})`.mapWith(Number)
@@ -201,9 +211,13 @@ export function collectionItemCount(
 function visibleMember(
   mediaType: CollectionMediaType,
   scope: CatalogScopeQuery,
+  collectionId?: SQL,
 ) {
   return and(
     eq(mediaItem.mediaType, mediaType),
+    mediaType === 'album'
+      ? visibleRankedCollectionMember(scope, collectionId)
+      : undefined,
     sql`${mediaItem.metadata}->>'legacyHidden' is distinct from 'true'`,
     catalogScopeCondition(
       sql`${mediaItem.id}`,
@@ -768,7 +782,10 @@ function directoryMemberships(
   const counts = db
     .select({
       collectionId: playlistItem.playlistId,
-      total: count().as('total_members'),
+      displayed:
+        sql<number>`count(*) filter (where ${visibleMember(mediaType, query)})`.as(
+          'displayed_members',
+        ),
       owned: sql<number>`count(*) filter (where ${mediaItem.inLibrary})`.as(
         'library_members',
       ),
@@ -776,17 +793,18 @@ function directoryMemberships(
     .from(playlistItem)
     .innerJoin(mediaItem, eq(mediaItem.id, playlistItem.mediaItemId))
     .innerJoin(detail, eq(detail.mediaItemId, mediaItem.id))
-    .where(visibleMember(mediaType, { libraryScope: 'all' }))
+    .where(
+      and(
+        eq(mediaItem.mediaType, mediaType),
+        sql`${mediaItem.metadata}->>'legacyHidden' is distinct from 'true'`,
+      ),
+    )
     .groupBy(playlistItem.playlistId)
     .as('directory_members')
   const inLibrary = collectionInLibrary(sql`coalesce(${counts.owned}, 0) > 0`)
-  const displayed =
-    query.libraryScope === 'all'
-      ? sql`${counts.total}`
-      : query.libraryScope === 'outside'
-        ? sql`${counts.total} - ${counts.owned}`
-        : sql`${counts.owned}`
-  const memberCount = sql<number>`coalesce(${displayed}, 0)`.mapWith(Number)
+  const memberCount = sql<number>`coalesce(${counts.displayed}, 0)`.mapWith(
+    Number,
+  )
   const eligible = and(
     eq(playlist.kind, 'collection'),
     or(isNotNull(counts.collectionId), importedAlbumCollection(mediaType)),
@@ -1628,15 +1646,7 @@ export async function getFilmCollection(
   })
 }
 
-export async function getAlbumCollection(
-  id: string,
-  query: AlbumCollectionQuery,
-) {
-  if (parseSeriesCollectionId(id))
-    return getAlbumCollection(
-      (await requireSavedAlbumSeries(id)).collectionId,
-      query,
-    )
+function albumMemberColumns() {
   const artists = sql<
     string[]
   >`coalesce((select array_agg(name order by billing_order, name) from (${albumArtistRows()}) album_credit), '{}')`
@@ -1651,10 +1661,105 @@ export async function getAlbumCollection(
     durationSec: album.durationSec,
     dateAdded,
   }
-  const filter =
-    query.spotifyLink === 'missing'
-      ? sql`${mediaItem.id} = any(${sql.param(await missingSpotifyCollectionAlbumIds(db, id, query))}::text[])`
-      : albumCollectionSearch(query)
+  return { artists, dateAdded, sortColumns }
+}
+
+async function albumMemberFilter(
+  database: CollectionDatabase,
+  id: string,
+  query: AlbumCollectionMetadataInput['query'],
+) {
+  return query.spotifyLink === 'missing'
+    ? sql`${mediaItem.id} = any(${sql.param(await missingSpotifyCollectionAlbumIds(database, id, query))}::text[])`
+    : albumCollectionSearch(query)
+}
+
+async function collectionMetadataPlan(
+  database: CollectionDatabase,
+  id: string,
+  input: AlbumCollectionMetadataInput,
+) {
+  const [collection] = await database
+    .select({ id: playlist.id })
+    .from(playlist)
+    .where(collectionExists('album', id, database))
+  if (!collection)
+    throw new ServerError({ statusCode: 404, message: 'Collection not found' })
+  const { query, selection } = input
+  const { artists, sortColumns } = albumMemberColumns()
+  const direction = query.direction === 'asc' ? sql`asc` : sql`desc`
+  const rows = await collectionMembers(
+    'album',
+    {
+      position: playlistItem.position,
+      title: mediaItem.title,
+      artists,
+      inLibrary: mediaItem.inLibrary,
+      spotifyUrl: album.spotifyUrl,
+    },
+    database,
+  )
+    .where(
+      and(
+        collectionMembership('album', id, query),
+        await albumMemberFilter(database, id, query),
+        selection.kind === 'explicit'
+          ? sql`${mediaItem.id} = any(${sql.param(selection.ids)}::text[])`
+          : selection.excludedIds.length
+            ? sql`${mediaItem.id} <> all(${sql.param(selection.excludedIds)}::text[])`
+            : undefined,
+      ),
+    )
+    .orderBy(
+      sql`${sortColumns[query.sortBy]} ${direction} nulls last`,
+      memberSortColumns.title,
+      asc(mediaItem.id),
+    )
+  return planCollectionMetadata(database, id, input, rows)
+}
+
+export async function previewAlbumCollectionMetadata(
+  id: string,
+  input: AlbumCollectionMetadataInput,
+) {
+  return (await collectionMetadataPlan(db, id, input)).preview
+}
+
+export async function queueAlbumCollectionMetadata(
+  id: string,
+  input: QueueAlbumCollectionMetadata,
+  userId: string | null,
+) {
+  return submitCollectionMetadata(id, input, userId, (tx) =>
+    collectionMetadataPlan(tx, id, input),
+  )
+}
+
+export async function getAlbumCollection(
+  id: string,
+  query: AlbumCollectionQuery,
+) {
+  if (parseSeriesCollectionId(id))
+    return getAlbumCollection(
+      (await requireSavedAlbumSeries(id)).collectionId,
+      query,
+    )
+  const { artists, dateAdded, sortColumns } = albumMemberColumns()
+  const metadata = query.metadataStatus
+    ? byId(
+        (
+          await previewAlbumCollectionMetadata(id, {
+            query,
+            selection: { kind: 'matching', excludedIds: [] },
+            providers: [],
+            limit: 'all',
+          })
+        ).items,
+      )
+    : undefined
+  const filter = metadata
+    ? sql`${mediaItem.id} = any(${sql.param([...metadata.keys()])}::text[])`
+    : await albumMemberFilter(db, id, query)
   const collection = await getCollectionPage(
     'album',
     id,
@@ -1682,6 +1787,10 @@ export async function getAlbumCollection(
       ...collection.items,
       items: collection.items.items.map((row) => ({
         ...row,
+        issueProviders:
+          query.metadataStatus === 'review' || query.metadataStatus === 'failed'
+            ? metadata?.get(row.id)?.[query.metadataStatus]
+            : undefined,
         sourceArtistCredits: readCoreSeriesArtistCredits(row.coreCredits),
         releaseDate: toIsoString(row.releaseDate),
         dateAdded: toIsoString(row.dateAdded),

@@ -2,6 +2,8 @@
 
 import Link from 'next/link'
 import { JobMatchReview } from './job-match-review'
+import { AlbumAdmissionSteps } from './album-automatic-lookups'
+import { ALBUM_ADMISSION_METADATA_TASK } from '@repo/schemas/album-admission'
 import { useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -489,6 +491,24 @@ export function JobDetail({
               </p>
             )}
           </Section>
+          {job.options.collectionBatchPaused === true &&
+            typeof job.options.collectionId === 'string' && (
+              <Section>
+                <DetailLink
+                  kind="collection"
+                  mediaType="album"
+                  id={job.options.collectionId}
+                  tab="coverage"
+                >
+                  Open collection coverage
+                </DetailLink>
+              </Section>
+            )}
+          {job.options.task === ALBUM_ADMISSION_METADATA_TASK && (
+            <Section title="Automatic lookups">
+              <AlbumAdmissionSteps job={job} />
+            </Section>
+          )}
           {job.items.length > 0 && (
             <Section title="Items" note={formatCount(job.items.length)}>
               <Table aria-label="Job items" {...itemLayout.table}>

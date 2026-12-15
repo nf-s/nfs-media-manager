@@ -841,6 +841,13 @@
       "when": 1797221607907,
       "tag": "0119_lastfm_sync_tracks",
       "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1797302453392,
+      "tag": "0120_album_metadata_activity",
+      "breakpoints": true
     }
   ]
 }

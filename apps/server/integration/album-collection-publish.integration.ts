@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
-import { and, asc, eq, inArray } from 'drizzle-orm'
+import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -13,6 +13,7 @@ import {
   type MediaProviderPlugin,
 } from '@repo/media-plugin-sdk'
 import { env } from '@/env'
+import { AlbumCollectionQuerySchema } from '@repo/schemas/album-collections'
 import { baseTitleKey } from '@/lib/lastfm-album-matching'
 import { nativeCollectionId } from '@/lib/media-utils'
 import * as schema from '@/schemas/db'
@@ -34,6 +35,8 @@ vi.mock('@/lib/db', () => ({
 }))
 
 import { publishAlbumCollectionScan } from '@/services/album-collection-publish'
+import { getAlbumCollection } from '@/services/collections'
+import { chooseReviewTarget } from '@/services/match-review-choices'
 import { applyProviderResult } from '@/services/provider-state'
 import * as catalogue from '@/services/album-catalogue'
 import {
@@ -207,6 +210,191 @@ const members = (id: string) =>
     .orderBy(asc(schema.playlistItem.position))
 
 describe('publish album collection scan', () => {
+  it('uses direct ranks ahead of unranked occurrences of the same typed group', async () => {
+    const rankedId = 'ranked-fixture-collection'
+    const crossId = 'cross-fixture-collection'
+    const knownId = 'ranked-fixture-library-album'
+    const otherId = 'ranked-fixture-other-edition'
+    const reviewer = 'ranking-fixture-reviewer'
+    const groupId = 'ranked-fixture-group'
+    const title = 'Ranking Fixture Record'
+    const name = 'Fixture rankings'
+    await databaseClient
+      .insert(schema.artist)
+      .values({ id: artistId, name: artist })
+      .onConflictDoNothing()
+    await seedAlbum(knownId, title, true)
+    await seedAlbum(otherId, title, false)
+    await databaseClient.insert(schema.user).values({
+      id: reviewer,
+      email: 'ranking-reviewer@example.test',
+      name: 'Rank reviewer fixture',
+    })
+    await databaseClient.insert(schema.providerReference).values([
+      {
+        id: knownId,
+        mediaItemId: knownId,
+        provider,
+        referenceType: 'group',
+        externalId: groupId,
+      },
+      {
+        id: otherId,
+        mediaItemId: otherId,
+        provider,
+        referenceType: 'edition',
+        externalId: groupId,
+      },
+    ])
+    await databaseClient.insert(schema.playlist).values([
+      {
+        id: rankedId,
+        kind: 'collection',
+        name,
+        catalogProvider: provider,
+        catalogExternalId: rankedId,
+      },
+      {
+        id: crossId,
+        kind: 'collection',
+        name: 'Cross-listed fixture',
+        catalogProvider: provider,
+        catalogExternalId: crossId,
+      },
+    ])
+    await databaseClient.insert(schema.playlistItem).values([
+      {
+        playlistId: rankedId,
+        mediaItemId: knownId,
+        position: 0,
+        admitsToLibrary: true,
+      },
+      {
+        playlistId: rankedId,
+        mediaItemId: otherId,
+        position: 0,
+        admitsToLibrary: false,
+      },
+    ])
+    const cross = group(groupId, title, {
+      collections: [{ externalId: rankedId, name }],
+    })
+    await (
+      await scan('rank-fixture-before', [[cross]], crossId, crossId)
+    )()
+    const ranked = {
+      ...group(groupId, title, { position: 6 }),
+      year: undefined,
+    }
+    await (
+      await scan('rank-fixture-direct', [[ranked]], rankedId, rankedId)
+    )()
+    const [direct] = await albumAudit('rank-fixture-direct')
+    if (!direct?.mediaItemId) throw new Error('Direct position not retained')
+    expect(direct.mediaItemId).not.toBe(knownId)
+    // Older responses lacked the typed group in their cross-list details.
+    await databaseClient
+      .update(schema.catalogObservation)
+      .set({
+        details: sql`${schema.catalogObservation.details} - 'groupId' - 'referenceType'`,
+      })
+      .where(eq(schema.catalogObservation.jobId, 'rank-fixture-before'))
+    const query = AlbumCollectionQuerySchema.parse({ libraryScope: 'all' })
+    const visible = async () =>
+      (await getAlbumCollection(rankedId, query)).items.items.map(
+        ({ id, position }) => [id, position],
+      )
+    expect(await visible()).toEqual(
+      expect.arrayContaining([
+        [direct.mediaItemId, 6],
+        [otherId, 0],
+      ]),
+    )
+    expect(await visible()).toHaveLength(2)
+    await databaseClient
+      .update(schema.providerReference)
+      .set({ metadata: { rejected: true } })
+      .where(eq(schema.providerReference.id, knownId))
+    expect(await visible()).toHaveLength(3)
+    await databaseClient
+      .delete(schema.providerReference)
+      .where(eq(schema.providerReference.id, knownId))
+    expect(await visible()).toHaveLength(2)
+    await databaseClient.insert(schema.providerReference).values({
+      id: knownId,
+      mediaItemId: knownId,
+      provider,
+      referenceType: 'group',
+      externalId: groupId,
+    })
+    expect(
+      (
+        await getAlbumCollection(rankedId, {
+          ...query,
+          libraryScope: 'library',
+        })
+      ).items.items.map(({ id }) => id),
+    ).toEqual([knownId])
+    await (
+      await scan('rank-fixture-after', [[cross]], crossId, crossId)
+    )()
+    expect(await visible()).toHaveLength(2)
+    expect(await members(rankedId)).toContainEqual(
+      expect.objectContaining({
+        mediaItemId: knownId,
+        position: 0,
+        admitsToLibrary: true,
+      }),
+    )
+    const [review] = await databaseClient
+      .select()
+      .from(schema.matchReviewItem)
+      .where(eq(schema.matchReviewItem.sourceId, rankedId))
+    if (!review) throw new Error('Review was not retained')
+    await chooseReviewTarget(
+      { id: review.id, revision: review.revision, targetId: knownId },
+      reviewer,
+    )
+    expect(await visible()).toEqual(
+      expect.arrayContaining([
+        [knownId, 6],
+        [otherId, 0],
+      ]),
+    )
+    expect(await visible()).toHaveLength(2)
+    expect(await members(rankedId)).toContainEqual(
+      expect.objectContaining({
+        mediaItemId: knownId,
+        position: 6,
+        admitsToLibrary: true,
+      }),
+    )
+    expect((await albumAudit('rank-fixture-direct'))[0]).toMatchObject({
+      mediaItemId: direct.mediaItemId,
+      position: 6,
+    })
+    await (
+      await scan('rank-fixture-empty', [[]], rankedId, rankedId)
+    )()
+    expect(await getAlbumCollection(rankedId, query)).toMatchObject({
+      items: { totalCount: 2 },
+    })
+    expect(await members(rankedId)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          mediaItemId: knownId,
+          position: 0,
+          admitsToLibrary: true,
+        }),
+        expect.objectContaining({
+          mediaItemId: otherId,
+          position: 0,
+          admitsToLibrary: false,
+        }),
+      ]),
+    )
+  })
+
   it('uses a Core group to resolve a collection member among same-name albums', async () => {
     const id = 'core-series-list'
     const owner = 'core-series-owner'

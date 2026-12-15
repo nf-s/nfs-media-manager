@@ -472,8 +472,10 @@ export async function commitAlbumImportRecord(
     /** The candidate is one Spotify release the owner chose. */
     exactRelease?: boolean
   } = {},
-) {
-  const commit = async (tx: ImportTransaction) => {
+): Promise<{ id: string; created: boolean; metadataJobId?: string }> {
+  const commit = async (
+    tx: ImportTransaction,
+  ): Promise<{ id: string; created: boolean; metadataJobId?: string }> => {
     await lockAlbumImportWrites(tx)
     await lockLibraryTrackWrites(tx)
     const [found] = await findAlbumCandidates([candidate], tx, true)
@@ -537,6 +539,7 @@ export async function commitAlbumImportRecord(
           tx,
           existingId,
           options.ownerId,
+          options.exactRelease,
         )
         await applyProviderResultInTransaction(
           {
@@ -572,7 +575,11 @@ export async function commitAlbumImportRecord(
           tx,
         )
         await recordDiscoveryCoreMatch(tx, media, existingId)
-        return { id: existingId, created: added.created }
+        return {
+          id: existingId,
+          created: added.created,
+          ...(added.metadataJobId && { metadataJobId: added.metadataJobId }),
+        }
       }
     }
     if (candidate.action !== 'new')
@@ -605,8 +612,9 @@ export async function commitAlbumImportRecord(
         parseOptionalDate(candidate.result.normalized.albumPatch?.dateAdded) ??
         new Date(),
     })
-    if (options.exactRelease)
-      await promoteCatalogMediaInTransaction(tx, id, options.ownerId)
+    const admission = options.exactRelease
+      ? await promoteCatalogMediaInTransaction(tx, id, options.ownerId, true)
+      : undefined
     await applyProviderResultInTransaction(
       {
         mediaItemId: id,
@@ -619,7 +627,13 @@ export async function commitAlbumImportRecord(
       tx,
     )
     await recordDiscoveryCoreMatch(tx, media, id)
-    return { id, created: true }
+    return {
+      id,
+      created: true,
+      ...(admission?.metadataJobId && {
+        metadataJobId: admission.metadataJobId,
+      }),
+    }
   }
   return transaction ? commit(transaction) : db.transaction(commit)
 }

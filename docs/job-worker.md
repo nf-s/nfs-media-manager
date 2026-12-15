@@ -148,6 +148,14 @@ run. The job keeps its responses and an interruption log. Opening the track
 stops polling the failed read. A new read requires an explicit action and
 can make new provider requests.
 
+## Album collection and library jobs
+
+An album collection scan publishes the source membership and ranks. It does not schedule metadata work for its albums. A directly numbered group takes precedence over unranked evidence for the same collection, provider, reference type and group ID. The reader keeps the underlying album records, admissions and evidence intact, including a library record when only its outside-library counterpart is numbered. A confirmed match carries the direct rank onto the chosen record. A missing rank has no number in the interface.
+
+Use **Manage scraping → Coverage** to open the last scan, refresh the source or inspect provider coverage outside the library. **Scrape albums…** starts with Spotify and the first 25 eligible albums. The other sizes are 100 and all eligible. Overview also supports explicit selections and all matching rows with exclusions. The server repeats the selection in the displayed order before queueing, checks the reviewed jobs and paid addresses, and excludes library albums, stored metadata, unresolved matches, no-match decisions and active work. A changed plan requires another review. The batch ID makes a repeat submission idempotent. Pausing a batch holds only its unstarted jobs. Its running reads can finish. Open the receipt for Jobs, cancellation, errors and retries.
+
+An interactive album admission saves one Library job in the same transaction. Its steps and the current provider job survive a restart. It checks local MusicBrainz evidence, reuses or completes Spotify, rechecks local IDs after a new Spotify result, then considers MusicBrainz, Discogs, Last.fm and Rate Your Music in order. Last.fm can use its own address or a MusicBrainz release MBID. A release group does not qualify. Rate Your Music requires a verified release URL and permits a single URL search within the provider budget. Missing or conflicting addresses can be reviewed in the album's Sources. TIDAL and Sonovault remain manual. Imports retain their own provider choices.
+
 ## Job activity history
 
 Running jobs save their current stage and any confirmed progress on the job.

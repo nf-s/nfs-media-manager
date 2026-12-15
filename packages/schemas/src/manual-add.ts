@@ -56,6 +56,7 @@ export const ManualMediaAddInputSchema = z.discriminatedUnion('mediaType', [
 export const ManualMediaAddResultSchema = z.object({
   mediaItemId: z.string().min(1),
   created: z.boolean(),
+  metadataJobId: z.string().min(1).optional(),
 })
 
 export const CatalogMembershipInputSchema = z

@@ -1,8 +1,10 @@
 import { routeQueuedBatch, routeQueuedJob } from './fixtures/jobs'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import {
-  QueueAlbumCollectionSpotifyJobsSchema,
-  type QueueAlbumCollectionSpotifyJobs,
+  AlbumCollectionMetadataInputSchema,
+  QueueAlbumCollectionMetadataSchema,
+  type AlbumCollectionMetadataInput,
+  type QueueAlbumCollectionMetadata,
 } from '@repo/schemas/album-collections'
 import type { SeriesMember } from '@repo/schemas/musicbrainz-series-directory'
 
@@ -707,7 +709,52 @@ async function collectionFixture(page: Page) {
   await routeQueuedJob(page, jobId)
   const requestedPages = new Set<number>()
   const submissions: unknown[] = []
-  const lookups: QueueAlbumCollectionSpotifyJobs[] = []
+  const lookups: QueueAlbumCollectionMetadata[] = []
+  let batchId: string | null = null
+  const token = 'a'.repeat(64)
+  function metadataPreview(input: AlbumCollectionMetadataInput) {
+    const { selection, query } = input
+    const matched = Array.from({ length: count }, (_, index) => index).filter(
+      (index) =>
+        (query.spotifyLink !== 'missing' || index !== 0) &&
+        (query.libraryScope !== 'outside' || index % 2 === 1) &&
+        (selection.kind === 'explicit'
+          ? selection.ids.includes(album(index).id)
+          : !selection.excludedIds.includes(album(index).id)),
+    )
+    const outsideCount = matched.filter((index) => index % 2 === 1).length
+    const planned = Math.min(
+      outsideCount,
+      input.limit === 'all' ? outsideCount : Number(input.limit),
+    )
+    return {
+      total: matched.length,
+      outsideCount,
+      token,
+      providers: [
+        {
+          id: 'spotify',
+          label: 'Spotify',
+          have: 0,
+          missing: outsideCount,
+          eligible: outsideCount,
+        },
+      ],
+      items: matched.map((index) => ({
+        ...album(index),
+        inLibrary: index % 2 === 0,
+        have: [],
+        eligible: ['spotify'],
+        queued: ['spotify'],
+        failed: [],
+        review: [],
+        blocked: [],
+      })),
+      jobCount: planned,
+      albumCount: planned,
+      paidCount: 0,
+    }
+  }
   const unexpectedProviderRequests: string[] = []
   await page.route(
     /^https:\/\/(?:[^/]+\.)?(?:spotify\.com|fixture\.invalid)\//,
@@ -748,19 +795,39 @@ async function collectionFixture(page: Page) {
           : route.fulfill({ json: response({ jobId }) })
       }
 
-      if (last === 'spotify-jobs' && route.request().method() === 'POST') {
+      if (last === 'activity')
+        return route.fulfill({
+          json: response({
+            scanJobId: submissions.length > 1 ? jobId : null,
+            batchId,
+            paused: false,
+          }),
+        })
+      if (last === 'metadata-preview' && route.request().method() === 'POST')
+        return route.fulfill({
+          json: response(
+            metadataPreview(
+              AlbumCollectionMetadataInputSchema.parse(
+                route.request().postDataJSON(),
+              ),
+            ),
+          ),
+        })
+      if (last === 'metadata-jobs' && route.request().method() === 'POST') {
         expect(url.pathname).toBe(
-          `/api/v1/album-collections/${fixtureId}/spotify-jobs`,
+          `/api/v1/album-collections/${fixtureId}/metadata-jobs`,
         )
-        const lookup = QueueAlbumCollectionSpotifyJobsSchema.parse(
+        const lookup = QueueAlbumCollectionMetadataSchema.parse(
           route.request().postDataJSON(),
         )
         lookups.push(lookup)
-        await routeQueuedBatch(page, lookup.batchId, lookup.expectedCount)
+        const planned = metadataPreview(lookup).jobCount
+        batchId = lookup.batchId
+        await routeQueuedBatch(page, batchId, planned)
         return route.fulfill({
           json: response({
             batchId: lookup.batchId,
-            queued: lookup.expectedCount,
+            queued: planned,
             skipped: 0,
             warnings: [],
           }),
@@ -1049,19 +1116,25 @@ for (const view of ['grid', 'list'])
     expect(lookups).toEqual([])
     expect(unexpectedProviderRequests).toEqual([])
 
-    await page.getByRole('button', { name: 'Look up on Spotify' }).click()
-    const receipt = page.getByRole('link', {
-      name: 'Queued. Open job: Spotify album lookups',
-    })
+    await page.getByRole('button', { name: 'Scrape albums…' }).click()
+    await page
+      .getByRole('dialog', { name: 'Scrape albums' })
+      .getByRole('button', { name: 'Queue 1 job' })
+      .click()
+    const receipt = page
+      .getByRole('link', {
+        name: 'Queued. Open job: Album metadata',
+      })
+      .first()
     await expect(receipt).toBeVisible()
-    await expect(
-      page.getByText('Spotify album lookups · 0 skipped.'),
-    ).toBeVisible()
+    await expect(page.getByText('1 queued · 0 skipped')).toBeVisible()
     expect(lookups).toEqual([
       {
-        query: {},
+        query: { sortBy: 'position', direction: 'asc', spotifyLink: 'missing' },
         selection: { kind: 'explicit', ids: [album(1).id] },
-        expectedCount: 1,
+        providers: ['spotify'],
+        limit: 'all',
+        token: 'a'.repeat(64),
         confirmBroadRun: false,
         batchId: expect.any(String),
       },
@@ -1109,24 +1182,33 @@ test('scoped select-all keeps unloaded albums and exclusions and waits for confi
   expect(lookups).toEqual([])
   expect(unexpectedProviderRequests).toEqual([])
 
-  await page.getByRole('button', { name: 'Look up on Spotify' }).click()
+  await page.getByRole('button', { name: 'Scrape albums…' }).click()
   const dialog = page.getByRole('dialog', {
-    name: 'Look up 299 albums on Spotify?',
+    name: 'Scrape albums',
   })
-  const confirm = dialog.getByRole('button', { name: 'Queue lookups' })
+  const confirm = dialog.getByRole('button', { name: 'Queue 299 jobs' })
   await expect(confirm).toBeVisible()
   expect(lookups).toEqual([])
   await confirm.click()
   await expect(
-    page.getByRole('link', {
-      name: 'Queued, 0 of 299. Open batch: Spotify album lookups',
-    }),
+    page
+      .getByRole('link', {
+        name: 'Queued, 0 of 299. Open batch: Album metadata',
+      })
+      .first(),
   ).toBeVisible()
   expect(lookups).toEqual([
     {
-      query: { libraryScope: 'outside' },
+      query: {
+        libraryScope: 'outside',
+        sortBy: 'position',
+        direction: 'asc',
+        spotifyLink: 'missing',
+      },
       selection: { kind: 'matching', excludedIds: [album(1).id] },
-      expectedCount: 299,
+      providers: ['spotify'],
+      limit: 'all',
+      token: 'a'.repeat(64),
       confirmBroadRun: true,
       batchId: expect.any(String),
     },

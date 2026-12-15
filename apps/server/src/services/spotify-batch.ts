@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { ProviderItemNotFoundError } from '@repo/media-plugin-sdk'
 import { SPOTIFY_TRACK_SEARCH_TASK } from '@repo/schemas/spotify-track-search'
 import { db } from '@/lib/db'
+import { batchReady } from '@/lib/job-dispatch-order'
 import {
   providerGetResponseKey,
   type BeginProviderResponseCapture,
@@ -57,6 +58,7 @@ async function siblingTargets(resource: Resource, selection: Selection) {
         eligible(resource),
         jobOwner(selection.owner),
         eq(scrapeJob.status, 'queued'),
+        batchReady(scrapeJob.options),
         eq(batchId, selection.batch),
         sql`${scrapeJob.options}->>'market' is not distinct from ${selection.market}::text`,
         notExists(

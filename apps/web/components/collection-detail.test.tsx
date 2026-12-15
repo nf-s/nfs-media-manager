@@ -25,6 +25,7 @@ import type { MediaScope } from '@/utils/media-scope'
 import { clientCacheStaleTime } from '@/utils/query-cache'
 import type { CollectionEntries as CollectionEntriesComponent } from './collection-detail'
 import { ConfigContext } from './providers'
+import { queuedJob } from '../e2e/fixtures/jobs'
 
 // The member views import CSS modules, which Node cannot load; class names are not under test.
 require.extensions['.css'] = (module) => {
@@ -628,10 +629,10 @@ const albumRecord = AlbumCollectionDetailSchema.parse({
 })
 
 /** The album collection with its first page of members cached. */
-function albumClient(spotifyLink = false) {
+function albumClient(spotifyLink = false, collection = albumRecord) {
   const client = new QueryClient()
   const key = ['album-collection', record.id]
-  client.setQueryData([...key, 'identity'], albumRecord)
+  client.setQueryData([...key, 'identity'], collection)
   client.setQueryData(
     [
       ...key,
@@ -643,10 +644,29 @@ function albumClient(spotifyLink = false) {
       ...(spotifyLink ? ['missing'] : []),
       1,
     ],
-    { ...albumRecord.items, summary: albumRecord },
+    { ...collection.items, summary: collection },
   )
   return client
 }
+
+test('an unranked album has its artist credit without a zero position', () => {
+  const collection = {
+    ...albumRecord,
+    items: {
+      ...albumRecord.items,
+      items: albumRecord.items.items.map((row) => ({ ...row, position: 0 })),
+    },
+  }
+  for (const view of ['grid', 'list', 'table']) {
+    const html = renderView(
+      albumClient(false, collection),
+      'album',
+      new URLSearchParams({ view }),
+    )
+    assert.match(html, /Mira Kestrel/)
+    assert.doesNotMatch(html, /#0\b|ds-muted[^>]*>0<\/td>/)
+  }
+})
 
 test('collection albums render through the Albums Browse card, list row and table cells', () => {
   const grid = renderView(
@@ -980,6 +1000,13 @@ class TestNode {
   parentNode: TestNode | null = null
   nodeValue: string | null = null
   checked = false
+  open = false
+  showModal() {
+    this.open = true
+  }
+  close() {
+    this.open = false
+  }
   /** Zero, as unmeasured, unless the document gives elements a size. */
   clientWidth = 0
   clientHeight = 0
@@ -1000,6 +1027,15 @@ class TestNode {
   }
   get firstChild() {
     return this.childNodes[0] ?? null
+  }
+  get options() {
+    return this.descendants().filter((node) => node.nodeName === 'OPTION')
+  }
+  get value() {
+    return this.getAttribute('value') ?? ''
+  }
+  set value(value: string) {
+    this.setAttribute('value', value)
   }
   get textContent(): string {
     return this.nodeValue ?? this.childNodes.map((n) => n.textContent).join('')
@@ -1121,6 +1157,8 @@ async function mountEntries(
     },
     setTimeout,
     clearTimeout,
+    requestAnimationFrame: (callback: () => void) => setTimeout(callback),
+    cancelAnimationFrame: clearTimeout,
     addEventListener() {},
     removeEventListener() {},
     localStorage: {
@@ -1131,6 +1169,7 @@ async function mountEntries(
   }
   const shims: [string, unknown][] = [
     ['document', testDocument],
+    ['HTMLElement', TestNode],
     ['window', testWindow],
     ['self', testWindow],
     ['getComputedStyle', () => ({})],
@@ -1218,7 +1257,7 @@ async function mountEntries(
 }
 
 for (const view of ['grid', 'list', 'table'])
-  test(`without a confirmed Spotify link, ${view} selection reaches the Spotify lookup`, async (t) => {
+  test(`without a confirmed Spotify link, ${view} selection reaches the metadata review`, async (t) => {
     const screen = await mountSelection(t, view)
     assert.doesNotMatch(screen.text(), /selected/)
     const checkbox = screen.find(
@@ -1228,7 +1267,7 @@ for (const view of ['grid', 'list', 'table'])
     assert.ok(checkbox, 'The member has a checkbox')
     await screen.click(checkbox, true)
     assert.match(screen.text(), /1 selected/)
-    assert.match(screen.text(), /Look up on Spotify/)
+    assert.match(screen.text(), /Scrape albums…/)
     await screen.click(checkbox, false)
     assert.doesNotMatch(screen.text(), /selected/)
 
@@ -1240,3 +1279,226 @@ for (const view of ['grid', 'list', 'table'])
     await screen.click(matching)
     assert.match(screen.text(), /1 selected/)
   })
+
+test('the collection review keeps matching selection through a stale plan and cancellation', async (t) => {
+  const requests: unknown[] = []
+  const submissions: unknown[] = []
+  t.mock.method(
+    globalThis,
+    'fetch',
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith('/metadata-preview')) {
+        assert.equal(typeof init?.body, 'string')
+        requests.push(JSON.parse(String(init?.body)))
+        return Response.json({
+          statusCode: 200,
+          message: 'OK',
+          data: {
+            total: 1,
+            outsideCount: 1,
+            providers: [
+              {
+                id: 'spotify',
+                label: 'Spotify',
+                have: 0,
+                missing: 1,
+                eligible: 1,
+              },
+            ],
+            items: [
+              {
+                id: 'outside-fixture',
+                title: 'Outside fixture',
+                artists: ['Invented artist'],
+                position: 0,
+                inLibrary: false,
+                have: [],
+                eligible: ['spotify'],
+                queued: ['spotify'],
+                blocked: [],
+                failed: [],
+                review: [],
+              },
+            ],
+            jobCount: 1,
+            albumCount: 1,
+            paidCount: 0,
+            token: 'a'.repeat(64),
+          },
+        })
+      }
+      if (url.pathname.endsWith('/activity'))
+        return Response.json({
+          statusCode: 200,
+          message: 'OK',
+          data: { scanJobId: null, batchId: null, paused: false },
+        })
+      if (url.pathname.endsWith('/metadata-jobs')) {
+        submissions.push(JSON.parse(String(init?.body)))
+        return Response.json(
+          { statusCode: 409, message: 'The reviewed plan changed.' },
+          { status: 409 },
+        )
+      }
+      throw new Error('Unexpected collection request')
+    },
+  )
+
+  const screen = await mountSelection(t, 'table')
+  const matching = screen.find(
+    'BUTTON',
+    (node) => node.textContent === 'Select all matching',
+  )
+  assert.ok(matching)
+  await screen.click(matching)
+  const review = screen.find(
+    'BUTTON',
+    (node) => node.textContent === 'Scrape albums…',
+  )
+  assert.ok(review)
+  await screen.click(review)
+  assert.deepEqual(requests, [
+    {
+      query: { sortBy: 'position', direction: 'asc', spotifyLink: 'missing' },
+      selection: { kind: 'matching', excludedIds: [] },
+      providers: ['spotify'],
+      limit: 'all',
+    },
+  ])
+  async function waitForButton(label: string) {
+    const deadline = Date.now() + 1000
+    let button = screen.find('BUTTON', (node) => node.textContent === label)
+    while (!button && Date.now() < deadline) {
+      await act(async () => flush())
+      button = screen.find('BUTTON', (node) => node.textContent === label)
+    }
+    return button
+  }
+  const confirm = await waitForButton('Queue 1 job')
+  assert.ok(confirm)
+  await screen.click(confirm)
+  assert.equal(submissions.length, 1)
+  const refresh = await waitForButton('Refresh preview')
+  assert.ok(refresh)
+  assert.match(screen.text(), /The reviewed plan changed/)
+  await screen.click(refresh)
+  assert.equal(requests.length, 2)
+  assert.deepEqual(requests[1], requests[0])
+  const close = screen.find('BUTTON', (node) => node.textContent === 'Cancel')
+  assert.ok(close)
+  await screen.click(close)
+  assert.match(screen.text(), /1 selected/)
+})
+
+test('a completed scan refreshes coverage and a cancelled paused batch releases the controls', async (t) => {
+  const path = `/api/v1/album-collections/${record.id}`
+  const scanId = 'collection-scan-fixture'
+  const jobId = 'collection-metadata-fixture'
+  const batchId = 'collection-batch-fixture'
+  let paused = true
+  let scanStatus: 'queued' | 'succeeded' = 'queued'
+  let metadataStatus: 'queued' | 'cancelled' = 'queued'
+  let activityReads = 0
+  let coverageReads = 0
+  const scan = () => ({ ...queuedJob(scanId), status: scanStatus })
+  const batch = () => ({
+    page: 1,
+    size: 1,
+    totalCount: 1,
+    pageCount: 1,
+    items: [
+      { kind: 'job', job: { ...queuedJob(jobId), status: metadataStatus } },
+    ],
+  })
+  function answer<T>(data: T) {
+    return Response.json({ statusCode: 200, message: 'OK', data })
+  }
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(String(input))
+    if (url.pathname === `${path}/activity`) {
+      activityReads++
+      const outside = scanStatus === 'succeeded' ? 3 : 2
+      return answer({
+        scanJobId: scanId,
+        batchId,
+        paused,
+        counts: { all: outside, library: 0, outside },
+      })
+    }
+    if (url.pathname === `${path}/scan`) return answer({ providers: [] })
+    if (url.pathname.endsWith(`/jobs/${scanId}`)) return answer(scan())
+    if (url.pathname.endsWith('/jobs/entries')) return answer(batch())
+    if (url.pathname === `${path}/metadata-preview`) {
+      coverageReads++
+      const outsideCount = scanStatus === 'succeeded' ? 3 : 2
+      return answer({
+        total: outsideCount,
+        outsideCount,
+        providers: [
+          {
+            id: 'spotify',
+            label: 'Spotify',
+            have: 0,
+            missing: outsideCount,
+            eligible: outsideCount,
+          },
+        ],
+        items: [],
+        jobCount: outsideCount,
+        albumCount: outsideCount,
+        paidCount: 0,
+        token: 'a'.repeat(64),
+      })
+    }
+    if (url.pathname === path) {
+      return answer({
+        ...albumRecord,
+        albumCount: scanStatus === 'succeeded' ? 3 : 2,
+      })
+    }
+    throw new Error('Unexpected collection request')
+  })
+  const client = albumClient()
+  const screen = await mountEntries(t, {
+    client,
+    params: 'tab=coverage&view=table',
+  })
+  async function waitFor(predicate: () => boolean) {
+    const deadline = Date.now() + 2000
+    while (!predicate() && Date.now() < deadline) await act(async () => flush())
+    assert.ok(predicate())
+  }
+  await waitFor(
+    () =>
+      /Resume batch/.test(screen.text()) &&
+      /No verified scan source/.test(screen.text()) &&
+      /2 missing/.test(screen.text()) &&
+      /2 outside library/.test(screen.text()),
+  )
+  const before = { activityReads, coverageReads }
+  paused = false
+  scanStatus = 'succeeded'
+  metadataStatus = 'cancelled'
+  await act(async () => {
+    client.setQueryData(['jobs', 'detail', scanId], scan())
+    client.setQueryData(['jobs', 'button-batch', batchId], batch())
+    await flush()
+  })
+  await waitFor(
+    () =>
+      activityReads > before.activityReads &&
+      coverageReads > before.coverageReads &&
+      /3 outside library/.test(screen.text()),
+  )
+  await waitFor(
+    () =>
+      /3 missing/.test(screen.text()) && !/Resume batch/.test(screen.text()),
+  )
+  const scrape = screen.find(
+    'BUTTON',
+    (node) => node.textContent === 'Scrape albums…',
+  )
+  assert.ok(scrape)
+  assert.equal(scrape.getAttribute('disabled'), null)
+})

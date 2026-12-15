@@ -55,6 +55,7 @@ import {
   promoteCatalogMediaInTransaction,
   resolveCatalogMediaId,
   resolveCatalogReferences,
+  wakeAlbumAdmissionMetadata,
   type CatalogMedia,
 } from './catalog-discoveries'
 import { IN_REQUEST_SLOT_WAIT_MS } from '@/lib/request-policy'
@@ -1038,8 +1039,8 @@ async function readCompleteSpotifyAlbum(
   }
 }
 
-async function hasCompleteStoredSpotifyTrackList(
-  tx: Transaction,
+export async function hasCompleteStoredSpotifyTrackList(
+  tx: Pick<Transaction, 'select'>,
   mediaItemId: string,
   releaseId: string,
 ) {
@@ -1112,8 +1113,8 @@ export async function addStoredSpotifyAlbum(
   mediaItemId: string,
   releaseId: string,
   ownerId?: string,
-) {
-  return withLookupLock(`albums/${releaseId}`, async (tx) => {
+): Promise<{ mediaItemId: string; created: boolean; metadataJobId?: string }> {
+  const result = await withLookupLock(`albums/${releaseId}`, async (tx) => {
     // Check under the write lock, then release it before any provider request.
     const cached = await db.transaction(async (writer) => {
       await lockInteractiveCatalogWrites(writer)
@@ -1136,7 +1137,12 @@ export async function addStoredSpotifyAlbum(
         return { mediaItemId, created: false }
       }
       if (complete)
-        return promoteCatalogMediaInTransaction(writer, mediaItemId, ownerId)
+        return promoteCatalogMediaInTransaction(
+          writer,
+          mediaItemId,
+          ownerId,
+          true,
+        )
     })
     if (cached) return cached
     const { details, data } = await readCompleteSpotifyAlbum(
@@ -1154,6 +1160,7 @@ export async function addStoredSpotifyAlbum(
       tx,
       mediaItemId,
       ownerId,
+      true,
     )
     if (await hasCompleteStoredSpotifyTrackList(tx, mediaItemId, releaseId)) {
       if (!result.created) await admitAlbumTrackMembers(tx, mediaItemId)
@@ -1162,6 +1169,10 @@ export async function addStoredSpotifyAlbum(
     await storeExactAlbum(tx, mediaItemId, details, albumResult)
     return result
   })
+  await wakeAlbumAdmissionMetadata(
+    'metadataJobId' in result ? result.metadataJobId : undefined,
+  )
+  return result
 }
 
 export async function addCatalogItem(mediaItemId: string, ownerId: string) {
@@ -1223,7 +1234,7 @@ export async function openSpotifyAlbumReference(
   if (!('mediaItemId' in parent)) throw releaseUnavailable()
   if (parent.releaseId) {
     if (input.add)
-      await addStoredSpotifyAlbum(parent.mediaItemId, parent.releaseId, userId)
+      return addStoredSpotifyAlbum(parent.mediaItemId, parent.releaseId, userId)
     else await loadSpotifyAlbumDetails(parent.mediaItemId, parent.releaseId)
   }
   return { mediaItemId: parent.mediaItemId }

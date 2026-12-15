@@ -229,6 +229,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   // A cancelled admission still retains the mocked response after its album is deleted.
   await databaseClient.delete(schema.providerSnapshot)
+  await databaseClient.delete(schema.scrapeJob)
   await databaseClient.delete(schema.mediaItem)
   request.mockClear()
 })

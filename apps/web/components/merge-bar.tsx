@@ -40,6 +40,7 @@ import {
   selectMatchingRows,
   setLoadedRows,
   toggleRow,
+  type RowSelectionState,
   type SelectionRows,
 } from '@/utils/row-selection'
 import {
@@ -76,9 +77,15 @@ export function useRowSelection(
     identity = '',
     result,
     outside,
-  }: Pick<SelectionRows, 'result' | 'outside'> & { identity?: string } = {},
+    initial,
+  }: Pick<SelectionRows, 'result' | 'outside'> & {
+    identity?: string
+    initial?: RowSelectionState
+  } = {},
 ) {
-  const [stored, setStored] = useState(() => emptyRowSelection(identity))
+  const [stored, setStored] = useState(
+    () => initial ?? emptyRowSelection(identity),
+  )
   const state = rowSelectionFor(stored, identity)
   const rows: SelectionRows = { ordered: orderedIds, result, outside }
   return {

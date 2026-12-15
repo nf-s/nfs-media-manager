@@ -22,6 +22,7 @@ import {
   type CatalogObservationQuerySchema,
 } from '@repo/schemas/catalog'
 import { DIRECT_PROVIDER_RESPONSE_SOURCE } from '@repo/schemas/provider-response'
+import { LIBRARY_JOB_PROVIDER } from '@repo/schemas/job'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { catalogNativeAddition } from '@/schemas/db'
@@ -52,6 +53,7 @@ import {
 import { coreSeriesObservation } from './musicbrainz-core-import-evidence'
 import { observeNamedArtistIdentities } from './catalog-artist-identities'
 import { reconcileArtistPair } from './catalog-artist-reconciliation'
+import { wakeJobProvider } from './job-dispatch-context'
 import {
   album,
   artist,
@@ -1231,7 +1233,8 @@ export async function promoteCatalogMediaInTransaction(
   tx: Transaction,
   id: string,
   ownerId?: string,
-) {
+  scheduleAlbumMetadata = false,
+): Promise<{ mediaItemId: string; created: boolean; metadataJobId?: string }> {
   const addedAt = new Date()
   const [row] = await tx
     .update(mediaItem)
@@ -1280,18 +1283,40 @@ export async function promoteCatalogMediaInTransaction(
       .update(film)
       .set({ dateAdded: addedAt, dateAddedSource: 'Added to library' })
       .where(eq(film.mediaItemId, id))
-  return { mediaItemId: id, created: true }
+  let metadataJobId: string | undefined
+  if (row.kind === 'album' && scheduleAlbumMetadata) {
+    // The job registry also loads catalogue readers during startup.
+    const { insertAlbumAdmissionMetadataJob } = await import('./jobs')
+    metadataJobId = await insertAlbumAdmissionMetadataJob(
+      tx,
+      id,
+      ownerId ?? null,
+    )
+  }
+  return {
+    mediaItemId: id,
+    created: true,
+    ...(metadataJobId && { metadataJobId }),
+  }
+}
+
+export async function wakeAlbumAdmissionMetadata(metadataJobId?: string) {
+  if (metadataJobId)
+    await wakeJobProvider(LIBRARY_JOB_PROVIDER).catch(() => undefined)
 }
 
 export async function promoteCatalogMedia(id: string, ownerId: string) {
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     await lockLibraryTrackWrites(tx)
     return promoteCatalogMediaInTransaction(
       tx,
       await resolveCatalogMediaId(tx, id),
       ownerId,
+      true,
     )
   })
+  await wakeAlbumAdmissionMetadata(result.metadataJobId)
+  return result
 }
 
 export async function promoteNativeResource(

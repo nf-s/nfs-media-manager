@@ -5,6 +5,11 @@ import {
   AlbumCollectionBrowseQuerySchema,
   AlbumCollectionDetailSchema,
   AlbumCollectionQuerySchema,
+  AlbumCollectionActivitySchema,
+  AlbumCollectionMetadataInputSchema,
+  AlbumCollectionMetadataPreviewSchema,
+  AlbumCollectionMetadataPauseSchema,
+  QueueAlbumCollectionMetadataSchema,
   AlbumCollectionRosterPageSchema,
   AlbumCollectionRosterQuerySchema,
   AlbumCollectionScanProvidersSchema,
@@ -40,6 +45,10 @@ import {
 } from '@/services/album-collection-scan'
 import { getAlbumCollectionRoster } from '@/services/album-collection-roster'
 import {
+  albumCollectionActivity,
+  pauseCollectionMetadata,
+} from '@/services/album-collection-metadata'
+import {
   countAlbumCollections,
   countFilmCollections,
   getAlbumCollection,
@@ -48,6 +57,8 @@ import {
   listAlbumCollectionBrowsePage,
   listFilmCollectionBrowsePage,
   queueAlbumCollectionSpotifyJobs,
+  previewAlbumCollectionMetadata,
+  queueAlbumCollectionMetadata,
 } from '@/services/collections'
 
 function readResponses<T extends z.ZodTypeAny>(description: string, schema: T) {
@@ -181,6 +192,127 @@ export const filmCollections: OpenAPIHono<AppEnv> = createOpenAPIApp()
   )
 
 export const albumCollections: OpenAPIHono<AppEnv> = createOpenAPIApp()
+  .openapi(
+    createRoute({
+      method: 'get',
+      path: '/{id}/activity',
+      middleware: [authMiddleware()],
+      request: { params: z.object({ id: z.string().min(1).max(200) }) },
+      responses: readResponses(
+        'Latest collection scan and manual album batch',
+        AlbumCollectionActivitySchema,
+      ),
+    }),
+    async (c) =>
+      generateJsonResponse(
+        c,
+        await albumCollectionActivity(c.req.valid('param').id),
+        200,
+      ),
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/{id}/metadata-preview',
+      middleware: [authMiddleware(), mutationOriginMiddleware()],
+      request: {
+        params: z.object({ id: z.string().min(1).max(200) }),
+        body: {
+          required: true,
+          content: {
+            'application/json': { schema: AlbumCollectionMetadataInputSchema },
+          },
+        },
+      },
+      responses: {
+        ...readResponses(
+          'Review missing album metadata',
+          AlbumCollectionMetadataPreviewSchema,
+        ),
+        404: jsonErrorResponse('Collection not found'),
+        409: jsonErrorResponse('Collection selection changed'),
+        429: jsonErrorResponse('Provider requests paused'),
+      },
+    }),
+    async (c) =>
+      generateJsonResponse(
+        c,
+        await previewAlbumCollectionMetadata(
+          c.req.valid('param').id,
+          c.req.valid('json'),
+        ),
+        200,
+      ),
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/{id}/metadata-jobs',
+      middleware: [authMiddleware(), mutationOriginMiddleware()],
+      request: {
+        params: z.object({ id: z.string().min(1).max(200) }),
+        body: {
+          required: true,
+          content: {
+            'application/json': { schema: QueueAlbumCollectionMetadataSchema },
+          },
+        },
+      },
+      responses: {
+        ...readResponses(
+          'Queue the reviewed outside-library album lookups',
+          EnrichmentResultSchema,
+        ),
+        404: jsonErrorResponse('Collection not found'),
+        409: jsonErrorResponse('Collection selection changed'),
+        429: jsonErrorResponse('Provider requests paused'),
+      },
+    }),
+    async (c) =>
+      generateJsonResponse(
+        c,
+        await queueAlbumCollectionMetadata(
+          c.req.valid('param').id,
+          c.req.valid('json'),
+          c.get('user')?.id ?? null,
+        ),
+        200,
+      ),
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/{id}/metadata-pause',
+      middleware: [authMiddleware(), mutationOriginMiddleware()],
+      request: {
+        params: z.object({ id: z.string().min(1).max(200) }),
+        body: {
+          required: true,
+          content: {
+            'application/json': { schema: AlbumCollectionMetadataPauseSchema },
+          },
+        },
+      },
+      responses: {
+        ...readResponses(
+          'Pause or resume unstarted jobs in this collection batch',
+          AlbumCollectionActivitySchema,
+        ),
+        404: jsonErrorResponse('Collection not found'),
+        409: jsonErrorResponse('Collection selection changed'),
+        429: jsonErrorResponse('Provider requests paused'),
+      },
+    }),
+    async (c) =>
+      generateJsonResponse(
+        c,
+        await pauseCollectionMetadata(
+          c.req.valid('param').id,
+          c.req.valid('json'),
+        ),
+        200,
+      ),
+  )
   .openapi(
     createRoute({
       method: 'get',

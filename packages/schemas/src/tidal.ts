@@ -699,7 +699,10 @@ export const TidalSimilarAddParamsSchema = TidalSimilarParamsSchema.extend({
   tidalId: TidalIdSchema,
 })
 
-export const TidalSimilarAddResultSchema = z.object({ id: trackId })
+export const TidalSimilarAddResultSchema = z.object({
+  id: trackId,
+  metadataJobId: z.string().min(1).optional(),
+})
 
 /** Where a Similar list comes from (SIMILAR-07). */
 export const SimilarProviderSchema = z.enum(['tidal', 'lastfm'])

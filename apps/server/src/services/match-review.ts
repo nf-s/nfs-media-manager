@@ -108,6 +108,7 @@ function failedLookups(
   kind: ReviewKind,
   input: {
     id?: string
+    ids?: string[]
     provider?: string
     jobId?: string
     excludeJobId?: string
@@ -130,7 +131,7 @@ function failedLookups(
     from scrape_job_item i join scrape_job j on j.id = i.job_id
     join media_item m on m.id = i.media_item_id
     where m.media_type = ${kind}
-      ${input.id ? sql`and m.id = ${input.id}` : sql`and m.in_library`}`
+      ${input.id ? sql`and m.id = ${input.id}` : input.ids ? sql`and m.id = any(${sql.param(input.ids)}::text[])` : sql`and m.in_library`}`
   return sql`
     with latest as (
       select distinct on (id, provider) * from (${scope}) jobs
@@ -179,6 +180,22 @@ function failedLookups(
             (d.job_id = l.job_id or (d.provider = l.provider and d.decided_at >= coalesce(l.finished_at,l.created_at))))
         )
     )`
+}
+
+export async function albumReviewsForItems(
+  database: Pick<typeof db, 'execute'>,
+  ids: string[],
+) {
+  if (!ids.length) return []
+  return z
+    .array(z.object({ id: z.string(), provider: z.string() }))
+    .parse(
+      (
+        await database.execute(
+          sql`select id, provider from (${failedLookups('album', { ids })}) failures`,
+        )
+      ).rows,
+    )
 }
 
 const failureSchema = z.object({

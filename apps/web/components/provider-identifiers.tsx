@@ -4,6 +4,7 @@ import { useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { z } from 'zod'
 import type { ProviderSummary } from '@repo/schemas/provider'
+import type { AlbumAdmissionConfirmation } from '@repo/schemas/album-admission'
 import { JobSchema, type Job } from '@repo/schemas/job'
 import {
   AlbumDetailSchema,
@@ -36,17 +37,18 @@ export function queueMediaRefresh(
   apiBaseUrl: string,
   id: string,
   provider: string,
+  confirmation?: AlbumAdmissionConfirmation,
 ) {
   return fetchApiData(
     apiBaseUrl,
     `/api/v1/media/${encodeURIComponent(id)}/rescrape`,
     JobSchema,
-    { method: 'POST', body: JSON.stringify({ provider }) },
+    { method: 'POST', body: JSON.stringify({ provider, confirmation }) },
   )
 }
 
 /** Stores an identifier for an album or film; it wins over scraped ones. */
-function saveMediaIdentifier(
+export function saveMediaIdentifier(
   apiBaseUrl: string,
   item: MediaTarget,
   override: z.infer<typeof ProviderReferenceOverrideSchema>,

@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from 'drizzle-orm'
+import { and, desc, eq, isNull, sql } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
 import {
@@ -10,11 +10,17 @@ import {
 import { db } from '@/lib/db'
 import { nativeCollectionId } from '@/lib/media-utils'
 import { ServerError } from '@/lib/error'
-import { matchReviewItem, mediaItem, playlistItem } from '@/schemas/db'
+import {
+  catalogObservation,
+  matchReviewItem,
+  mediaItem,
+  playlistItem,
+} from '@/schemas/db'
 import { lockLibraryTrackWrites } from './library-write-coordination'
 import { aliasScope, chooseAlias } from './match-aliases'
 import { previousScanReviews } from './match-review-tasks'
 import { observeCatalogOccurrences } from './catalog-discoveries'
+import { crossListedCollectionRank } from './album-collection-ranks'
 import {
   matchIdentity,
   matchCandidate,
@@ -183,42 +189,109 @@ async function chooseCollectionAlbum(
     )
     .returning()
   if (!row) throw changed()
+  const operation = 'album-collection-scan'
+  let referenceType: string | null | undefined
+  const position = row.position ?? 0
+  if (row.previousId) {
+    const [source] = await tx
+      .select({
+        referenceType: sql<
+          string | null
+        >`${catalogObservation.details}#>>'{source,referenceType}'`,
+      })
+      .from(catalogObservation)
+      .where(
+        and(
+          eq(catalogObservation.subjectKind, 'collection'),
+          eq(catalogObservation.subjectId, row.sourceId),
+          eq(catalogObservation.operation, operation),
+          eq(catalogObservation.provider, row.provider),
+          eq(catalogObservation.relationshipRole, 'collection-member'),
+          eq(catalogObservation.mediaItemId, row.previousId),
+          eq(catalogObservation.position, position),
+          sql`${catalogObservation.details}#>>'{source,groupId}' = ${row.sourceKey}`,
+        ),
+      )
+      .orderBy(desc(catalogObservation.observedAt))
+      .limit(1)
+    referenceType = source?.referenceType
+  }
   if (row.previousId && row.previousId !== targetId) {
+    const previous = and(
+      eq(playlistItem.playlistId, row.sourceId),
+      eq(playlistItem.mediaItemId, row.previousId),
+      eq(playlistItem.position, position),
+      isNull(playlistItem.musicBrainzCoreSnapshotId),
+      isNull(playlistItem.musicBrainzSeriesRunId),
+    )
+    const crossRank = crossListedCollectionRank(
+      sql`${row.sourceId}`,
+      sql`${row.previousId}`,
+      sql`${row.provider}`,
+    )
     const removed = await tx
       .delete(playlistItem)
       .where(
         and(
-          eq(playlistItem.playlistId, row.sourceId),
-          eq(playlistItem.mediaItemId, row.previousId),
-          eq(playlistItem.position, row.position ?? 0),
+          previous,
           eq(playlistItem.admitsToLibrary, false),
-          sql`${playlistItem.musicBrainzCoreSnapshotId} is null and ${playlistItem.musicBrainzSeriesRunId} is null`,
+          sql`${crossRank} is null`,
         ),
       )
       .returning({ id: playlistItem.mediaItemId })
-    if (!removed.length) throw changed()
+    if (!removed.length) {
+      const retained = await tx
+        .update(playlistItem)
+        .set({ position: sql`coalesce(${crossRank}, 0)` })
+        .where(previous)
+        .returning({ id: playlistItem.mediaItemId })
+      if (!retained.length) throw changed()
+    }
   }
+  const hasDirectRank = sql`exists (select 1 from catalog_observation o
+    where o.subject_kind = 'collection' and o.subject_id = ${row.sourceId}
+      and o.operation = ${operation} and o.provider = ${row.provider}
+      and o.relationship_role = 'collection-member' and o.media_item_id = ${targetId}
+      and o.position = ${playlistItem.position})`
   await tx
     .insert(playlistItem)
     .values({
       playlistId: row.sourceId,
       mediaItemId: targetId,
-      position: row.position ?? 0,
+      position,
       admitsToLibrary: false,
     })
-    .onConflictDoNothing()
+    .onConflictDoUpdate({
+      target: [playlistItem.playlistId, playlistItem.mediaItemId],
+      set: {
+        position: sql`case when ${playlistItem.position} > 0 and ${hasDirectRank}
+          then least(${playlistItem.position}, excluded.position)
+          else excluded.position end`,
+      },
+      setWhere: and(
+        sql`excluded.position > 0`,
+        isNull(playlistItem.musicBrainzCoreSnapshotId),
+        isNull(playlistItem.musicBrainzSeriesRunId),
+      ),
+    })
   await observeCatalogOccurrences(tx, [
     {
       target: { kind: 'album', id: targetId },
       origin: {
-        operation: 'album-collection-scan',
+        operation,
         provider: row.provider,
         subjectKind: 'collection',
         subjectId: row.sourceId,
         relationshipRole: 'collection-member',
         occurrenceKey: 'manual:' + row.id,
         position: row.position ?? undefined,
-        details: { sourceItem: row.sourceKey, reason: 'Chosen manually.' },
+        details: {
+          sourceItem: row.sourceKey,
+          reason: 'Chosen manually.',
+          ...(referenceType && {
+            source: { groupId: row.sourceKey, referenceType },
+          }),
+        },
       },
     },
   ])

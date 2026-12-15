@@ -8,6 +8,8 @@ import {
 import type { MediaProviderPlugin } from '@repo/media-plugin-sdk'
 import { db } from '@/lib/db'
 import {
+  albumAdmissionDependencyReady,
+  batchReady,
   dispatchPriorityOrder,
   playlistSnapshotDependencyReady,
 } from '@/lib/job-dispatch-order'
@@ -40,6 +42,8 @@ export async function listCloudQueuedJobIds(
       operators.and(
         operators.eq(table.provider, provider),
         operators.eq(table.status, 'queued'),
+        batchReady(table.options),
+        albumAdmissionDependencyReady(table.options),
         provider === LIBRARY_JOB_PROVIDER
           ? playlistSnapshotDependencyReady(table.options)
           : undefined,
@@ -76,6 +80,8 @@ export async function listCloudJobProviders(
     .where(
       and(
         eq(scrapeJob.status, 'queued'),
+        batchReady(scrapeJob.options),
+        albumAdmissionDependencyReady(scrapeJob.options),
         playlistSnapshotDependencyReady(scrapeJob.options),
         afterProvider === undefined
           ? undefined

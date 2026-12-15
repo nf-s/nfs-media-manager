@@ -1287,6 +1287,14 @@ export const serplyPlugin: MediaProviderPlugin = {
   async scrapeMediaItem(context) {
     requireAlbum(context, 'Serply')
     const owned = albumReference(context, 'serply', 'rym-url')
+    const verifiedUrl = context.options?.verifiedRymReleaseUrl
+    if (
+      verifiedUrl !== undefined &&
+      (!owned || owned.externalId !== verifiedUrl)
+    )
+      throw new ProviderItemNotFoundError(
+        'Review the Rate Your Music release URL before searching.',
+      )
     const existing =
       owned ??
       context.existingReferences.find(
@@ -1347,7 +1355,8 @@ export const serplyPlugin: MediaProviderPlugin = {
           `site:rateyourmusic.com/release/ ${quote(names.artist)} ${quote(cleanTitle)}`,
           `${names.artist} ${cleanTitle} Rate Your Music rating genres`,
         ]
-    const maxSearches = queryTitle !== cleanTitle ? 6 : 5
+    const maxSearches =
+      verifiedUrl !== undefined ? 1 : queryTitle !== cleanTitle ? 6 : 5
     if (!reference && queryTitle !== cleanTitle)
       queries.push(
         `${names.artist} ${queryTitle} Rate Your Music rating genres`,

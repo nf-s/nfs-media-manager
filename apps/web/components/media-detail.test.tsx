@@ -767,3 +767,53 @@ test('an album filter pill outside Albums Browse opens Albums through the router
     { field: 'genre', value: 'Loaded mood' },
   ])
 })
+
+test('an album receipt reports its successful retry and keeps the held paid lookup actionable', () => {
+  const client = new QueryClient()
+  const albumId = albumRecord.id
+  const parent = 'album-admission'
+  const admission = {
+    steps: [
+      { stage: 'core', status: 'skipped' },
+      {
+        stage: 'spotify',
+        status: 'failed',
+        childJobId: 'earlier-child',
+        message: 'Earlier lookup failed',
+      },
+      { stage: 'core-after-spotify', status: 'skipped' },
+      { stage: 'musicbrainz', status: 'saved' },
+      { stage: 'discogs', status: 'saved' },
+      { stage: 'lastfm', status: 'saved' },
+      { stage: 'serply', status: 'review' },
+    ],
+  }
+  client.setQueryData(['album', albumId], {
+    ...albumRecord,
+    metadataJobId: parent,
+  })
+  const receipt = (id: string, options: Record<string, unknown>) =>
+    client.setQueryData(['jobs', 'detail', id], {
+      id,
+      status: 'succeeded',
+      options,
+    })
+  receipt(parent, { albumId, albumAdmission: admission })
+  const before = renderView(client, 'album')
+  assert.match(before, /Earlier lookup failed/)
+  assert.match(before, /Check URL/)
+  receipt('earlier-child', { retryJobId: 'first-retry' })
+  receipt('first-retry', { retryJobId: 'successful-retry' })
+  receipt('successful-retry', {})
+  receipt('confirmed-rym', {})
+  receipt(parent, {
+    albumId,
+    albumAdmission: { ...admission, confirmedRymJobId: 'confirmed-rym' },
+  })
+  const after = renderView(client, 'album')
+  assert.doesNotMatch(after, /Earlier lookup failed|Check URL/)
+  assert.doesNotMatch(after, /first-retry/)
+  assert.match(after, /successful-retry/)
+  assert.match(after, /confirmed-rym/)
+  client.clear()
+})

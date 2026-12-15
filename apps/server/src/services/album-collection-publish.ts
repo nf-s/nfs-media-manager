@@ -44,6 +44,7 @@ import {
 } from '@/schemas/db'
 import { readAlbumMatchRejectionsForItems } from './album-match-rejections'
 import { orderedCollectionMembers } from './album-collection-members'
+import { crossListedCollectionRank } from './album-collection-ranks'
 import { matchDiscogsListItems } from './discogs-list-matches'
 import { matchIdentity, matchCandidate } from './match-decisions'
 import {
@@ -828,6 +829,7 @@ async function writeScanTags(
 async function refreshMemberships(
   tx: Transaction,
   input: PublishInput,
+  referenceType: string,
   entries: (GroupEntry & { id: string })[],
 ) {
   const { collectionId, provider, externalId, jobId } = input
@@ -865,9 +867,12 @@ async function refreshMemberships(
       )
     for (const row of rows) if (row.sourceId) crossIds.set(row.sourceId, row.id)
   }
-  const selected = entries.map(({ id, position }) => ({
+  const positions = new Map<string, number>()
+  for (const { id, position } of entries)
+    if (!positions.has(id)) positions.set(id, position)
+  const selected = [...positions].map(([mediaItemId, position]) => ({
     playlistId: collectionId,
-    mediaItemId: id,
+    mediaItemId,
     position,
     admitsToLibrary: false,
   }))
@@ -884,24 +889,24 @@ async function refreshMemberships(
         setWhere: sql`${playlistItem.position} is distinct from excluded.position
           or ${playlistItem.musicBrainzCoreSnapshotId} is not null`,
       })
-  const seen = new Set<string>()
-  const crossRows: (typeof playlistItem.$inferInsert)[] = []
+  const crossRows = new Map<string, typeof playlistItem.$inferInsert>()
   const crossObservations: CatalogOccurrence[] = []
   async function flushCrossMembers() {
     await tx
       .insert(playlistItem)
-      .values(crossRows)
+      .values([...crossRows.values()])
       .onConflictDoUpdate({
         target: [playlistItem.playlistId, playlistItem.mediaItemId],
         set: {
-          position: sql`excluded.position`,
+          position: sql`case when ${playlistItem.position} = 0 then excluded.position
+            else ${playlistItem.position} end`,
           musicBrainzCoreSnapshotId: null,
         },
         setWhere: sql`(not ${playlistItem.admitsToLibrary} and ${playlistItem.position} = 0 and excluded.position > 0)
           or ${playlistItem.musicBrainzCoreSnapshotId} is not null`,
       })
     await observeCatalogOccurrences(tx, crossObservations)
-    crossRows.length = 0
+    crossRows.clear()
     crossObservations.length = 0
   }
   for (const entry of entries)
@@ -909,14 +914,14 @@ async function refreshMemberships(
       const target = crossIds.get(cross.externalId)
       if (!target) continue
       const key = JSON.stringify([target, entry.id])
-      if (seen.has(key)) continue
-      seen.add(key)
-      crossRows.push({
-        playlistId: target,
-        mediaItemId: entry.id,
-        position: cross.position,
-        admitsToLibrary: false,
-      })
+      const existing = crossRows.get(key)
+      if (!existing?.position)
+        crossRows.set(key, {
+          playlistId: target,
+          mediaItemId: entry.id,
+          position: cross.position,
+          admitsToLibrary: false,
+        })
       crossObservations.push({
         target: { kind: 'collection', id: target },
         origin: {
@@ -933,31 +938,50 @@ async function refreshMemberships(
           details: {
             albumId: entry.id,
             externalId: cross.externalId,
+            groupId: entry.group.externalId,
             name: cross.name,
+            referenceType,
             url: sourceUrl(input, cross.externalId, cross.name),
           },
         },
       })
-      if (crossRows.length === batchSize) await flushCrossMembers()
+      if (crossObservations.length === batchSize) await flushCrossMembers()
     }
-  if (crossRows.length) await flushCrossMembers()
-  const absent = sql`not exists (select 1 from jsonb_array_elements_text(${JSON.stringify(entries.map(({ id }) => id))}::jsonb) as active(id)
+  if (crossRows.size) await flushCrossMembers()
+  const absent = sql`not exists (select 1 from jsonb_array_elements_text(${JSON.stringify([...positions.keys()])}::jsonb) as active(id)
       where active.id = ${playlistItem.mediaItemId})`
-  await tx.delete(playlistItem).where(
-    and(
-      eq(playlistItem.playlistId, collectionId),
-      absent,
-      eq(playlistItem.admitsToLibrary, false),
-      sql`
-    exists (select 1 from catalog_observation o where o.subject_kind = 'collection'
+  const previouslyRanked = and(
+    eq(playlistItem.playlistId, collectionId),
+    absent,
+    sql`${playlistItem.musicBrainzCoreSnapshotId} is null and ${playlistItem.musicBrainzSeriesRunId} is null`,
+    sql`exists (select 1 from catalog_observation o where o.subject_kind = 'collection'
       and o.subject_id = ${collectionId} and o.provider = ${provider} and o.operation = ${operation}
-      and o.relationship_role = 'collection-member' and o.media_item_id = ${playlistItem.mediaItemId})
-    and not exists (select 1 from catalog_observation o where o.target_kind = 'collection'
-      and o.target_id = ${collectionId} and o.relationship_role = 'cross-listed-album'
-      and coalesce((select media_item_id from catalog_media_alias where alias_id = o.details->>'albumId'), o.details->>'albumId') = ${playlistItem.mediaItemId})
-  `,
-    ),
+      and o.relationship_role = 'collection-member' and o.media_item_id = ${playlistItem.mediaItemId}
+      and o.position = ${playlistItem.position})`,
   )
+  const crossRank = crossListedCollectionRank(
+    sql`${playlistItem.playlistId}`,
+    sql`${playlistItem.mediaItemId}`,
+    sql`${provider}`,
+  )
+  await tx
+    .delete(playlistItem)
+    .where(
+      and(
+        previouslyRanked,
+        eq(playlistItem.admitsToLibrary, false),
+        sql`${crossRank} is null`,
+      ),
+    )
+  await tx
+    .update(playlistItem)
+    .set({ position: sql`coalesce(${crossRank}, 0)` })
+    .where(
+      and(
+        previouslyRanked,
+        sql`${playlistItem.position} is distinct from coalesce(${crossRank}, 0)`,
+      ),
+    )
 }
 
 function albumRepresentation(
@@ -1306,7 +1330,7 @@ export async function publishAlbumCollectionScan(
       tx,
       releases.map(({ group }) => group.externalId),
     )
-    const memberships = new Map<string, GroupEntry & { id: string }>()
+    const memberships: (GroupEntry & { id: string })[] = []
     const observations = skipped
     let needsReview = 0
     for (const entry of releases) {
@@ -1324,7 +1348,7 @@ export async function publishAlbumCollectionScan(
         needsReview++
         continue
       }
-      if (!memberships.has(id)) memberships.set(id, { ...entry, id })
+      memberships.push({ ...entry, id })
       observations.push({
         target: { kind: 'album', id },
         origin: {
@@ -1349,13 +1373,13 @@ export async function publishAlbumCollectionScan(
     }
     const counts = {
       ...sourceCounts,
-      matchedLibrary: memberships.size,
+      matchedLibrary: new Set(memberships.map(({ id }) => id)).size,
       newShadow: 0,
       reusedShadow: 0,
       needsReview,
     }
     await storeReviewItems(tx, reviews)
-    await refreshMemberships(tx, input, [...memberships.values()])
+    await refreshMemberships(tx, input, first.referenceType, memberships)
     await tx
       .update(playlist)
       .set({
@@ -1467,16 +1491,16 @@ export async function publishAlbumCollectionScan(
     name: first.name,
     url: sourceUrl(input, externalId, first.name),
   }
-  const selected = new Map<string, GroupEntry & { id: string }>()
+  const selected: (GroupEntry & { id: string })[] = []
   for (const entry of planned) {
     const chosen = manual.get(entry.group.externalId)
     if (!chosen && entry.decision.review)
       retain(entry, entry.id, entry.decision.reason, entry.decision.checked)
     const id = chosen ?? entry.id
-    if (!selected.has(id)) selected.set(id, { ...entry, id })
+    selected.push({ ...entry, id })
   }
   await storeReviewItems(tx, reviews)
-  await refreshMemberships(tx, input, [...selected.values()])
+  await refreshMemberships(tx, input, first.referenceType, selected)
   const observations: CatalogOccurrence[] = planned.map(
     ({ id, origin, group, decision, representation }) => {
       const basis = discoveryCoreBasis(representation, id)

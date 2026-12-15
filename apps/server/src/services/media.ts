@@ -75,6 +75,7 @@ import {
   mediaOverride,
   providerReference,
   providerReferenceOverride,
+  scrapeJob,
   tagOccurrence,
 } from '@/schemas/db'
 
@@ -725,9 +726,16 @@ export async function getAlbumDetail(id: string): Promise<AlbumDetail | null> {
         )
     }),
   ])
-  const [collectionSources, trackPlaylists] = await Promise.all([
+  const [collectionSources, trackPlaylists, metadataJob] = await Promise.all([
     getCollectionSourceLinks(id, metadata, 'album'),
     albumTrackPlaylistNames([id]),
+    record.inLibrary
+      ? db.query.scrapeJob.findFirst({
+          columns: { id: true },
+          where: sql`${scrapeJob.options}->>'task' = 'album-admission-metadata' and ${scrapeJob.options}->>'albumId' = ${id}`,
+          orderBy: (table, { desc }) => [desc(table.createdAt), desc(table.id)],
+        })
+      : undefined,
   ])
   const relationshipSources = await listAlbumRelationshipSources(id)
   const albumRecord = await readAlbumRecord(id, record.album.editionOfId)
@@ -751,6 +759,7 @@ export async function getAlbumDetail(id: string): Promise<AlbumDetail | null> {
     rejected: rejections,
   })
   const albumDetail: AlbumDetail = {
+    metadataJobId: metadataJob?.id,
     artistTags: artistTags.get(id) ?? [],
     sourceArtistCredits: readCoreSeriesArtistCredits(
       record.metadata?.[coreSeriesCreditsMetadataKey],
