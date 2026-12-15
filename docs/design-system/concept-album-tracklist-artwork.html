@@ -1,0 +1,528 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>
+      Concept: repeated artwork in album tracklists · Media Manager design
+      library
+    </title>
+    <link rel="icon" href="data:," />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      rel="stylesheet"
+      href="../../packages/ui/src/design-system/tokens.css"
+    />
+    <link
+      rel="stylesheet"
+      href="../../packages/ui/src/design-system/components.css"
+    />
+    <link rel="stylesheet" href="assets/gallery.css" />
+    <link rel="stylesheet" href="concept-kit.css" />
+    <!--
+      Styles for the concepts go here while they are concepts. Use only the
+      tokens. The accepted concept's styles move to components.css.
+    -->
+    <style>
+      /* The detail sheet on a phone: legacy.css .media-inspector at 700px,
+         from 72px below the top over the bottom bar, with the grab handle. */
+      .x-scrim {
+        position: absolute;
+        inset: 0;
+        z-index: 6;
+        background: var(--ds-scrim);
+      }
+      .c-phone > .ds-inspector.x-sheet {
+        position: absolute;
+        inset: calc(var(--ds-h-touch) + var(--ds-9)) 0 0;
+        z-index: 7;
+        width: auto;
+        border-radius: var(--ds-r-lg) var(--ds-r-lg) 0 0;
+      }
+      .x-sheet > .ds-inspector-bar {
+        position: relative;
+      }
+      .x-sheet > .ds-inspector-bar::before {
+        content: '';
+        position: absolute;
+        top: var(--ds-2);
+        left: 50%;
+        width: var(--ds-8);
+        height: var(--ds-1);
+        border-radius: var(--ds-r-pill);
+        background: var(--ds-line);
+        transform: translateX(-50%);
+      }
+      .x-sheet .ds-inspector-body {
+        overflow-x: hidden;
+      }
+
+      /* Concept A: the cover's place kept empty on a row whose cover is the
+         album's, when another row in the list shows a cover, so the titles
+         stay in line. The same size as .ds-thumb in a table. */
+      .x-slot {
+        display: block;
+        flex: none;
+        width: var(--ds-8);
+        height: var(--ds-8);
+      }
+    </style>
+  </head>
+  <body class="ds g" data-page="concept-album-tracklist-artwork.html">
+    <script src="assets/ds.js"></script>
+    <script src="concept-kit.js"></script>
+    <script>
+      const D = DS
+      const { g, btn } = D
+      const { ALBUMS: A, ALBUM_TRACKS: AT, TRACKS: T } = D.data
+
+      /* The phone bar's System count as the desktop rail draws it */
+      const NAV = CK.PHONE_NAV.map(([label, ic, n]) => [
+        label,
+        ic,
+        n === undefined ? undefined : 3,
+      ])
+      /* The Albums rail as the app has it (no Collections entry) */
+      const RAIL = D.libraryNav('Browse').filter(
+        (n) => n.label !== 'Collections',
+      )
+      const ALBUM_TABS = [
+        'Overview',
+        'Appears in',
+        'Similar',
+        'Listening',
+        'Sources',
+        'Edit',
+      ]
+
+      /* Three albums. Every track's cover is the track's own artwork or,
+         when it has none, the album's (the server's trackArtwork). Here a
+         cover is its seed: a row whose seed is the album's repeats it. */
+      const track = (n, title, by, seed, duration, plays) => ({
+        kind: 'track',
+        n,
+        title,
+        by,
+        seed,
+        duration,
+        plays,
+      })
+      const HARBOUR = {
+        item: A[0],
+        by: 'by <a href="#">Mira Kestrel</a>',
+        facts: ['8 Mar 2019', '11 tracks', '42:18'],
+        figures: [
+          { text: '412 scrobbles', link: true },
+          'Last played 9 Nov 2026',
+        ],
+        tracks: AT,
+        note: '11 · 42:18',
+        heard: 11,
+      }
+      const COMP_ITEM = {
+        kind: 'album',
+        seed: 9,
+        title: 'Late Shift, Vol. 2',
+      }
+      const COMP = {
+        item: COMP_ITEM,
+        by: 'by Various Artists',
+        facts: ['14 Jun 2024', '10 tracks', '43:26'],
+        figures: [
+          { text: '56 scrobbles', link: true },
+          'Last played 2 Dec 2026',
+        ],
+        compilation: true,
+        tracks: [
+          track(1, T[0].title, T[0].by, T[0].seed, T[0].duration, 6),
+          track(2, T[2].title, T[2].by, T[2].seed, T[2].duration, 9),
+          track(3, 'Night Ferry (Edit)', 'Tenth Floor', 9, '4:05', 12),
+          track(4, T[3].title, T[3].by, T[3].seed, T[3].duration, 4),
+          track(5, T[4].title, T[4].by, T[4].seed, T[4].duration, 7),
+          track(6, T[6].title, T[6].by, T[6].seed, T[6].duration, 3),
+          track(7, 'Quayside Dub', 'June Okafor', 9, '4:52', 5),
+          track(8, T[8].title, T[8].by, T[8].seed, T[8].duration, 8),
+          track(9, T[9].title, T[9].by, T[9].seed, T[9].duration, 2),
+          track(10, T[10].title, T[10].by, T[10].seed, T[10].duration, 0),
+        ],
+        note: '10 · 43:26',
+        heard: 9,
+      }
+      const UNDERSTORY = {
+        item: A[6],
+        by: 'by <a href="#">Imogen Hale</a>',
+        facts: ['17 Apr 2020', '10 tracks', '40:09'],
+        figures: [
+          { text: '130 scrobbles', link: true },
+          'Last played 28 Nov 2026',
+        ],
+        tracks: [
+          ['Fernlight', 6, '3:58', 12],
+          ['Canopy Hours', 6, '4:12', 9],
+          ['Under the Leaf', 6, '3:31', 7],
+          ['Moss and Wire', 16, '3:55', 58],
+          ['Root Letters', 6, '4:20', 10],
+          ['Wet Bark', 6, '3:44', 6],
+          ['Low Branch', 6, '4:02', 8],
+          ['Lichen Map', 6, '3:37', 5],
+          ['Clearing', 6, '4:49', 11],
+          ['Understory', 6, '4:01', 4],
+        ].map(([title, seed, duration, plays], i) =>
+          track(i + 1, title, 'Imogen Hale', seed, duration, plays),
+        ),
+        note: '10 · 40:09',
+        heard: 10,
+      }
+
+      /* Which rows draw a cover. 'all': every row (the app now). 'none': no
+         row and no slot. 'distinct': a cover where it differs from the
+         album's, an empty slot where it repeats it. */
+      const repeats = (album, r) => r.seed === album.item.seed
+      const conceptA = (album) =>
+        album.tracks.some((r) => !repeats(album, r)) ? 'distinct' : 'none'
+      const conceptB = (album) => (album.compilation ? 'all' : 'none')
+
+      /* The title cell of the shared track table (TrackTableTitle): cover,
+         title, then the play group. Phone rows keep Play and More; More
+         starts with Add to queue. */
+      const QUEUE =
+        /<button type="button" data-row-secondary="" aria-label="Add to queue">.*?<\/button>/
+      function titleCell(album, r, cover, phone) {
+        const lead =
+          cover === 'all' || (cover === 'distinct' && !repeats(album, r))
+            ? D.thumb(r)
+            : cover === 'distinct'
+              ? '<span class="x-slot" aria-hidden="true"></span>'
+              : ''
+        const group = D.itemPlay(r, 'row')
+        return `<span class="ds-cell-id">${lead}<a class="ds-cell-title" href="#">${D.esc(r.title)}</a>${phone ? group.replace(QUEUE, '') : group}</span>`
+      }
+
+      /* The album's track table as album-tracks-table.tsx lays it out:
+         selection (36), # (56), Title (280 on desktop, 248 on a phone, the
+         cover and its gap included), Artists (180) on a compilation,
+         Duration (110), Scrobbles (110), Share (120). Without covers the
+         Title column needs 32px less. */
+      function trackTable(album, cover, phone) {
+        const most = Math.max(...album.tracks.map((r) => r.plays))
+        const cols = [
+          D.checkCol(null, { sticky: true }),
+          {
+            h: '#',
+            w: 56,
+            end: true,
+            sort: 'ascending',
+            sticky: 36,
+            c: (r) => `<span class="ds-muted">${r.n}</span>`,
+          },
+          {
+            h: 'Title',
+            w: (phone ? 248 : 280) - (cover === 'none' ? 32 : 0),
+            sort: '',
+            sticky: 92,
+            edge: true,
+            c: (r) => titleCell(album, r, cover, phone),
+          },
+          ...(album.compilation
+            ? [{ h: 'Artists', w: 180, sort: '', c: (r) => D.link(r.by) }]
+            : []),
+          { h: 'Duration', w: 110, end: true, sort: '', c: (r) => r.duration },
+          { h: 'Scrobbles', w: 110, end: true, sort: '', c: (r) => r.plays },
+          {
+            h: 'Share',
+            w: 120,
+            c: (r) =>
+              r.plays ? D.meter(Math.round((r.plays / most) * 100)) : D.EMPTY,
+          },
+        ]
+        const width = cols.reduce((sum, c) => sum + c.w, 0)
+        const table = D.table(cols, album.tracks, {
+          layout: 'fixed',
+          label: 'Album tracks',
+          style: `width:${width}px`,
+          row: phone
+            ? undefined
+            : (r) => ({ 'data-state': r.n === 5 ? 'hover' : undefined }),
+        })
+        const heard = `<div><span class="ds-muted">Tracks heard</span>${D.progress(album.heard, album.tracks.length)}</div>`
+        return D.section(
+          'Tracks',
+          `${heard}<div class="ds-table-wrap"${phone ? ' data-touch' : ''}>${table}</div>`,
+          { note: album.note, flush: true },
+        )
+      }
+
+      /* Header, tabs and the Overview's Tracks section */
+      const addToPlaylist = btn('Add to playlist', {
+        icon: 'listMusic',
+        end: 'chevD',
+        size: 'md',
+        menu: true,
+      })
+      const head = (album, phone) =>
+        D.detailHead({
+          item: album.item,
+          kind: 'Album',
+          by: album.by,
+          facts: album.facts,
+          figures: album.figures,
+          play: D.play('header'),
+          actions: phone
+            ? addToPlaylist
+            : D.headActions({ lead: addToPlaylist }),
+        })
+      const tabs = D.tabs(ALBUM_TABS, 0).replace(
+        'role="tablist"',
+        'role="tablist" aria-label="Album details"',
+      )
+
+      /* Albums Browse behind the detail */
+      const card = (a) =>
+        D.card(a, {
+          meta: [`<span>${a.year}</span>`, D.rating('RYM', a.rym)],
+        })
+      const albumSort = ['Added', 'Released', 'Scrobbles', 'RYM rating']
+      const phoneBrowse =
+        D.toolbar({
+          placeholder: 'Search albums',
+          sort: albumSort,
+          view: 0,
+          short: true,
+          count: '12 of 128 albums',
+        }) +
+        `<div class="c-scroll" data-touch><div class="ds-grid">${A.slice(0, 9).map(card).join('')}</div></div>`
+      const desktopBrowse =
+        D.toolbar({
+          placeholder: 'Search albums',
+          sort: albumSort,
+          view: 0,
+          count: '12 of 128 albums',
+        }) +
+        `<div class="ds-main-scroll"><div class="ds-grid">${A.map(card).join('')}</div></div>`
+
+      /* The phone sheet over Albums Browse: title, More and Close in its
+         bar, then the header, the tabs and the Overview. */
+      function phone(album, cover) {
+        const title = D.esc(album.item.title)
+        const sheet = `<aside class="ds-inspector x-sheet" aria-label="${title}"><div class="ds-inspector-bar"><div class="ds-crumbs"><b>${title}</b></div>${btn('', { icon: 'more', variant: 'ghost', aria: 'More actions', title: 'More actions' })}${btn('', { icon: 'x', variant: 'ghost', aria: 'Close' })}</div><div class="ds-inspector-body">${head(album, true)}${tabs}${trackTable(album, cover, true)}</div></aside>`
+        return CK.appPhone({
+          library: 'Albums',
+          page: 'Browse',
+          body: phoneBrowse,
+          nav: NAV,
+          after: `<div class="x-scrim"></div>${sheet}`,
+        })
+      }
+
+      /* The desktop drawer at its default 600px over Albums Browse */
+      function desktop(album, cover) {
+        return CK.appDesktop({
+          library: 'Albums',
+          nav: RAIL,
+          main: desktopBrowse,
+          inspector: D.inspector({
+            crumbs: ['Albums', album.item.title],
+            head: head(album, false),
+            body: tabs + trackTable(album, cover, false),
+          }),
+        })
+      }
+
+      /* Now */
+      const nowPhone = CK.frame(
+        'now-phone',
+        'phone',
+        phone(HARBOUR, 'all'),
+        '<b>Now</b> Harbour Lights: every row repeats the album’s cover beside the title',
+      )
+      const nowPhoneComp = CK.frame(
+        'now-phone-comp',
+        'phone',
+        phone(COMP, 'all'),
+        '<b>Now</b> Late Shift, Vol. 2, a compilation: eight covers differ; tracks 3 and 7 repeat the album’s',
+      )
+      const nowPhoneSingle = CK.frame(
+        'now-phone-single',
+        'phone',
+        phone(UNDERSTORY, 'all'),
+        '<b>Now</b> Understory, one artist: track 4 keeps its single’s cover; the other nine repeat the album’s',
+      )
+      const nowDesktop = CK.frame(
+        'now-desktop',
+        'desktop',
+        desktop(HARBOUR, 'all'),
+        '<b>Now</b> Drawer at its default 600px: covers on every row; the 712px table cuts Scrobbles (a separate fix, work item 6)',
+      )
+      const nowDesktopComp = CK.frame(
+        'now-desktop-comp',
+        'desktop',
+        desktop(COMP, 'all'),
+        '<b>Now</b> Compilation in the drawer: covers, then the Artists column; Duration onwards scroll',
+      )
+
+      /* Concept A */
+      const aPhone = CK.frame(
+        'a-phone',
+        'phone',
+        phone(HARBOUR, conceptA(HARBOUR)),
+        '<b>Concept A</b> Every cover is the album’s: no covers, no slot; # and the title lead the row',
+      )
+      const aPhoneComp = CK.frame(
+        'a-phone-comp',
+        'phone',
+        phone(COMP, conceptA(COMP)),
+        '<b>Concept A</b> Compilation: distinct covers stay; tracks 3 and 7 keep an empty slot so titles line up',
+      )
+      const aPhoneSingle = CK.frame(
+        'a-phone-single',
+        'phone',
+        phone(UNDERSTORY, conceptA(UNDERSTORY)),
+        '<b>Concept A</b> One artist, one distinct cover: only track 4 shows a cover',
+      )
+      const aDesktop = CK.frame(
+        'a-desktop',
+        'desktop',
+        desktop(HARBOUR, conceptA(HARBOUR)),
+        '<b>Concept A</b> Drawer at 600px: no covers; Title 32px narrower, so Scrobbles fits and Share scrolls',
+      )
+      const aDesktopComp = CK.frame(
+        'a-desktop-comp',
+        'desktop',
+        desktop(COMP, conceptA(COMP)),
+        '<b>Concept A</b> Compilation in the drawer: distinct covers stay, repeats leave the slot empty; widths as now',
+      )
+
+      /* Concept B */
+      const bPhoneSingle = CK.frame(
+        'b-phone-single',
+        'phone',
+        phone(UNDERSTORY, conceptB(UNDERSTORY)),
+        '<b>Concept B</b> One artist: no covers, so track 4’s distinct cover is not shown',
+      )
+
+      CK.start({
+        title: 'Concept: repeated artwork in album tracklists',
+        lede: 'Whether an album’s own tracklist should stop drawing the album’s cover on every row.',
+        sections: [
+          {
+            id: 'decision',
+            title: 'Decision',
+            body:
+              `<p>Should an album’s tracklist (the Tracks section of its Overview, in the desktop drawer and the phone sheet) leave out covers that only repeat the album’s, and if so by which rule? Fixed: the shared track table and its title cell, the selection column, the # column and sorting, the title opening the track, the play group (Play then Add to queue then More; Play and More on a phone, where More starts with Add to queue), Tracks heard, and every column width except where a frame says otherwise.</p>` +
+              g.rules([
+                'Measured in the preview: every row draws a 24px cover and an 8px gap inside the 280px Title column (248px on a phone), after a 36px selection column and a 56px # column. A row’s cover is the track’s own artwork or, when it has none, the album’s (<code>trackArtwork</code> on the server), so on an album whose tracks have no artwork of their own every row repeats the cover the header already shows. Every album in the preview was like that; the compilation and the single’s cover drawn here are invented.',
+                'Desktop drawer at its default 600px: the table is 712px wide in 567px, Scrobbles is cut to “Scrobb” and Share is off to the right. That header is a separate fix (work item 6); it is drawn cut only in Now.',
+                'The cover is a second link to the track beside the title (<code>ItemThumb</code>); it does not play. Removing it leaves the title as the way to open the track.',
+                'The design library’s album drawing (<code>screens-detail.html</code>, <code>DS.COLS.albumTracks</code>) has neither covers nor checkboxes; the app has both. Both concepts keep the checkboxes.',
+                'This would be an explicit exception to the shared Browse artwork rule: BROWSE-03d in <code>docs/requirements/browsing.md</code> (“the same columns, column widths, density, artwork, badges and play group as Browse”), repeated under “One renderer per kind” in <code>docs/design-system/README.md</code> and in <code>docs/dev-guidelines-ui.md</code>, which names <code>TrackBrowseCell</code> for an album’s Tracks table. Either concept adds a line there naming the exception.',
+                'Existing: <code>albumIsCompilation</code> (<code>album-tracks-table.tsx</code>) already changes this table by the kind of list: it adds the Artists column only when the tracks credit different artists. Concept B follows it. Nothing in the app compares artwork row by row today; Concept A adds that comparison.',
+                'Dimming repeated covers was considered: it keeps the 32px and adds a second look for the thumbnail, so it is not drawn.',
+              ]) +
+              g.sub('Source notes') +
+              g.rules([
+                'Plan, <code>[design.1]</code>: “<b>D7 · Should the tracklist omit repeated artwork?</b> | Compare the current tracklist with a version that hides only identical covers. Keep distinct artwork, selection and track actions. This would be an explicit exception to the shared Browse artwork rule. Keep the current rule until decided.”',
+                'Plan, <code>[design.2]</code> work item 10: “Apply any approved artwork exception through the shared track renderer. … Track selection, numbering, play actions and navigation remain available. Compare an album with repeated art and one with distinct art.”',
+              ]),
+          },
+          {
+            id: 'now',
+            title: 'Now',
+            body:
+              CK.compare([nowPhone, nowPhoneComp, nowPhoneSingle]) +
+              CK.compare([nowDesktop]) +
+              CK.compare([nowDesktopComp]),
+          },
+          {
+            id: 'concept-a',
+            title: 'Concept A · Hide only identical covers',
+            body:
+              CK.compare([
+                CK.again('now-phone', '<b>Now</b> Harbour Lights'),
+                aPhone,
+              ]) +
+              CK.compare([aDesktop]) +
+              CK.compare([
+                CK.again('now-phone-comp', '<b>Now</b> Compilation'),
+                aPhoneComp,
+              ]) +
+              CK.compare([aDesktopComp]) +
+              CK.compare([
+                CK.again('now-phone-single', '<b>Now</b> One distinct cover'),
+                aPhoneSingle,
+              ]) +
+              CK.trade(
+                'Removes every repeat, compilations included, and keeps every cover that tells you something, as the plan asks. An ordinary album loses the column and its 32px, which lets Scrobbles fit the default drawer. Uses data the page already has (the album’s and each track’s artwork address).',
+                'The table’s look depends on the data: no column, a column with empty slots, or a full column. A cover counts as identical only when its address matches, so the same picture from two providers still repeats. An empty slot on a compilation can read as missing artwork.',
+              ),
+          },
+          {
+            id: 'concept-b',
+            title: 'Concept B · Covers on compilations only',
+            body:
+              CK.compare([
+                CK.again('now-phone', '<b>Now</b> Harbour Lights'),
+                CK.again(
+                  'a-phone',
+                  '<b>Concept B</b> Not a compilation: no covers, the same as A for this album',
+                ),
+              ]) +
+              CK.compare([
+                CK.again(
+                  'a-desktop',
+                  '<b>Concept B</b> Drawer at 600px: the same as A for this album',
+                ),
+              ]) +
+              CK.compare([
+                CK.again('now-phone-single', '<b>Now</b> One distinct cover'),
+                bPhoneSingle,
+              ]) +
+              CK.compare([
+                CK.again(
+                  'now-phone-comp',
+                  '<b>Concept B</b> Compilation: every cover, repeats included, as now',
+                ),
+              ]) +
+              CK.trade(
+                'One rule per list, decided by the check that already adds the Artists column: a list either has the cover column or does not, so rows never differ in shape. Nothing compares images.',
+                'A single-artist album hides a cover that differs (Understory’s track 4), and a compilation still repeats the album’s cover on its own tracks (3 and 7). How the table looks depends on whether the album counts as a compilation.',
+              ),
+          },
+          {
+            id: 'scope',
+            title: 'Scope',
+            body: `<div class="ds-table-wrap">${g.doc(
+              ['Concept', 'New visual element or variant', 'Reuses', 'Needs'],
+              [
+                [
+                  'A',
+                  'An exception to BROWSE-03d for an album’s own tracklist: the title cell leaves out a cover whose address is the album’s; when another row shows a cover, it keeps an empty 24px slot instead (new markup, no new look); with no cover in the list the Title column’s default width drops by 32px. The rule goes through <code>TrackTableTitle</code>, so it needs a prop there, not a second cell.',
+                  '<code>TrackBrowseCell</code> / <code>TrackTableTitle</code>, <code>.ds-cell-id</code>, <code>.ds-thumb</code>, <code>--ds-8</code>, <code>useTableWidths</code>',
+                  g.tag(),
+                ],
+                [
+                  'B',
+                  'An exception to BROWSE-03d for an album’s own tracklist: no cover in the title cell unless <code>albumIsCompilation</code> is true, and then on every row; without covers the Title column’s default width drops by 32px. No new element.',
+                  '<code>albumIsCompilation</code>, <code>TrackBrowseCell</code> / <code>TrackTableTitle</code>, <code>useTableWidths</code>',
+                  g.tag(),
+                ],
+              ],
+            )}</div>`,
+          },
+          {
+            id: 'recommendation',
+            title: 'Recommendation',
+            body: g.note(
+              'Recommended',
+              'Concept A, because it is the only one that both removes every repeated cover, compilations included, and keeps every cover that differs, which is what the plan’s proposal asks for; this agrees with the plan, which compares the current rule with hiding only identical covers and keeps the current rule until decided. The owner decides.',
+            ),
+          },
+        ],
+      })
+    </script>
+  </body>
+</html>
