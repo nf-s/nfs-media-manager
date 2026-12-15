@@ -1,0 +1,631 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>
+      Concept: recent sources on the start page · Media Manager design library
+    </title>
+    <link rel="icon" href="data:," />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      rel="stylesheet"
+      href="../../packages/ui/src/design-system/tokens.css"
+    />
+    <link
+      rel="stylesheet"
+      href="../../packages/ui/src/design-system/components.css"
+    />
+    <link rel="stylesheet" href="assets/gallery.css" />
+    <link rel="stylesheet" href="concept-kit.css" />
+    <!--
+      Styles for the concepts go here while they are concepts. Use only the
+      tokens. The accepted concept's styles move to components.css.
+    -->
+    <style>
+      /* Layout only. The desktop screen with its workspace tab row above the
+         shell, as apps/web/components/app-shell.tsx draws it. */
+      .x-desk {
+        display: flex;
+        flex-direction: column;
+      }
+      .x-desk > .ds-workspace-tabs {
+        flex: none;
+      }
+      .x-desk > .ds-shell {
+        flex: 1;
+        min-height: 0;
+        height: auto;
+      }
+
+      /* The Search page's column: packages/ui/src/styles/search.css */
+      .x-search {
+        width: 100%;
+        max-width: calc(var(--ds-inspector) * 1.4);
+        margin: 0 auto;
+        padding-top: var(--ds-8);
+      }
+      .c-phone .x-search {
+        padding-top: var(--ds-2);
+      }
+      .x-search .ds-section {
+        gap: var(--ds-2);
+      }
+      .x-search .ds-list:not([data-compact]) .ds-row {
+        grid-template-columns:
+          minmax(var(--ds-h-touch), auto) minmax(0, 1.2fr) auto minmax(0, 1fr)
+          auto;
+      }
+      .x-search .ds-grid {
+        padding-top: var(--ds-2);
+        padding-bottom: var(--ds-2);
+      }
+
+      /* Phone rows keep Play and More; Add to queue is first in More
+         (README, Play). gallery.css does this for .g-phone only. */
+      .c-phone
+        .ds-play[data-place='row']:has([aria-haspopup='menu'])
+        > [data-row-secondary] {
+        display: none;
+      }
+
+      /* The phone mini-player above the bottom bar, as legacy.css lays out
+         .player-row at 700px. An existing element, drawn for the state. */
+      .x-mini {
+        display: flex;
+        flex: none;
+        align-items: center;
+        gap: var(--ds-4);
+        padding: var(--ds-2) var(--ds-5) var(--ds-2) var(--ds-4);
+        border-top: 1px solid var(--ds-line);
+        background: var(--ds-surface);
+      }
+      .x-mini > .ds-art {
+        flex: none;
+        width: var(--ds-h-touch);
+        margin: 0;
+      }
+      .x-mini > .ds-row-main {
+        flex: 1;
+        min-width: 0;
+      }
+    </style>
+  </head>
+  <body class="ds g" data-page="concept-start-recent-sources.html">
+    <script src="assets/ds.js"></script>
+    <script src="concept-kit.js"></script>
+    <script>
+      const D = DS
+      const { g, btn, icon, esc } = D
+
+      /* Sources played from, newest first. Invented data. `opens` says what
+         the title opens. A source with `gone` can no longer be reopened. */
+      const S = {
+        explore: {
+          kind: 'track',
+          seed: 0,
+          title: 'Harbour Lights',
+          line: ['Similar · Explore', 'Mira Kestrel'],
+          when: '',
+          playing: true,
+          opens: 'Harbour Lights · Similar, Explore',
+        },
+        album: {
+          kind: 'album',
+          seed: 1,
+          title: 'Glasshouse Weather',
+          line: ['Album', 'The Lowlands'],
+          when: '2 h ago',
+          opens: 'Glasshouse Weather',
+        },
+        playlist: {
+          kind: 'playlist',
+          seed: 3,
+          title: 'Late shift',
+          line: ['Playlist', '42 tracks'],
+          when: '5 h ago',
+          opens: 'Late shift',
+        },
+        search: {
+          icon: 'search',
+          title:
+            'Tracks matching “harbour lights live at the old customs house”',
+          line: ['Search', 'Tracks'],
+          when: '1 day ago',
+          opens: 'Tracks with this search',
+        },
+        artist: {
+          kind: 'artist',
+          seed: 2,
+          title: 'Odile Varga',
+          line: ['Artist', 'Tracks'],
+          when: '2 days ago',
+          opens: 'Odile Varga · Tracks',
+        },
+        browse: {
+          icon: 'grid',
+          title: 'Albums',
+          line: ['Browse', 'Tag: shoegaze', 'Added, newest first'],
+          when: '3 days ago',
+          opens: 'Albums with these filters',
+        },
+        mix: {
+          kind: 'album',
+          seed: 9,
+          title: 'Night Service 14',
+          line: ['Mix', 'Tenth Floor'],
+          when: '4 days ago',
+          opens: 'Night Service 14',
+        },
+        gone: {
+          icon: 'listMusic',
+          title: 'Sunday slow',
+          line: ['Playlist', 'Removed from the library'],
+          when: '6 days ago',
+          gone: true,
+        },
+      }
+      const MANY = [
+        S.explore,
+        S.album,
+        S.playlist,
+        S.search,
+        S.artist,
+        S.browse,
+        S.mix,
+        S.gone,
+      ]
+
+      /* Recently opened, as Search keeps it today */
+      const it = (kind, title, seed) => ({ kind, title, seed })
+      const OPENED = [
+        [it('album', 'Salt Maps', 4), 'Album · Ferro & Vane · 2020'],
+        [it('film', 'The Quiet Meridian', 3), 'Film · Dov Arendt · 2021'],
+        [it('playlist', 'Late shift', 3), 'Playlist · 42 tracks'],
+      ]
+      const openedRows = () =>
+        OPENED.map(([item, line], i) =>
+          D.searchRow(item, { line, more: i !== 2 }),
+        )
+
+      const list = (rows, phone) =>
+        `<div class="ds-list"${phone ? ' data-compact' : ''}>${rows.join('')}</div>`
+      const section = (title, body, o) =>
+        D.section(title, body, { flush: true, ...o })
+
+      /* A source as a Search list row: its artwork, its title opening the
+         source, kind first on the line with when it was played from, then
+         Play, Add to queue and More. A removed source keeps More alone. */
+      const lineOf = (s, when) =>
+        esc(
+          [...s.line, when ?? (s.playing ? 'Playing now' : s.when)].join(' · '),
+        )
+      function srcThumb(s) {
+        return s.icon
+          ? `<span class="ds-thumb">${icon(s.icon)}</span>`
+          : D.thumb({ kind: s.kind, seed: s.seed })
+      }
+      function srcTitle(s, cls) {
+        return s.gone
+          ? `<span class="${cls}">${esc(s.title)}</span>`
+          : `<a class="${cls}" href="#" title="Open ${esc(s.opens)}">${esc(s.title)}</a>`
+      }
+      function srcRow(s, o = {}) {
+        const state = s.playing ? 'playing' : o.hover ? 'hover' : undefined
+        const controls = D.play('row', {
+          playable: !s.gone,
+          playing: s.playing,
+        })
+        return `<div class="ds-row"${state ? ` data-state="${state}"` : ''}>${srcThumb(s)}<div class="ds-row-main">${srcTitle(s, 'ds-row-title')}<span class="ds-row-by">${lineOf(s, o.when)}</span></div><span class="ds-actions">${controls}</span><div class="ds-row-tags"></div><div class="ds-row-meta"></div></div>`
+      }
+      /* The same source as a Browse card */
+      function srcCard(s, o = {}) {
+        const controls = D.play('tile', {
+          playable: !s.gone,
+          playing: s.playing,
+        })
+        const art = s.icon
+          ? `<span class="ds-art"><span class="ds-art-fallback">${icon(s.icon)}</span>${controls}</span>`
+          : D.artBox({ kind: s.kind, seed: s.seed }, { controls })
+        const state = s.playing ? 'playing' : o.hover ? 'hover' : undefined
+        return `<article class="ds-card"${state ? ` data-state="${state}"` : ''}>${art}${srcTitle(s, 'ds-card-title')}<span class="ds-card-by">${esc(s.line.join(' · '))}</span><span class="ds-card-meta"><span>${esc(s.playing ? 'Playing now' : s.when)}</span></span></article>`
+      }
+
+      /* The start page: the Search column at an empty field. The Spotify
+         mark is apps/web/public/icons/services/spotify.svg inlined, because
+         a page opened from disk may not load it as a mask. */
+      const SPOTIFY = `data:image/svg+xml,${encodeURIComponent(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 236.05 225.25"><path d="m122.37,3.31C61.99.91,11.1,47.91,8.71,108.29c-2.4,60.38,44.61,111.26,104.98,113.66,60.38,2.4,111.26-44.6,113.66-104.98C229.74,56.59,182.74,5.7,122.37,3.31Zm46.18,160.28c-1.36,2.4-4.01,3.6-6.59,3.24-.79-.11-1.58-.37-2.32-.79-14.46-8.23-30.22-13.59-46.84-15.93-16.62-2.34-33.25-1.53-49.42,2.4-3.51.85-7.04-1.3-7.89-4.81-.85-3.51,1.3-7.04,4.81-7.89,17.78-4.32,36.06-5.21,54.32-2.64,18.26,2.57,35.58,8.46,51.49,17.51,3.13,1.79,4.23,5.77,2.45,8.91Zm14.38-28.72c-2.23,4.12-7.39,5.66-11.51,3.43-16.92-9.15-35.24-15.16-54.45-17.86-19.21-2.7-38.47-1.97-57.26,2.16-1.02.22-2.03.26-3.01.12-3.41-.48-6.33-3.02-7.11-6.59-1.01-4.58,1.89-9.11,6.47-10.12,20.77-4.57,42.06-5.38,63.28-2.4,21.21,2.98,41.46,9.62,60.16,19.74,4.13,2.23,5.66,7.38,3.43,11.51Zm15.94-32.38c-2.1,4.04-6.47,6.13-10.73,5.53-1.15-.16-2.28-.52-3.37-1.08-19.7-10.25-40.92-17.02-63.07-20.13-22.15-3.11-44.42-2.45-66.18,1.97-5.66,1.15-11.17-2.51-12.32-8.16-1.15-5.66,2.51-11.17,8.16-12.32,24.1-4.89,48.74-5.62,73.25-2.18,24.51,3.44,47.99,10.94,69.81,22.29,5.12,2.66,7.11,8.97,4.45,14.09Z"/></svg>',
+      )}`
+      const column = (body) =>
+        `<div class="x-search">${D.searchScreen({ body }).replace(
+          /url\(&quot;[^&]*spotify\.svg&quot;\)/g,
+          `url(&quot;${SPOTIFY}&quot;)`,
+        )}</div>`
+
+      /* Phone: Search tab, All libraries, no library pages in the bar */
+      const phoneTop = `<div class="c-top">${D.select(['All libraries'], { label: 'Library' })}<span class="c-top-end">${btn('', { icon: 'refresh', variant: 'ghost', aria: 'Refresh data' })}${btn('', { icon: 'user', variant: 'ghost', aria: 'Account' })}${btn('Sign out')}</span></div>`
+      const mini = `<div class="x-mini">${D.artBox({ kind: 'album', seed: 1 })}<div class="ds-row-main"><a class="ds-row-title" href="#">Conservatory</a><span class="ds-row-by">The Lowlands</span></div>${btn('', { icon: 'pause', variant: 'primary', aria: 'Pause' })}</div>`
+      function phone(body, o = {}) {
+        const html = CK.appPhone({
+          tabs: D.workspaceTabs([{ label: 'Search', glyph: 'search' }], 0),
+          top: phoneTop,
+          nav: [['System', 'activity', 16]],
+          current: 'System page not open',
+          body: `<div class="c-scroll" data-touch>${column(body)}</div>`,
+        })
+        return o.idle
+          ? html
+          : html.replace('<nav class="c-nav"', `${mini}<nav class="c-nav"`)
+      }
+
+      /* Desktop: the workspace tabs, the rail with All libraries and
+         System only, the column, and the dock playing from Explore. */
+      function desktop(body, o = {}) {
+        const shell = D.shell({
+          library: 'All libraries',
+          nav: [],
+          main: '@@main@@',
+        })
+          .replaceAll('Sodium Glow', 'Conservatory')
+          .replace('Mira Kestrel', 'The Lowlands')
+          .replace(
+            '@@main@@',
+            `<div class="ds-main-scroll">${column(body)}</div>`,
+          )
+        return `<div class="c-desktop x-desk">${D.workspaceTabs([{ label: 'Search', glyph: 'search' }], 0)}${shell}</div>`
+      }
+
+      /* Now */
+      const nowBody = (p) => section('Recently opened', list(openedRows(), p))
+      const nowPhone = CK.frame(
+        'now-phone',
+        'phone',
+        phone(nowBody(true)),
+        '<b>Now</b> Start page (Search) while a track plays from Explore: only Recently opened',
+      )
+      const nowDesktop = CK.frame(
+        'now-desktop',
+        'desktop',
+        desktop(nowBody(false)),
+        '<b>Now</b> Desktop: the dock plays from Explore; the page does not say so',
+      )
+
+      /* Concept A: a Recently played from section above Recently opened */
+      const aBody = (sources, p, o = {}) =>
+        (sources.length
+          ? section(
+              'Recently played from',
+              list(
+                sources.map((s, i) => srcRow(s, { hover: o.hover === i })),
+                p,
+              ),
+            )
+          : '') + nowBody(p)
+      const aPhone = CK.frame(
+        'a-phone',
+        'phone',
+        phone(aBody(MANY, true)),
+        '<b>Concept A</b> Many: eight sources, the playing one first, a removed playlist last',
+      )
+      const aDesktop = CK.frame(
+        'a-desktop',
+        'desktop',
+        desktop(aBody(MANY, false, { hover: 1 })),
+        '<b>Concept A</b> Desktop: the same list rows; the pointer is on Glasshouse Weather',
+      )
+      const aOne = CK.frame(
+        'a-one',
+        'phone',
+        phone(aBody([S.explore], true)),
+        '<b>Concept A</b> One: the source playing now',
+      )
+      const aZero = CK.frame(
+        'a-zero',
+        'phone',
+        phone(aBody([], true), { idle: true }),
+        '<b>Concept A</b> Zero: nothing played from yet, so no section, as Recently opened does',
+      )
+
+      /* Concept B: the same sources as cards in the shared grid */
+      const bBody = (sources, p, o = {}) =>
+        section(
+          'Recently played from',
+          `<div class="ds-grid">${sources.map((s, i) => srcCard(s, { hover: o.hover === i })).join('')}</div>`,
+        ) + nowBody(p)
+      const bPhone = CK.frame(
+        'b-phone',
+        'phone',
+        phone(bBody(MANY.slice(0, 6).concat(S.gone), true)),
+        '<b>Concept B</b> Many: two cards a row; Recently opened is more than a screen down',
+      )
+      const bDesktop = CK.frame(
+        'b-desktop',
+        'desktop',
+        desktop(bBody(MANY, false, { hover: 1 })),
+        '<b>Concept B</b> Desktop: four cards a row in the 840px column',
+      )
+      const bOne = CK.frame(
+        'b-one',
+        'phone',
+        phone(bBody([S.explore], true)),
+        '<b>Concept B</b> One: the source playing now',
+      )
+
+      /* Concept C: one Recent list with Opened and Played from merged */
+      const OPEN_AT = {
+        'Salt Maps': '1 h ago',
+        'The Quiet Meridian': '3 h ago',
+      }
+      const merged = [
+        { s: S.explore },
+        { opened: OPENED[0] },
+        { s: S.album },
+        { opened: OPENED[1] },
+        { s: S.playlist, also: true },
+        { s: S.search },
+        { s: S.artist },
+        { s: S.gone },
+      ]
+      const cRow = (entry) => {
+        if (entry.s)
+          return srcRow(entry.s, {
+            when: entry.s.playing ? 'Playing now' : `Played ${entry.s.when}`,
+          })
+        const [item, line] = entry.opened
+        return D.searchRow(item, {
+          line: `${line} · Opened ${OPEN_AT[item.title]}`,
+        })
+      }
+      const FILTERS = ['All', 'Played from', 'Opened']
+      const cBody = (entries, p, selected, empty) =>
+        section(
+          'Recent',
+          entries.length
+            ? list(entries.map(cRow), p)
+            : D.state(empty, '', { size: 'sm' }),
+          { aside: D.seg(FILTERS, selected, { label: 'Show' }) },
+        )
+      const cPhone = CK.frame(
+        'c-phone',
+        'phone',
+        phone(cBody(merged, true, 0)),
+        '<b>Concept C</b> Many, All: opened and played from in one list, Late shift once',
+      )
+      const cDesktop = CK.frame(
+        'c-desktop',
+        'desktop',
+        desktop(cBody(merged, false, 0)),
+        '<b>Concept C</b> Desktop: the filter sits in the section heading',
+      )
+      const cOne = CK.frame(
+        'c-one',
+        'phone',
+        phone(cBody([{ s: S.explore }], true, 1)),
+        '<b>Concept C</b> One: Played from chosen, the source playing now',
+      )
+      const cZero = CK.frame(
+        'c-zero',
+        'phone',
+        phone(cBody([], true, 1, 'No sources played from on this device'), {
+          idle: true,
+        }),
+        '<b>Concept C</b> Zero: Played from chosen before anything was played',
+      )
+
+      const where = (file, lines) => `<code>${file}:${lines}</code>`
+
+      CK.start({
+        title: 'Concept: recent sources on the start page',
+        lede: 'The owner asked for the sources recently played from, such as Explore on a track, to be listed on the start page. Nothing records them today beyond the one source playing now.',
+        sections: [
+          {
+            id: 'decision',
+            title: 'Decision',
+            body:
+              `<p>Where and how should the start page list the sources recently played from? Fixed: the start page is Search at an empty field; an entry names the kind and the source, marks the one playing now, says when it was last played from (<code>formatAge</code>: <code>5 min ago</code>, <code>2 h ago</code>, <code>2 days ago</code>), opens the source from its title and artwork, offers Play then Add to queue where it can be played again, and the page never starts playback by itself.</p>` +
+              g.rules([
+                `The root page redirects to <code>startPageHref</code>, which is <code>/search</code> (${where('apps/web/app/page.tsx', '6-9')}, ${where('apps/web/utils/workspace-tab-destination.ts', '3-4')}); New tab opens it too. ${where('apps/web/utils/media-scope.ts', '105-108')} <code>isStartPath</code> makes the rail show All libraries and only System there (${where('apps/web/components/app-navigation.tsx', '287-291')}).`,
+                `At an empty field Search shows Recently opened alone, or nothing when it is empty (${where('apps/web/components/resource-search.tsx', '168-190')}).`,
+                `The playback session keeps one source: <code>SavedPlayback.source</code> with its <code>descriptor</code>, <code>label</code> and <code>href</code> (${where('packages/schemas/src/playback.ts', '177-235, 353')}). It is replaced when another source starts and cleared by <code>clearSource</code> (${where('apps/web/utils/playback-engine.ts', '1322-1330')}). The server holds it per account in a Durable Object, or in process memory on the Node runtime (${where('apps/server/src/services/playback-session-store.ts', '128-129')}). No list of earlier sources exists.`,
+                `Explore's Play as radio saves the label <code>Explore</code> and the track's Similar tab in Explore mode as the href (${where('apps/web/components/similar-items.tsx', '2386-2391')}); a Similar row saves <code>Similar tracks</code> (${where('apps/web/utils/playback-source.ts', '437-460')}). The seed track's ID is in the descriptor; its title is not stored.`,
+                `Album sources save the album title and its tracks, not its ID (${where('apps/web/utils/playback-source.ts', '408-434')}); playlists save the name (${where('apps/web/components/playlist-detail.tsx', '266-271')}); Browse saves <code>Albums</code>, <code>Album ratings</code> or <code>Tracks</code> with the query string (${where('apps/web/components/media-browser.tsx', '1320-1332')}, ${where('apps/web/components/track-browser.tsx', '1455-1460')}). There is no artist or search kind: an artist's tracks play as a Tracks source, and Search plays each result alone (${where('apps/web/components/resource-search-row.tsx', '99-112')}). Mixes play in their own player, whose queue is kept in session storage for the tab only (${where('apps/web/utils/mix-queue.ts', '55-79')}).`,
+                `The playback timeline records each start's source kind and, for Similar, the seed item ID, without a name or link, for seven days and 500 events (${where('packages/schemas/src/playback-diagnostics.ts', '61-77')}, ${where('apps/server/src/services/playback-diagnostics.ts', '7')}). It is diagnostics, not a list to show.`,
+                `Existing: Search's Recently opened keeps the last six results opened from Search in local storage on this device (<code>media-manager:recently-opened</code>), written on a click on a result's title or artwork, removed on sign out, and draws them as Search list rows with the kind first on the line (${where('apps/web/utils/resource-search.ts', '598-676')}, ${where('apps/web/components/resource-search.tsx', '509-522')}). Concepts A and C follow it.`,
+                `Existing: the queue's <code>Back to source: label</code> link reopens the source playing now from the session's label and href (${where('apps/web/components/player-dock.tsx', '1400-1409')}). The playing entry in every concept follows it. Concept B follows Browse's card grid (<code>CardGrid</code>, <code>.ds-card</code>) instead of the Search list.`,
+              ]) +
+              g.sub('Source notes') +
+              g.rules([
+                "Not in the plan: this is the owner's addition, so there is no <code>[design.1]</code> row or <code>[design.2]</code> check to quote.",
+                "Owner: “on the start page would be good to have like sources that I recently played from so, for example I'm currently playing from the explore similar mode on a specific track. It'd be good if that was listed there.”",
+                'Captures from the synthetic preview: <code>/search</code> at 1440 and 375, empty and with three Recently opened entries. Playback was not started; the playing state is drawn from the dock and queue code.',
+              ]),
+          },
+          {
+            id: 'now',
+            title: 'Now',
+            body: CK.compare([nowPhone]) + CK.compare([nowDesktop]),
+          },
+          {
+            id: 'concept-a',
+            title: 'Concept A · List above Recently opened',
+            body:
+              CK.compare([
+                CK.again('now-phone', '<b>Now</b> Start page'),
+                aPhone,
+              ]) +
+              CK.compare([aDesktop]) +
+              CK.compare([aOne, aZero]) +
+              g.rules([
+                '<b>Recently played from</b> is a section above Recently opened, with up to eight sources, newest first; a source played again moves to the top once.',
+                "<b>The row</b> is the Search list row: artwork, the source's name as the title, then kind, detail and when on the line. The playing source shows Pause and <code>Playing now</code>. A Browse or search source has the page icon in place of artwork.",
+                '<b>The title and artwork open the source</b> where it was played from: Explore opens Harbour Lights on its Similar tab in Explore mode, a search opens Tracks with the search text, an album opens the album.',
+                '<b>A removed source</b> keeps its name as plain text, says <code>Removed from the library</code> and keeps More alone, holding Remove from this list.',
+              ]) +
+              CK.trade(
+                'It is the Recently opened list again, with the same rows, controls and kind-first line, so it needs no new element and reads the same at both widths. Played from and opened stay two lists with one meaning each.',
+                'Two similar lists are stacked: with many sources, Recently opened moves below the first screen on a phone.',
+              ),
+          },
+          {
+            id: 'concept-b',
+            title: 'Concept B · Cards in the grid',
+            body:
+              CK.compare([
+                CK.again('now-phone', '<b>Now</b> Start page'),
+                bPhone,
+              ]) +
+              CK.compare([bDesktop]) +
+              CK.compare([
+                bOne,
+                CK.again(
+                  'a-zero',
+                  '<b>Concept B</b> Zero: no section, as in Concept A',
+                ),
+              ]) +
+              CK.trade(
+                'Artwork makes a source quick to recognise, and the card already has the playing state and the play group on its artwork.',
+                'Cards take three to four times the height of rows: on a phone six sources fill the screen and push Recently opened out of sight. Browse, search and removed sources have only an icon for artwork, and Search has used only list rows so far.',
+              ),
+          },
+          {
+            id: 'concept-c',
+            title: 'Concept C · One merged list',
+            body:
+              CK.compare([
+                CK.again('now-phone', '<b>Now</b> Start page'),
+                cPhone,
+              ]) +
+              CK.compare([cDesktop]) +
+              CK.compare([cOne, cZero]) +
+              g.rules([
+                '<b>Recent</b> replaces Recently opened: opened results and sources played from in one list, newest first, each line ending <code>Opened</code> or <code>Played</code> with the time. Something both opened and played appears once, with the later of the two.',
+                '<b>All, Played from, Opened</b> filter the list; the choice is kept on the device.',
+              ]) +
+              CK.trade(
+                'One list and one place to look; an album both opened and played is not listed twice.',
+                'It mixes two meanings in one list, adds a filter, and changes Recently opened and its rule. With All chosen, played sources can sit below opened items the owner did not play.',
+              ),
+          },
+          {
+            id: 'scope',
+            title: 'Scope',
+            body: `<p>Per part: the new visual element it needs, what it reuses, and what data could fill it today or the storage it needs.</p><div class="ds-table-wrap">${g.doc(
+              [
+                'Concept',
+                'Part',
+                'New visual element or variant',
+                'Reuses',
+                'Data today, or new storage',
+                'Needs',
+              ],
+              [
+                [
+                  'All',
+                  'Entry for the source playing now',
+                  'None',
+                  'The playing row or card state',
+                  `Today: <code>SavedPlayback.source</code> label, href and descriptor in the account's playback session (${where('packages/schemas/src/playback.ts', '353')}), already in the browser for Back to source.`,
+                  g.tag(),
+                ],
+                [
+                  'All',
+                  'Earlier sources, newest first, with when',
+                  'None',
+                  "Recently opened's store and its sign-out removal",
+                  'Missing: no list exists; the session keeps one source. New: a list in local storage on this device (like <code>media-manager:recently-opened</code>), written when Play starts a source, with the time.',
+                  g.tag(),
+                ],
+                [
+                  'All',
+                  'The same list on every device, including starts from Sonos or another browser',
+                  'None',
+                  'The playback session',
+                  'Missing. New: a per-account list kept beside the playback session on the server, written on each start.',
+                  g.tag('api'),
+                ],
+                [
+                  'All',
+                  'Name of an Explore or Similar source',
+                  'None',
+                  'The seed in <code>descriptor.itemId</code> and the href',
+                  "Today the label is <code>Explore</code> or <code>Similar tracks</code>. New: save the seed track's title and artist when Play starts it.",
+                  g.tag(),
+                ],
+                [
+                  'All',
+                  'Name of a Browse or search source',
+                  'None',
+                  'The query string in the descriptor',
+                  'Today: label <code>Albums</code> or <code>Tracks</code> and the params; the filters and search text are read from the params.',
+                  g.tag(),
+                ],
+                [
+                  'All',
+                  'Artist and mix entries',
+                  'None',
+                  'Tracks source; the mix player',
+                  "Missing: an artist's tracks save as <code>Tracks</code>, and a mix is only in the tab's session storage. New: save the artist or mix name and link when Play starts it.",
+                  g.tag(),
+                ],
+                [
+                  'All',
+                  'Play and Add to queue on an entry',
+                  'None',
+                  '<code>PlayPair</code>; <code>restorePlaybackSource</code>',
+                  `Today: the saved descriptor restores the source (${where('apps/web/utils/playback-source.ts', '467')}). Album and Similar sources carry their tracks, so they play again even after their page is removed.`,
+                  g.tag(),
+                ],
+                [
+                  'All',
+                  'Removed source marked before it is opened',
+                  'None: plain title, as Similar suggestions not in the library',
+                  'Detail reads; Remove from this list in More',
+                  'Today the link opens and the detail says the item is missing. Marking it in the list needs one existence read for all entries.',
+                  g.tag('api'),
+                ],
+                [
+                  'A',
+                  'Recently played from section above Recently opened',
+                  'None',
+                  '<code>Section</code>, <code>List</code>, the Search list row',
+                  'The parts above',
+                  g.tag(),
+                ],
+                [
+                  'B',
+                  'Source cards in the Search column',
+                  'None new, but the first card grid on Search, and the icon fallback on cards for Browse and search sources',
+                  '<code>CardGrid</code>, <code>.ds-card</code>, <code>.ds-art-fallback</code>, tile <code>PlayPair</code>',
+                  'The parts above',
+                  g.tag(),
+                ],
+                [
+                  'C',
+                  'Recent list with All, Played from, Opened',
+                  'A <code>Segmented</code> in a section heading; changes the Recently opened rule on the components page',
+                  '<code>Section</code> aside, <code>Segmented</code>, <code>State</code>, the Search list row',
+                  'Both local lists merged by time; the filter choice in local storage.',
+                  g.tag(),
+                ],
+              ],
+            )}</div>`,
+          },
+          {
+            id: 'recommendation',
+            title: 'Recommendation',
+            body: g.note(
+              'Recommended',
+              "Concept A, because it adds the owner's list as a second Recently opened, with the same rows and controls and nothing new to approve, and keeps played from and opened apart; start with the list on this device (UI only) and add the account-wide list only if starts from other devices should appear. The plan has no starting recommendation for this decision. The owner decides.",
+            ),
+          },
+        ],
+      })
+    </script>
+  </body>
+</html>
