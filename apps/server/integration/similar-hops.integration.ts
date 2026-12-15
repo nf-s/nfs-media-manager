@@ -1,13 +1,16 @@
+import '@hono/zod-openapi'
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
 import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+import { z } from 'zod'
 import { SONOVAULT_SIMILAR_LOOKUP_TASK } from '@repo/schemas/sonovault'
 import {
   LASTFM_SIMILAR_HOPS_TASK,
   LastfmSuggestionSchema,
+  SimilarBranchResultSchema,
   SPOTIFY_SIMILAR_LOOKUP_TASK,
   TIDAL_SIMILAR_HOPS_TASK,
   TidalSuggestionSchema,
@@ -16,8 +19,10 @@ import {
 } from '@repo/schemas/tidal'
 import type { TrackPlaybackSimilar } from '@repo/schemas/track-playlist-additions'
 import { env } from '@/env'
+import { ServerError } from '@/lib/error'
 import { clearTidalTokenCache } from '@/lib/tidal-api'
 import { slugifyParts } from '@/lib/media-utils'
+import { createOpenAPIApp } from '@/lib/openapi'
 import { lastfmPlugin } from '@/plugins/builtin/lastfm'
 import { sonovaultPlugin } from '@/plugins/builtin/sonovault'
 import { spotifyPlugin } from '@/plugins/builtin/spotify'
@@ -35,6 +40,30 @@ const admin = new pg.Client({ ...connection, database: env.DATABASE_NAME })
 const pool = new pg.Pool({ ...connection, database })
 const fixture = drizzle(pool, { schema })
 const request = vi.fn<typeof fetch>()
+vi.mock('@/env', async (load) => {
+  const { env } = await load<typeof import('@/env')>()
+  return {
+    env: {
+      ...env,
+      OWNER_EMAIL: 'owner@example.test',
+      OWNER_USER_ID: 'fixture-owner',
+      TRUSTED_ORIGINS: ['http://localhost:3001'],
+    },
+  }
+})
+vi.mock('@/lib/auth', () => ({
+  auth: {
+    api: {
+      getSession: async ({ headers }: { headers: Headers }) =>
+        headers.has('x-test-owner')
+          ? {
+              user: { id: userId, email: 'owner@example.test', role: 'admin' },
+              session: { userId },
+            }
+          : null,
+    },
+  },
+}))
 vi.mock('@/lib/db', () => ({
   get db() {
     return fixture
@@ -86,11 +115,19 @@ vi.mock('@/services/musicbrainz-local/lookup', () => ({
   }),
 }))
 
-import { getSimilarHops, refreshSimilarHops } from '@/services/similar-hops'
+import {
+  getSimilarBranch,
+  getSimilarHops,
+  refreshSimilarBranch,
+  refreshSimilarHops,
+} from '@/services/similar-hops'
 import { checkSpotifyTrackPlaylistAddition } from '@/services/spotify-playlist-pending-additions'
 import * as tidalSimilarLookup from '@/services/tidal-similar-lookup'
 
+type BranchInput = Parameters<typeof getSimilarBranch>[0]
+
 const userId = 'fixture-owner'
+const branchResponse = z.object({ data: SimilarBranchResultSchema })
 const seed = 'seed-track'
 const seedTidalId = '900000'
 const seedIsrc = 'QZFX22900000'
@@ -704,6 +741,224 @@ it('opens the second hop from stored lists without a provider request', async ()
   ).toBe(true)
   expect(result.tidalItems).toEqual([])
   expect(result.lastfmItems).toEqual([])
+})
+
+it('Explore branch: reads only the requested missing TIDAL list and reuses it', async () => {
+  await storeList(seed, 'tidal', seedTidalItems(25))
+  await track('mapped-result', 'Hop 25.1', 'Hop Band')
+  await reference('mapped-result', 'tidal', 'track', hopId(25, 1))
+  const input: BranchInput = { id: seed, provider: 'tidal', key: branchId(25) }
+  expect(await getSimilarBranch(input)).toEqual({
+    readAt: null,
+    tidalItems: [],
+    lastfmItems: [],
+  })
+  expect(request).not.toHaveBeenCalled()
+  expect(await jobs()).toEqual([])
+
+  const saved = await refreshSimilarBranch(input, userId)
+  expect(saved.readAt).not.toBeNull()
+  expect(saved.tidalItems.map(({ tidalId }) => tidalId)).toEqual(
+    range(1, 3).map((at) => hopId(25, at)),
+  )
+  expect(saved.tidalItems[0]?.track).toMatchObject({
+    id: 'mapped-result',
+    browseMetadata: true,
+  })
+  expect(saved.lastfmItems).toEqual([])
+  expect(await getSimilarBranch(input)).toEqual(saved)
+  expect(await refreshSimilarBranch(input, userId)).toEqual(saved)
+  expect(tidalReads()).toEqual([branchId(25)])
+  expect(await jobs()).toMatchObject([
+    { task: TIDAL_SIMILAR_HOPS_TASK, status: 'succeeded' },
+  ])
+  expect((await getSimilarHops({ id: seed })).tidal.job).toBeNull()
+  expect(
+    (await fixture.select().from(schema.mediaItem)).map(({ id }) => id).sort(),
+  ).toEqual(['mapped-result', seed])
+})
+
+it('Explore branch: opens saved children from Two hops and onward from a full-list parent', async () => {
+  const parent = branchId(1)
+  const child = '920001'
+  const further = '920002'
+  await track('fallback-parent', 'Parent track', 'Branch Band', {
+    inLibrary: false,
+  })
+  await storeList(seed, 'tidal', [
+    tidalItem(parent, 'Parent track', {
+      catalogMediaItemId: 'fallback-parent',
+    }),
+  ])
+  await storeList('fallback-parent', 'tidal', [tidalItem(child, 'Child track')])
+  await storeBranch('tidal', child, [tidalItem(further, 'Further track')])
+  const input: Omit<BranchInput, 'key'> = { id: seed, provider: 'tidal' }
+  const saved = await getSimilarBranch({ ...input, key: parent })
+  expect(saved.trackId).toBe('fallback-parent')
+  expect(saved.tidalItems.map(({ tidalId }) => tidalId)).toEqual([child])
+  expect(
+    (await branchLists('tidal')).map(({ branchKey }) => branchKey),
+  ).toEqual([child])
+  const next = await getSimilarBranch({ ...input, key: child, from: parent })
+  expect(next.tidalItems.map(({ tidalId }) => tidalId)).toEqual([further])
+  expect(await getSimilarBranch({ ...input, key: child })).toEqual(next)
+  expect(
+    await getSimilarBranch({ ...input, key: further, from: child }),
+  ).toMatchObject({ readAt: null })
+  await expect(
+    getSimilarBranch({ ...input, key: further }),
+  ).rejects.toMatchObject({ response: { statusCode: 404 } })
+  await expect(
+    refreshSimilarBranch({ ...input, key: further, from: parent }, userId),
+  ).rejects.toMatchObject({ response: { statusCode: 404 } })
+  expect(request).not.toHaveBeenCalled()
+  expect(await jobs()).toEqual([])
+})
+
+it('Explore branch: verifies a child through its deeper parent’s saved track list', async () => {
+  const first = branchId(1)
+  const second = '920010'
+  const parent = '920011'
+  const child = '920012'
+  await storeList(seed, 'tidal', [tidalItem(first, 'First branch')])
+  await storeBranch('tidal', first, [tidalItem(second, 'Second branch')])
+  await storeBranch('tidal', second, [
+    tidalItem(parent, 'Borrowed list', { catalogMediaItemId: 'borrowed-list' }),
+  ])
+  await track('borrowed-list', 'Borrowed list', 'Branch Band', {
+    inLibrary: false,
+  })
+  await storeList('borrowed-list', 'tidal', [tidalItem(child, 'Saved child')])
+  const input: Omit<BranchInput, 'key'> = { id: seed, provider: 'tidal' }
+
+  const saved = await getSimilarBranch({ ...input, key: parent, from: second })
+  expect(saved.trackId).toBe('borrowed-list')
+  expect(saved.tidalItems.map(({ tidalId }) => tidalId)).toEqual([child])
+  await expect(
+    getSimilarBranch({ ...input, key: child, from: parent }),
+  ).rejects.toMatchObject({ response: { statusCode: 404 } })
+  await expect(
+    getSimilarBranch({ ...input, key: child, from: parent, fromTrack: seed }),
+  ).rejects.toMatchObject({ response: { statusCode: 404 } })
+  expect(
+    await getSimilarBranch({
+      ...input,
+      key: child,
+      from: parent,
+      fromTrack: saved.trackId,
+    }),
+  ).toEqual({ readAt: null, tidalItems: [], lastfmItems: [] })
+  expect(request).not.toHaveBeenCalled()
+  expect(await jobs()).toEqual([])
+})
+
+it('Explore branch: reads Last.fm by the stored child’s names and refuses keys absent from its parent', async () => {
+  const [parent] = seedLastfmItems(1)
+  if (!parent) throw new Error('Missing fixture parent')
+  const child = lastfmItem('Child Artist', 'Child Song')
+  await storeList(seed, 'lastfm', [parent])
+  await storeBranch('lastfm', parent.lastfmPath, [child])
+  lastfmAnswers.set('Child Artist|Child Song', [
+    { artist: 'Other Artist', name: 'Other Song' },
+  ])
+  const input: Omit<BranchInput, 'key'> = {
+    id: seed,
+    provider: 'lastfm',
+    from: parent.lastfmPath,
+  }
+  await expect(
+    refreshSimilarBranch({ ...input, key: 'absent/recording' }, userId),
+  ).rejects.toMatchObject({ response: { statusCode: 404 } })
+  expect(request).not.toHaveBeenCalled()
+
+  const saved = await refreshSimilarBranch(
+    { ...input, key: child.lastfmPath },
+    userId,
+  )
+  expect(saved).toMatchObject({
+    tidalItems: [],
+    lastfmItems: [{ title: 'Other Song', artists: ['Other Artist'] }],
+  })
+  expect(
+    lastfmReads().map((url) => [
+      url.searchParams.get('artist'),
+      url.searchParams.get('track'),
+    ]),
+  ).toEqual([['Child Artist', 'Child Song']])
+  expect(await jobs()).toMatchObject([
+    { task: LASTFM_SIMILAR_HOPS_TASK, status: 'succeeded' },
+  ])
+})
+
+it('Explore branch: exposes provider rate limits on the explicit read', async () => {
+  await storeList(seed, 'tidal', seedTidalItems(2))
+  tidalAnswer = () =>
+    Response.json(
+      { errors: [{ status: '429', code: 'RATE_LIMITED' }] },
+      { status: 429 },
+    )
+  const input: BranchInput = { id: seed, provider: 'tidal', key: branchId(2) }
+  await expect(refreshSimilarBranch(input, userId)).rejects.toMatchObject({
+    response: { statusCode: 429 },
+  })
+  expect(await getSimilarBranch(input)).toMatchObject({ readAt: null })
+  expect(tidalReads()).toEqual([branchId(2)])
+  expect(await jobs()).toMatchObject([
+    { task: TIDAL_SIMILAR_HOPS_TASK, status: 'failed' },
+  ])
+  expect((await getSimilarHops({ id: seed })).tidal.job).toBeNull()
+})
+
+it('Explore branch: protects both HTTP methods and reads a list only on an authorized POST', async () => {
+  const { default: routes } = await import('@/routes/tidal')
+  const app = createOpenAPIApp().route('/api/v1/tidal', routes)
+  app.onError((error, context) => {
+    if (error instanceof ServerError)
+      return context.json(error.response, error.response.statusCode)
+    throw error
+  })
+  const item = lastfmItem('Branch Artist', 'Branch Song')
+  await storeList(seed, 'lastfm', [item])
+  lastfmAnswers.set('Branch Artist|Branch Song', [
+    { artist: 'Next Artist', name: 'Next Song' },
+  ])
+  const url = new URL(
+    `/api/v1/tidal/similar/tracks/${seed}/branch/lastfm`,
+    'http://localhost:3001',
+  )
+  url.searchParams.set('key', item.lastfmPath)
+  const headers = { 'x-test-owner': '1', origin: url.origin }
+
+  expect((await app.request(url)).status).toBe(401)
+  expect((await app.request(url, { method: 'POST' })).status).toBe(401)
+  expect(
+    (
+      await app.request(url, {
+        method: 'POST',
+        headers: { ...headers, origin: 'https://other.example.test' },
+      })
+    ).status,
+  ).toBe(403)
+  const unknownQuery = new URL(url)
+  unknownQuery.searchParams.set('artist', 'Arbitrary name')
+  expect(
+    (await app.request(unknownQuery, { method: 'POST', headers })).status,
+  ).toBe(422)
+  const missingParent = new URL(url)
+  missingParent.searchParams.set('fromTrack', seed)
+  expect((await app.request(missingParent, { headers })).status).toBe(422)
+  const before = await app.request(url, { headers })
+  expect(before.status).toBe(200)
+  expect(branchResponse.parse(await before.json()).data.readAt).toBeNull()
+  expect(request).not.toHaveBeenCalled()
+
+  const response = await app.request(url, { method: 'POST', headers })
+  expect(response.status).toBe(200)
+  const saved = branchResponse.parse(await response.json()).data
+  expect(saved.lastfmItems.map(({ title }) => title)).toEqual(['Next Song'])
+  const after = await app.request(url, { headers })
+  expect(branchResponse.parse(await after.json()).data).toEqual(saved)
+  expect(lastfmReads()).toHaveLength(1)
 })
 
 it('Explore: a track only a branch list names is added with the recording its row plays', async () => {

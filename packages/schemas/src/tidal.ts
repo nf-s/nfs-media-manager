@@ -909,6 +909,35 @@ export const SimilarHopBranchSchema = z.object({
 })
 export type SimilarHopBranch = z.infer<typeof SimilarHopBranchSchema>
 
+const similarBranchQueryKey = SimilarHopBranchSchema.shape.key.refine(
+  (value) => !value.includes('\0'),
+)
+/** The recommendation's key and where it appeared when traversing a saved list. */
+export const SimilarBranchQuerySchema = z
+  .strictObject({
+    key: similarBranchQueryKey,
+    from: similarBranchQueryKey.optional(),
+    fromTrack: similarBranchQueryKey.max(200).optional(),
+  })
+  .refine(
+    ({ from, fromTrack }) => fromTrack === undefined || from !== undefined,
+    {
+      path: ['fromTrack'],
+      message: 'A parent branch key is required with a parent track.',
+    },
+  )
+export type SimilarBranchQuery = z.infer<typeof SimilarBranchQuerySchema>
+
+/** One provider's saved recommendations for an Explore seed with no track record. */
+export const SimilarBranchResultSchema = z.object({
+  readAt: dateTime.nullable(),
+  /** The saved track's own list was used instead of a cached provider branch. */
+  trackId: id.optional(),
+  tidalItems: z.array(TidalSimilarItemSchema).max(TIDAL_HOP_LIMIT),
+  lastfmItems: z.array(LastfmSimilarItemSchema).max(LASTFM_HOP_LIMIT),
+})
+export type SimilarBranchResult = z.infer<typeof SimilarBranchResultSchema>
+
 /** One provider's branches and its latest Two hops read. */
 export const SimilarHopsSourceSchema = z.object({
   branches: z.array(SimilarHopBranchSchema).max(SIMILAR_HOP_BRANCHES),

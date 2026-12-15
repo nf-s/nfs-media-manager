@@ -1,5 +1,7 @@
 import { createRoute } from '@hono/zod-openapi'
 import {
+  SimilarBranchQuerySchema,
+  SimilarBranchResultSchema,
   SimilarHopsParamsSchema,
   SimilarHopsResponseSchema,
   SimilarLookupInputSchema,
@@ -40,7 +42,9 @@ import { getTidalSimilar, refreshTidalSimilar } from '@/services/tidal-similar'
 import { addTidalSimilarToLibrary } from '@/services/tidal-similar-library'
 import {
   compactSimilarHops,
+  getSimilarBranch,
   getSimilarHops,
+  refreshSimilarBranch,
   refreshSimilarHops,
 } from '@/services/similar-hops'
 import { lookUpSimilarRows, planSimilarLookup } from '@/services/similar-lookup'
@@ -257,6 +261,76 @@ app.openapi(
       c,
       compactSimilarHops(
         await refreshSimilarHops(c.req.valid('param'), requireOwnerUser(c).id),
+      ),
+      200,
+    ),
+)
+
+const similarBranchRequest = {
+  params: SimilarHopsParamsSchema,
+  query: SimilarBranchQuerySchema,
+}
+
+const similarBranchResponse = {
+  description: 'The saved similar tracks of the recommendation, if read',
+  content: {
+    'application/json': {
+      schema: createResponseSchema(SimilarBranchResultSchema),
+    },
+  },
+}
+
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/similar/tracks/{id}/branch/{provider}',
+    middleware: [authMiddleware()],
+    request: similarBranchRequest,
+    responses: {
+      200: similarBranchResponse,
+      401: jsonErrorResponse('Unauthorized'),
+      404: jsonErrorResponse('Track or recommendation not found'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) => {
+    requireOwnerUser(c)
+    return generateJsonResponse(
+      c,
+      await getSimilarBranch({
+        ...c.req.valid('param'),
+        ...c.req.valid('query'),
+      }),
+      200,
+    )
+  },
+)
+
+app.openapi(
+  createRoute({
+    method: 'post',
+    path: '/similar/tracks/{id}/branch/{provider}',
+    middleware: [authMiddleware(), mutationOriginMiddleware()],
+    request: similarBranchRequest,
+    responses: {
+      200: similarBranchResponse,
+      401: jsonErrorResponse('Unauthorized'),
+      404: jsonErrorResponse('Track or recommendation not found'),
+      409: jsonErrorResponse(
+        'The list is already being read or the read stopped',
+      ),
+      422: jsonErrorResponse(
+        'The query is invalid or the list could not be read',
+      ),
+      429: jsonErrorResponse('The provider is rate limited, busy or halted'),
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await refreshSimilarBranch(
+        { ...c.req.valid('param'), ...c.req.valid('query') },
+        requireOwnerUser(c).id,
       ),
       200,
     ),
