@@ -1235,6 +1235,7 @@ function SubscriptionBrowse({
               <BrowseAddToPlaylist
                 selection={rangeSelection}
                 library={library}
+                allowOutside
               />
             }
           />

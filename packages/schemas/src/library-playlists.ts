@@ -359,11 +359,19 @@ export const LibraryPlaylistEligibleInputSchema = z
   .object({
     library: LibraryPlaylistLibrarySchema,
     ids: z.array(ItemIdSchema).min(1).max(LIBRARY_PLAYLIST_SELECTION_MAX),
+    includeOutside: z.boolean().optional(),
   })
   .strict()
 export const LibraryPlaylistEligibleSchema = z.object({
   ids: z.array(ItemIdSchema),
+  /** Catalog review returns all usable records in the selected Browse order. */
+  selectedIds: z.array(ItemIdSchema).optional(),
+  /** The subset of selectedIds that would need admission first. */
+  outsideIds: z.array(ItemIdSchema).optional(),
 })
+export type LibraryPlaylistEligible = z.infer<
+  typeof LibraryPlaylistEligibleSchema
+>
 
 export const LibraryPlaylistEntryCheckInputSchema = z
   .object({ selection: LibraryPlaylistSelectionSchema })

@@ -2402,6 +2402,7 @@ function MediaBrowse({
                     <BrowseAddToPlaylist
                       selection={rangeSelection}
                       library={collection}
+                      allowOutside={!ratings}
                     />
                   }
                 />
@@ -2413,6 +2414,7 @@ function MediaBrowse({
                     <BrowseAddToPlaylist
                       selection={rangeSelection}
                       library={collection}
+                      allowOutside={!ratings}
                     />
                   }
                 />

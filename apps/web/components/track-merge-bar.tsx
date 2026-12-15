@@ -50,10 +50,12 @@ export function TrackSelectionBar({
   selection,
   records,
   suggestedName,
+  allowOutside,
   children,
 }: {
   selection: BrowseSelection
   suggestedName?: string
+  allowOutside?: boolean
   /**
    * How many selected rows are tracks in the app, when some are not: Add
    * to playlist needs one and Merge two.
@@ -73,6 +75,7 @@ export function TrackSelectionBar({
             library="tracks"
             records={records}
             suggestedName={suggestedName}
+            allowOutside={allowOutside}
           />
         </>
       }

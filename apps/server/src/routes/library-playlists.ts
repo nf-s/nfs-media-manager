@@ -53,6 +53,7 @@ import {
   removeLibraryPlaylistEntries,
   restoreLibraryPlaylist,
   restoreLibraryPlaylistEntries,
+  reviewCatalogPlaylistSelection,
   undoLibraryPlaylistAddition,
   updateLibraryPlaylist,
 } from '@/services/library-playlists'
@@ -94,10 +95,12 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
       },
     }),
     async (c) => {
-      const { library, ids } = c.req.valid('json')
+      const input = c.req.valid('json')
       return generateJsonResponse(
         c,
-        await eligiblePlaylistIds(library, ids),
+        input.includeOutside
+          ? await reviewCatalogPlaylistSelection(input.library, input.ids)
+          : await eligiblePlaylistIds(input.library, input.ids),
         200,
       )
     },

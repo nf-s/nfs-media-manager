@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { BrowsePageSliceSchema } from '@repo/schemas/browse'
 import {
+  LibraryPlaylistEligibleInputSchema,
   LibraryPlaylistEligibleSchema,
   LibraryPlaylistEntryAdditionSchema,
   RecentPlaylistsSchema,
@@ -293,6 +294,71 @@ test('the bulk playlist picker searches editable Spotify playlists and submits t
     page.getByRole('button', { name: '2 selected', exact: true }),
   ).toHaveCount(0)
   expect(additions).toEqual([{ tracks: ids.map((trackId) => ({ trackId })) }])
+})
+
+test('a mixed Browse selection adds only the existing Spotify recording without a library write', async ({
+  page,
+}) => {
+  const playlist = await prepareSpotifyPlaylist(page)
+  const trackId = 'track_3c533604ddc8e1666b42'
+  const spotifyTrackId = await previewRecording(page, trackId)
+  await page.route('**/api/v1/library-playlists/eligible', (route) => {
+    const { ids, includeOutside } = LibraryPlaylistEligibleInputSchema.parse(
+      route.request().postDataJSON(),
+    )
+    expect(includeOutside).toBe(true)
+    expect(ids).toContain(trackId)
+    const outsideIds = ids.filter((id) => id !== trackId)
+    expect(outsideIds).toHaveLength(1)
+    return route.fulfill({
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: { ids: [trackId], selectedIds: ids, outsideIds },
+      },
+    })
+  })
+  const additions: unknown[] = []
+  await page.route(
+    `**/api/v1/tracks/${trackId}/playlist-additions`,
+    (route) => {
+      additions.push(route.request().postDataJSON())
+      return route.fulfill(reply({ ...stored, repeated: 0 }))
+    },
+  )
+  let admissions = 0
+  await page.route('**/api/v1/catalog/media/*/add', (route) => {
+    admissions += 1
+    return route.abort()
+  })
+  await page.goto('/tracks?view=table&groupRecordings=false&q=Hidden+Letter')
+  const rows = page
+    .getByRole('table', { name: 'Tracks', exact: true })
+    .getByRole('row')
+    .filter({ has: page.getByRole('checkbox', { name: /^Select row / }) })
+  const selected = page.locator(`[data-workspace-href="/tracks/${trackId}"]`)
+  await rows.filter({ has: selected }).first().getByRole('checkbox').check()
+  await rows.filter({ hasNot: selected }).first().getByRole('checkbox').check()
+  await page
+    .getByRole('button', { name: 'Add to playlist', exact: true })
+    .click()
+  const picker = page.getByRole('dialog', {
+    name: 'Add 2 tracks to a playlist',
+    exact: true,
+  })
+  await expect(
+    picker.getByText(
+      'Spotify playlists use the 1 track already in the library.',
+    ),
+  ).toBeVisible()
+  await picker
+    .getByRole('searchbox', { name: 'Find a playlist' })
+    .fill('morning comm')
+  await picker.getByRole('button', { name: /Morning Commute/ }).click()
+  await expect(page.getByRole('link', { name: 'Open playlist' })).toBeVisible()
+  expect(additions).toEqual([{ playlistId: playlist.id, spotifyTrackId }])
+  expect(admissions).toBe(0)
+  await page.unrouteAll({ behavior: 'wait' })
 })
 
 test('the track header searches imported playlists and stores only that track with Undo', async ({

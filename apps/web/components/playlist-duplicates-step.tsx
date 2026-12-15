@@ -1,5 +1,6 @@
 'use client'
 
+import type { ReactNode } from 'react'
 import type { LibraryPlaylistDuplicates } from '@repo/schemas/library-playlists'
 import { Button, type ButtonFeedback } from '@repo/ui/components/ui/button'
 import {
@@ -11,6 +12,31 @@ import {
   type DuplicatesCheck,
   type PlaylistSubject,
 } from '@/utils/library-playlists'
+
+/** A confirmation inside the playlist picker, with its existing action layout. */
+export function PlaylistConfirmationStep({
+  headingId,
+  title,
+  children,
+  actions,
+}: {
+  headingId: string
+  title: string
+  children: ReactNode
+  actions: ReactNode
+}) {
+  return (
+    <>
+      <div className="ds-pop-head ds-truncate" id={headingId} title={title}>
+        {title}
+      </div>
+      <div className="ds-pop-form">
+        {children}
+        <span className="ds-actions">{actions}</span>
+      </div>
+    </>
+  )
+}
 
 /**
  * The duplicates step, headed by the playlist's name: how much of the
@@ -41,27 +67,11 @@ export function PickerDuplicatesStep({
   const every = allPresent(subject, check)
   const more = check && duplicatesMore(check)
   return (
-    <>
-      <div
-        className="ds-pop-head ds-truncate"
-        id={headingId}
-        title={playlistName}
-      >
-        {playlistName}
-      </div>
-      <div className="ds-pop-form">
-        <b>{duplicatesLine(subject, check)}</b>
-        {singleTitle(subject) === null && check && check.sample.length > 0 && (
-          <ul className="ds-pop-evidence">
-            {check.sample.map((item) => (
-              <li key={item.id} className="ds-truncate">
-                {duplicateEvidence(item)}
-              </li>
-            ))}
-            {more && <li className="ds-muted">{more}</li>}
-          </ul>
-        )}
-        <span className="ds-actions">
+    <PlaylistConfirmationStep
+      headingId={headingId}
+      title={playlistName}
+      actions={
+        <>
           <Button variant="ghost" disabled={busy} onClick={onCancel}>
             Cancel
           </Button>
@@ -83,8 +93,20 @@ export function PickerDuplicatesStep({
               Skip duplicates
             </Button>
           )}
-        </span>
-      </div>
-    </>
+        </>
+      }
+    >
+      <b>{duplicatesLine(subject, check)}</b>
+      {singleTitle(subject) === null && check && check.sample.length > 0 && (
+        <ul className="ds-pop-evidence">
+          {check.sample.map((item) => (
+            <li key={item.id} className="ds-truncate">
+              {duplicateEvidence(item)}
+            </li>
+          ))}
+          {more && <li className="ds-muted">{more}</li>}
+        </ul>
+      )}
+    </PlaylistConfirmationStep>
   )
 }

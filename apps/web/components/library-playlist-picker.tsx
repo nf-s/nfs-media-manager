@@ -17,6 +17,7 @@ import { Check, ChevronDown, ListMusic, Plus, Search } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type {
   LibraryPlaylistDuplicates,
+  LibraryPlaylistEligible,
   LibraryPlaylistEntryCheck,
   LibraryPlaylistSummary,
   RecentPlaylists,
@@ -33,6 +34,10 @@ import { Label } from '@repo/ui/components/ui/label'
 import { Notice, Skeleton } from '@repo/ui/components/ds/feedback'
 import { ReadButton } from './read-button'
 import { PickerDuplicatesStep } from './playlist-duplicates-step'
+import {
+  PlaylistAdmissionConfirmation,
+  PlaylistAdmissionError,
+} from './playlist-library-admission'
 import { useConfig } from './providers'
 import { useAnchoredPopover } from './action-menu'
 import { useReportResult, type ResultReport } from './result-line'
@@ -75,6 +80,7 @@ import {
   libraryDetailKinds,
   libraryItemCount,
   libraryPlaylistPickerKey,
+  notInAppReason,
   outsideLibraryReason,
   pickerHeading,
   playlistNameTaken,
@@ -108,7 +114,7 @@ export const FirstPlaylistContext = createContext<
   PlaylistDestination | undefined
 >(undefined)
 
-type Step =
+type PickerStep =
   | { kind: 'list' }
   | { kind: 'new' }
   | {
@@ -123,10 +129,20 @@ type Addition = {
   duplicates: LibraryPlaylistDuplicates
 }
 
+type DestinationWrite =
+  | { kind: 'add'; addition: Addition }
+  | { kind: 'create'; name: string }
+
+type Step =
+  | PickerStep
+  | { kind: 'admission'; destination: DestinationWrite; previous: PickerStep }
+
 /** A Browse range is resolved only while its picker is open. */
 type BrowseSubject = Pick<PlaylistSubject, 'library' | 'count'> & {
-  resolve: (signal: AbortSignal) => Promise<string[]>
+  resolve: (signal: AbortSignal) => Promise<LibraryPlaylistEligible>
   complete: BrowseSelection['complete']
+  admit?: (id: string) => Promise<string>
+  admitted?: () => void
   matchTrack?: (track: TrackDetail) => void
 }
 
@@ -310,6 +326,8 @@ export function AddToPlaylistButton({
 type PickerContentProps = {
   subject: PlaylistSubject
   browse?: BrowseSubject
+  eligibleIds?: readonly string[]
+  outsideIds?: readonly string[]
   panel: RefObject<HTMLDivElement | null>
   headingId: string
   touch: boolean
@@ -326,14 +344,30 @@ function BrowsePickerContent({
 }: Omit<PickerContentProps, 'subject'> & { browse: BrowseSubject }) {
   const { apiBaseUrl } = useConfig()
   const instance = useId()
+  const admission = useRef({
+    active: false,
+    committed: new Map<string, string>(),
+    refresh: browse.admitted,
+  })
+  useEffect(() => {
+    const state = admission.current
+    state.active = true
+    return () => {
+      state.active = false
+      if (state.committed.size) state.refresh?.()
+    }
+  }, [])
   const reviewed = useQuery({
     queryKey: ['playlist-selection', instance],
     queryFn: ({ signal }) => browse.resolve(signal),
     retry: false,
     gcTime: 0,
     refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   })
-  const ids = reviewed.data
+  const ids = reviewed.data?.ids
+  const outsideIds = reviewed.data?.outsideIds ?? []
+  const selectedIds = reviewed.data?.selectedIds ?? ids ?? []
   const trackId =
     browse.library === 'tracks' && ids?.length === 1 ? ids[0] : undefined
   const track = useQuery({
@@ -344,10 +378,10 @@ function BrowsePickerContent({
   })
   const single = useBrowseSelectionIdentities(
     browse.library,
-    ids?.length === 1 ? ids : [],
-    ids?.length === 1 && (trackId === undefined || track.isError),
+    selectedIds.length === 1 ? selectedIds : [],
+    selectedIds.length === 1 && (trackId === undefined || track.isError),
   )
-  if (!ids?.length)
+  if (!ids || !selectedIds.length)
     return (
       <>
         <div className="ds-pop-head" id={content.headingId}>
@@ -369,24 +403,70 @@ function BrowsePickerContent({
             {errorMessage(reviewed.error, 'Could not check the selection.')}
           </Notice>
         ) : (
-          <Notice>{outsideLibraryReason}</Notice>
+          <Notice>
+            {reviewed.data?.selectedIds ? notInAppReason : outsideLibraryReason}
+          </Notice>
         )}
       </>
     )
   const loadedTrack = trackId ? track.data : undefined
-  const subject = selectionSubject(
+  const spotifySubject = selectionSubject(
     browse.library,
     ids,
     trackId && loadedTrack
       ? [{ id: trackId, title: loadedTrack.title }]
       : (single.data?.items ?? []),
   )
+  const subject = outsideIds.length
+    ? {
+        ...spotifySubject,
+        count: selectedIds.length,
+        title:
+          selectedIds.length === 1
+            ? (single.data?.items[0]?.title ?? null)
+            : null,
+      }
+    : spotifySubject
+  const admit = browse.admit
+  async function prepare(): Promise<PlaylistSubject> {
+    if (!admit) return subject
+    const state = admission.current
+    const failures: { id: string; message: string }[] = []
+    for (const id of outsideIds) {
+      if (!state.active) break
+      if (state.committed.has(id)) continue
+      try {
+        state.committed.set(id, await admit(id))
+        if (!state.active) state.refresh?.()
+      } catch (error) {
+        failures.push({
+          id,
+          message: errorMessage(error, 'Could not add to the library.'),
+        })
+      }
+    }
+    if (!state.active) throw new Error('The playlist picker was closed.')
+    if (failures.length)
+      throw new PlaylistAdmissionError(failures, state.committed.size)
+    const preparedIds = [
+      ...new Set(selectedIds.map((id) => state.committed.get(id) ?? id)),
+    ]
+    return {
+      ...subject,
+      selection: { ids: preparedIds },
+      count: preparedIds.length,
+    }
+  }
+  const admissionProps = outsideIds.length ? { outsideIds, prepare } : undefined
   if (trackId && (track.isFetching || track.isPending || track.isError))
     return (
       <PickerContent
         {...content}
+        {...admissionProps}
         browse={browse}
+        eligibleIds={reviewed.data?.selectedIds}
         subject={subject}
+        spotifyCount={spotifySubject.count}
         recordingNotice={
           track.isError && !track.isFetching ? (
             <Notice
@@ -409,8 +489,11 @@ function BrowsePickerContent({
   return (
     <ResolvedPickerContent
       {...content}
+      {...admissionProps}
       browse={browse}
+      eligibleIds={reviewed.data?.selectedIds}
       subject={subject}
+      spotifySubject={spotifySubject}
       spotifyTrackId={
         loadedTrack ? (playedSpotifyTrackId(loadedTrack) ?? null) : undefined
       }
@@ -434,19 +517,23 @@ function ResolvedPickerContent({
   spotifyTrackId,
   similar,
   onMatchSpotifyTrack,
+  spotifySubject,
   ...content
 }: PickerContentProps &
   PlaylistPickerPlayback & {
     spotifyItemId?: string
     playlistEntryKey?: string
+    spotifySubject?: PlaylistSubject
   }) {
   const { subject } = content
-  const itemId = singleItemId(subject)
+  const destinationSubject = spotifySubject ?? subject
+  const itemId = singleItemId(destinationSubject)
   const mediaType = libraryDetailKinds[subject.library]
   if (spotifyTrackId === null)
     return (
       <PickerContent
         {...content}
+        spotifyCount={destinationSubject.count}
         recordingNotice={
           <Notice
             action={
@@ -472,10 +559,10 @@ function ResolvedPickerContent({
   const destinationItem = spotifyItemId ?? itemId ?? playlistEntryKey
   const tracks =
     mediaType === 'track' &&
-    'ids' in subject.selection &&
-    subject.selection.ids.length > 1 &&
-    subject.selection.ids.length <= PENDING_ADDITION_TRACK_MAX
-      ? subject.selection.ids
+    'ids' in destinationSubject.selection &&
+    destinationSubject.selection.ids.length > 1 &&
+    destinationSubject.selection.ids.length <= PENDING_ADDITION_TRACK_MAX
+      ? destinationSubject.selection.ids
       : undefined
   const target = destinationItem ?? tracks
   if (target && (mediaType === 'track' || mediaType === 'album'))
@@ -487,10 +574,11 @@ function ResolvedPickerContent({
         playlistEntryKey={playlistEntryKey}
         spotifyTrackId={spotifyTrackId}
         similar={similar}
+        spotifySubject={destinationSubject}
         spotifyOnly={!itemId && !tracks && !content.prepare}
       />
     )
-  return <PickerContent {...content} />
+  return <PickerContent {...content} spotifyCount={destinationSubject.count} />
 }
 
 /** Library playlists and the Spotify playlists that accept the selection. */
@@ -501,6 +589,7 @@ function MusicPickerContent({
   spotifyTrackId,
   similar,
   spotifyOnly,
+  spotifySubject,
   ...content
 }: PickerContentProps &
   TrackPlayback & {
@@ -508,6 +597,7 @@ function MusicPickerContent({
     itemId: string | string[]
     playlistEntryKey?: string
     spotifyOnly: boolean
+    spotifySubject: PlaylistSubject
   }) {
   const report = useReportResult()
   const { apiBaseUrl } = useConfig()
@@ -520,6 +610,7 @@ function MusicPickerContent({
     <PickerContent
       {...content}
       spotifyOnly={spotifyOnly}
+      spotifyCount={spotifySubject.count}
       spotify={{
         mediaType,
         control: spotify,
@@ -528,12 +619,12 @@ function MusicPickerContent({
             const subject: PlaylistSubject =
               mediaType === 'album' && !addition.unlistedAlbum
                 ? {
-                    ...content.subject,
+                    ...spotifySubject,
                     library: 'tracks',
                     title: null,
                     count: addition.added + addition.skipped,
                   }
-                : content.subject
+                : spotifySubject
             const text =
               addition.added === 0
                 ? `${subjectName(subject)} already in “${playlist.name}”. Skipped ${formatCount(addition.skipped)}.`
@@ -580,6 +671,8 @@ function MusicPickerContent({
 function PickerContent({
   subject,
   browse,
+  eligibleIds,
+  outsideIds = [],
   panel,
   headingId,
   touch,
@@ -590,9 +683,11 @@ function PickerContent({
   onAdded,
   spotify,
   spotifyOnly = false,
+  spotifyCount = subject.count,
   recordingNotice,
 }: PickerContentProps & {
   spotifyOnly?: boolean
+  spotifyCount?: number
   recordingNotice?: ReactNode
   spotify?: {
     mediaType: 'album' | 'track'
@@ -648,7 +743,7 @@ function PickerContent({
   useEffect(() => {
     const target =
       panel.current?.querySelector<HTMLInputElement>('input') ??
-      panel.current?.querySelector<HTMLButtonElement>('button')
+      panel.current?.querySelector<HTMLButtonElement>('button:not([disabled])')
     target?.focus({ preventScroll: true })
     if (step.kind === 'new' && target instanceof HTMLInputElement)
       target.select()
@@ -670,24 +765,25 @@ function PickerContent({
 
   const add = useMutation({
     mutationFn: async ({ playlist, duplicates }: Addition) => {
+      const prepared = prepare ? await prepare() : subject
       const addition = await addLibraryPlaylistEntries(
         apiBaseUrl,
         playlist.id,
-        (prepare ? await prepare() : subject).selection,
+        prepared.selection,
         duplicates,
         browse ? true : undefined,
       )
       if (browse && !addition.ids)
         throw new Error('The playlist addition could not be confirmed.')
-      return addition
+      return { addition, prepared }
     },
-    onSuccess: (addition, { playlist }) => {
+    onSuccess: ({ addition, prepared }, { playlist }) => {
       void invalidateLibraryPlaylists(client, playlist.id)
       if (subject.library === 'tracks')
         void invalidatePublicPlaylistRows(client)
       finish(
         {
-          text: additionResultText(subject, playlist.name, addition),
+          text: additionResultText(prepared, playlist.name, addition),
           playlist: { id: playlist.id, library: subject.library },
           undo: async () => {
             await undoLibraryPlaylistAddition(
@@ -706,28 +802,39 @@ function PickerContent({
     mutationFn: (playlist: LibraryPlaylistSummary) =>
       checkLibraryPlaylistEntries(apiBaseUrl, playlist.id, subject.selection),
     onSuccess: (result, playlist) => {
-      if (result.present === 0) add.mutate({ playlist, duplicates: 'skip' })
-      else setStep({ kind: 'duplicates', playlist, check: result })
+      if (result.present === 0)
+        submit({ kind: 'add', addition: { playlist, duplicates: 'skip' } })
+      else
+        setStep({
+          kind: 'duplicates',
+          playlist,
+          check: outsideIds.length
+            ? { ...result, total: subject.count }
+            : result,
+        })
     },
   })
   const create = useMutation({
-    mutationFn: async (playlistName: string) =>
-      createLibraryPlaylist(apiBaseUrl, {
+    mutationFn: async (playlistName: string) => {
+      const prepared = prepare ? await prepare() : subject
+      const result = await createLibraryPlaylist(apiBaseUrl, {
         type: 'playlist',
         library: subject.library,
         name: playlistName,
-        selection: (prepare ? await prepare() : subject).selection,
-      }),
-    onSuccess: ({ playlist, addition }) => {
+        selection: prepared.selection,
+      })
+      return { result, prepared }
+    },
+    onSuccess: ({ result: { playlist, addition }, prepared }) => {
       void invalidateLibraryPlaylists(client, playlist.id)
       if (subject.library === 'tracks')
         void invalidatePublicPlaylistRows(client)
       finish(
         {
           text: createdResultText(
-            subject,
+            prepared,
             playlist.name,
-            addition?.added ?? subject.count,
+            addition?.added ?? prepared.count,
           ),
           playlist: { id: playlist.id, library: subject.library },
           undo: async () => {
@@ -735,7 +842,7 @@ function PickerContent({
             await invalidateLibraryPlaylists(client, playlist.id)
           },
         },
-        'ids' in subject.selection ? subject.selection.ids : undefined,
+        'ids' in prepared.selection ? prepared.selection.ids : undefined,
       )
     },
     onError: (error, playlistName) => {
@@ -748,11 +855,26 @@ function PickerContent({
     create.isPending ||
     Boolean(spotify?.control.pendingDestination)
 
+  function write(destination: DestinationWrite) {
+    if (destination.kind === 'add') add.mutate(destination.addition)
+    else create.mutate(destination.name)
+  }
+
+  function submit(destination: DestinationWrite) {
+    if (outsideIds.length && step.kind !== 'admission')
+      setStep({ kind: 'admission', destination, previous: step })
+    else write(destination)
+  }
+
   function choose(playlist: LibraryPlaylistSummary) {
     if (busy) return
     if (single && playlist.containsItem)
       setStep({ kind: 'duplicates', playlist, check: null })
-    else if (single) add.mutate({ playlist, duplicates: 'skip' })
+    else if (
+      single ||
+      ('ids' in subject.selection && !subject.selection.ids.length)
+    )
+      submit({ kind: 'add', addition: { playlist, duplicates: 'skip' } })
     else check.mutate(playlist)
   }
   /** The phase of the request a playlist's row started. */
@@ -795,6 +917,46 @@ function PickerContent({
       />
     )
 
+  if (step.kind === 'admission') {
+    const destination = step.destination
+    const mutation = destination.kind === 'add' ? add : create
+    return (
+      <PlaylistAdmissionConfirmation
+        headingId={headingId}
+        library={subject.library}
+        ids={outsideIds}
+        destination={
+          destination.kind === 'create'
+            ? `Create “${destination.name}”.`
+            : `Add to “${destination.addition.playlist.name}”.`
+        }
+        action={
+          destination.kind === 'create'
+            ? 'Add to library and create playlist'
+            : 'Add to library and playlist'
+        }
+        error={mutation.error}
+        feedback={
+          mutation.error instanceof PlaylistAdmissionError
+            ? undefined
+            : mutationFeedback(mutation, {
+                pending: 'Adding…',
+                success: 'Added',
+                error: errorMessage(mutation.error, 'Could not add · retry'),
+              })
+        }
+        busy={busy}
+        onCancel={() => {
+          mutation.reset()
+          setStep(step.previous)
+        }}
+        onConfirm={() => {
+          if (!busy) write(destination)
+        }}
+      />
+    )
+  }
+
   if (step.kind === 'new')
     return (
       <PickerNewStep
@@ -820,7 +982,7 @@ function PickerContent({
         }}
         onSubmit={() => {
           if (!trimmed || taken || create.isPending) return
-          create.mutate(trimmed)
+          submit({ kind: 'create', name: trimmed })
         }}
       />
     )
@@ -844,7 +1006,10 @@ function PickerContent({
         busy={add.isPending}
         onCancel={close}
         onAdd={(duplicates) =>
-          add.mutate({ playlist: step.playlist, duplicates })
+          submit({
+            kind: 'add',
+            addition: { playlist: step.playlist, duplicates },
+          })
         }
       />
     )
@@ -918,18 +1083,18 @@ function PickerContent({
           <div className="ds-pop-form">
             <span>
               {libraryItemCount(subject.library, subject.count, browse.count)}{' '}
-              in the library can be added.
+              {eligibleIds ? 'can be added.' : 'in the library can be added.'}
             </span>
             <BrowseSelectionEvidence
               label="Eligible IDs"
-              ids={subject.selection.ids}
+              ids={eligibleIds ?? subject.selection.ids}
               table={subject.library}
               identityLabel="Title"
             />
           </div>
         )}
       {subject.library === 'tracks' &&
-        subject.count > PENDING_ADDITION_TRACK_MAX && (
+        spotifyCount > PENDING_ADDITION_TRACK_MAX && (
           <Notice>
             Select up to {formatCount(PENDING_ADDITION_TRACK_MAX)} tracks to add
             to a Spotify playlist.
@@ -953,6 +1118,13 @@ function PickerContent({
       )}
       {spotify && !spotifyOnly && (
         <div className="ds-pop-head">Library playlists</div>
+      )}
+      {destinations && outsideIds.length > 0 && (
+        <Notice>
+          Spotify playlists use the{' '}
+          {libraryItemCount(subject.library, spotifyCount)} already in the
+          library.
+        </Notice>
       )}
       {choices.isError ? (
         <Notice

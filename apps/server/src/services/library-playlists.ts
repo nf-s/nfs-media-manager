@@ -120,6 +120,46 @@ export async function eligiblePlaylistIds(
   }
 }
 
+/** Review stored media records before a playlist action can admit any of them. */
+export async function reviewCatalogPlaylistSelection(
+  library: LibraryPlaylistLibrary,
+  ids: string[],
+) {
+  const mediaType =
+    library === 'albums' ? 'album' : library === 'films' ? 'film' : 'track'
+  const selected = sql`unnest(${sql.param([...new Set(ids)])}::text[]) with ordinality input(id, position)`
+  const statement = usesMediaItems(library)
+    ? sql`select input.id, m.in_library,
+      ${libraryItemListed(library, sql`input.id`)} as listed
+    from ${selected}
+    join media_item m on m.id = input.id
+    where m.media_type = ${mediaType}
+      and m.metadata->>'legacyHidden' is distinct from 'true'
+      and ${libraryItemExists(library, sql`input.id`)}
+    order by input.position`
+    : sql`select input.id, false as in_library,
+      ${libraryItemListed(library, sql`input.id`)} as listed
+    from ${selected}
+    where ${libraryItemExists(library, sql`input.id`)}
+    order by input.position`
+  const reviewed = await db.execute(statement)
+  const rows = z
+    .array(
+      z.object({
+        id: z.string(),
+        in_library: z.boolean(),
+        listed: z.boolean(),
+      }),
+    )
+    .parse(reviewed.rows)
+    .filter((row) => row.listed || !row.in_library)
+  return {
+    ids: rows.flatMap(({ id, listed }) => (listed ? [id] : [])),
+    selectedIds: rows.map(({ id }) => id),
+    outsideIds: rows.flatMap(({ id, listed }) => (listed ? [] : [id])),
+  }
+}
+
 const playlistIdColumn = sql`${libraryPlaylist.id}`
 const entryCount = sql<number>`(select count(*)::int from library_playlist_entry e
   where ${listedEntry(playlistIdColumn)})`

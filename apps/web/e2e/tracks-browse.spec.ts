@@ -698,11 +698,31 @@ test('Tracks Browse adds an outside track from its More menu', async ({
     name: 'Add to playlist',
     exact: true,
   })
-  await expect(bulkAdd).toBeDisabled()
-  await expect(bulkAdd).toHaveAttribute(
-    'title',
-    'Items outside the library cannot be added to a playlist.',
-  )
+  await expect(bulkAdd).toBeEnabled()
+  await bulkAdd.click()
+  const picker = page.getByRole('dialog', { name: /Add .+ to a playlist/ })
+  await picker
+    .getByRole('searchbox', { name: 'Find a playlist' })
+    .fill('road trip')
+  await picker.getByRole('button', { name: /Road Trip/ }).click()
+  const confirm = page.getByRole('dialog', {
+    name: 'Add 1 track to the library?',
+  })
+  await expect(
+    confirm.getByRole('cell', { name: title, exact: true }),
+  ).toBeVisible()
+  await confirm.getByRole('button', { name: 'Cancel' }).click()
+  await picker
+    .getByRole('searchbox', { name: 'Find a playlist' })
+    .press('Escape')
+  await expect(bulkAdd).toBeFocused()
+  await expect(
+    page.getByRole('button', { name: '1 selected', exact: true }),
+  ).toBeVisible()
+  const beforeAdd = await page.request.get(`${webOrigin}/api/v1/tracks/${id}`)
+  expect(
+    TrackListItemSchema.parse((await beforeAdd.json()).data).inLibrary,
+  ).toBe(false)
 
   await page.goto(outsidePath('table'))
   const titleCell = page.getByRole('cell').filter({ has: titleLink })
@@ -776,6 +796,179 @@ test('Tracks Browse adds an outside track from its More menu', async ({
     created: false,
     mediaItemId: id,
   })
+})
+
+test('Outside Tracks confirms selected admissions and retries only failed records', async ({
+  page,
+}) => {
+  const prefix = `Outside playlist ${randomBytes(5).toString('hex')}`
+  const titles = ['A', 'B', 'C'].map((letter) => `${prefix} ${letter}`)
+  const headers = { origin: webOrigin }
+  const observed = await page.request.post(
+    `${webOrigin}/api/v1/playback/catalog`,
+    {
+      headers,
+      data: PlaybackCatalogInputSchema.parse({
+        operation: 'playback',
+        items: titles.map((title) => ({
+          kind: 'track',
+          spotifyId: `zz${randomBytes(10).toString('hex')}`,
+          title,
+          artists: [{ name: 'Synthetic admission artist' }],
+        })),
+      }),
+    },
+  )
+  expect(observed.ok()).toBe(true)
+  const { items } = PlaybackCatalogResultSchema.parse(
+    (await observed.json()).data,
+  )
+  const [first, failed, excluded] = items.map(({ item }) => item)
+  if (!first || !failed || !excluded) throw new Error('Missing outside tracks')
+  const [firstTitle, failedTitle, excludedTitle] = titles
+  if (!firstTitle || !failedTitle || !excludedTitle)
+    throw new Error('Missing outside track titles')
+  const destination = `Selection destination ${prefix}`
+  const created = await page.request.post(
+    `${webOrigin}/api/v1/library-playlists`,
+    {
+      headers,
+      data: { library: 'tracks', type: 'playlist', name: destination },
+    },
+  )
+  expect(created.ok()).toBe(true)
+  const { playlist } = LibraryPlaylistCreatedSchema.parse(
+    (await created.json()).data,
+  )
+  const entriesUrl = `${webOrigin}/api/v1/library-playlists/${playlist.id}/entries`
+  async function playlistItems() {
+    const response = await page.request.get(entriesUrl)
+    expect(response.ok()).toBe(true)
+    return LibraryPlaylistEntriesPageSchema.parse(
+      (await response.json()).data,
+    ).items.map(({ item }) => item.id)
+  }
+
+  const admissions: string[] = []
+  let refuse = true
+  await page.route('**/api/v1/catalog/media/*/add', (route) => {
+    const id = new URL(route.request().url()).pathname.split('/').at(-2) ?? ''
+    admissions.push(id)
+    return id === failed.id && refuse
+      ? route.fulfill({
+          status: 409,
+          json: { statusCode: 409, message: 'Fixture admission was refused.' },
+        })
+      : route.continue()
+  })
+  await page.goto(
+    `/tracks?${new URLSearchParams({ view: 'table', libraryScope: 'outside', q: prefix, sortBy: 'title', direction: 'asc', groupRecordings: 'false' })}`,
+  )
+  await page
+    .getByRole('button', { name: 'Select all matching', exact: true })
+    .click()
+  await page.getByRole('checkbox', { name: /Select row 3,/ }).uncheck()
+  const footer = page.locator('.ds-selection-footer')
+  await expect(
+    footer.getByRole('button', { name: '2 selected', exact: true }),
+  ).toBeVisible()
+  await footer
+    .getByRole('button', { name: 'Add to playlist', exact: true })
+    .click()
+  const picker = page.getByRole('dialog', {
+    name: 'Add 2 tracks to a playlist',
+  })
+  await picker
+    .getByRole('searchbox', { name: 'Find a playlist' })
+    .fill(destination)
+  await picker.getByRole('button', { name: new RegExp(destination) }).click()
+  const confirmation = page.getByRole('dialog', {
+    name: 'Add 2 tracks to the library?',
+  })
+  await expect(
+    confirmation.getByText(`Add to “${destination}”.`, { exact: true }),
+  ).toBeVisible()
+  await expect(
+    confirmation.getByRole('cell', { name: firstTitle, exact: true }),
+  ).toBeVisible()
+  await expect(
+    confirmation.getByRole('cell', { name: failedTitle, exact: true }),
+  ).toBeVisible()
+  await expect(
+    confirmation.getByRole('cell', { name: excludedTitle, exact: true }),
+  ).toHaveCount(0)
+  expect(admissions).toEqual([])
+  expect(await playlistItems()).toEqual([])
+  await confirmation
+    .getByRole('button', { name: 'Add to library and playlist' })
+    .click()
+  await expect(confirmation.getByRole('alert')).toContainText(
+    '1 already added.',
+  )
+  await expect(
+    confirmation.getByText('Fixture admission was refused.'),
+  ).toBeVisible()
+  expect(admissions).toEqual([first.id, failed.id])
+  expect(await playlistItems()).toEqual([])
+  await expect(
+    footer.getByRole('button', { name: '2 selected', exact: true }),
+  ).toBeVisible()
+  refuse = false
+  await confirmation.getByRole('button', { name: 'Retry' }).click()
+  await expect(
+    page.getByText(`Added 2 tracks to “${destination}”.`, { exact: true }),
+  ).toBeVisible()
+  expect(admissions).toEqual([first.id, failed.id, failed.id])
+  expect(await playlistItems()).toEqual([first.id, failed.id])
+  const untouched = await page.request.get(
+    `${webOrigin}/api/v1/tracks/${excluded.id}`,
+  )
+  expect(
+    TrackListItemSchema.parse((await untouched.json()).data).inLibrary,
+  ).toBe(false)
+  await page.unrouteAll({ behavior: 'wait' })
+})
+
+test('Outside Tracks keeps the selection when the playlist limit is exceeded', async ({
+  page,
+}) => {
+  await page.route('**/api/v1/tracks/browse-count?*', (route) =>
+    route.fulfill({
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: { totalCount: 10_001, unfilteredCount: 10_001 },
+      },
+    }),
+  )
+  let reviews = 0
+  page.on('request', (request) => {
+    if (
+      new URL(request.url()).pathname === '/api/v1/library-playlists/eligible'
+    )
+      reviews += 1
+  })
+  await page.goto(
+    '/tracks?view=table&libraryScope=outside&groupRecordings=false',
+  )
+  await page
+    .getByRole('button', { name: 'Select all matching', exact: true })
+    .click()
+  await page
+    .getByRole('button', { name: 'Add to playlist', exact: true })
+    .click()
+  const picker = page.getByRole('dialog', {
+    name: 'Add to playlist',
+    exact: true,
+  })
+  await expect(picker.getByRole('alert')).toContainText(
+    'Select up to 10,000 rows and try again.',
+  )
+  await page.keyboard.press('Escape')
+  await expect(
+    page.getByRole('button', { name: '10,001 selected', exact: true }),
+  ).toBeVisible()
+  expect(reviews).toBe(0)
 })
 
 test('the phone filter line is not cut off by Save as smart playlist', async ({

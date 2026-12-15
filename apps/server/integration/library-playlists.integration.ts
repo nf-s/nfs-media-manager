@@ -724,14 +724,62 @@ describe('library playlists', () => {
       insert into lastfm_track_link (username, artist_key, track_key, track_media_item_id, strategy) values
         ('listener', 'borrowed artist', 'borrowed tune two', 'borrowed-peer', 'exact');
       insert into subscription_source (id, type, title, subscribed) values
-        ('UC${'unsubscribed'.padEnd(22, '0')}', 'youtube', 'Unsubscribed channel', false);
+        ('UC${'unsubscribed'.padEnd(22, '0')}', 'youtube', 'Unsubscribed channel', false),
+        ('nts.synthetic-outside', 'nts', 'Unsubscribed mix show', false);
       insert into subscription_item (id, source_id, type, title, published_at, search) values
         ('outsidevid1', 'UC${'unsubscribed'.padEnd(22, '0')}', 'youtube', 'Outside video',
-          '2026-03-01', to_tsvector('simple', 'Outside video'));
+          '2026-03-01', to_tsvector('simple', 'Outside video')),
+        ('nts.synthetic-outside-1', 'nts.synthetic-outside', 'nts', 'Outside mix',
+          '2026-03-01', to_tsvector('simple', 'Outside mix'));
     `)
-    const { checkLibraryPlaylistEntries, getLibraryPlaylist } = await service()
+    const {
+      checkLibraryPlaylistEntries,
+      eligiblePlaylistIds,
+      getLibraryPlaylist,
+      reviewCatalogPlaylistSelection,
+    } = await service()
     const onlyInLibrary =
       'Only items in the library can be added to a playlist.'
+    const selection = [
+      'borrowed-out',
+      'borrowed-hidden',
+      'borrowed-in',
+      'missing',
+      'outside-film',
+      'borrowed-out',
+    ]
+    await expect(eligiblePlaylistIds('tracks', selection)).resolves.toEqual({
+      ids: ['borrowed-in'],
+    })
+    await expect(
+      reviewCatalogPlaylistSelection('tracks', selection),
+    ).resolves.toEqual({
+      ids: ['borrowed-in'],
+      selectedIds: ['borrowed-out', 'borrowed-in'],
+      outsideIds: ['borrowed-out'],
+    })
+    const catalogOutside: [LibraryPlaylistLibrary, string][] = [
+      ['albums', 'outside-album'],
+      ['films', 'outside-film'],
+      ['subscriptions', 'outsidevid1'],
+      ['mixes', 'nts.synthetic-outside-1'],
+    ]
+    for (const [library, id] of catalogOutside) {
+      await expect(
+        reviewCatalogPlaylistSelection(library, [id]),
+      ).resolves.toEqual({
+        ids: [],
+        selectedIds: [id],
+        outsideIds: [id],
+      })
+    }
+    await expect(
+      reviewCatalogPlaylistSelection('mixes', ['outsidevid1']),
+    ).resolves.toEqual({
+      ids: [],
+      selectedIds: [],
+      outsideIds: [],
+    })
     const playlist = (await create('tracks', 'Borrowed')).playlist
     for (const id of ['borrowed-out', 'borrowed-hidden']) {
       await expect(add(playlist.id, ids('borrowed-in', id))).rejects.toThrow(
