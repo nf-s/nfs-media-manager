@@ -17,7 +17,9 @@ import { cn } from '../../lib/utils'
  * for destructive actions and `link` for an inline text action.
  * Sizes: `xs` 24px inside table rows, `sm` 28px (default), `md` 32px in forms
  * and detail headers. `icon` makes a square icon-only button and needs an
- * `aria-label`.
+ * `aria-label`. `hit="touch"` gives a control drawn smaller than a finger,
+ * such as a 24px evidence button, a 40px pressable area on a phone without
+ * changing its look or the layout.
  */
 export type ButtonVariant = 'default' | 'primary' | 'ghost' | 'danger' | 'link'
 export type ButtonSize = 'xs' | 'sm' | 'md'
@@ -99,6 +101,7 @@ interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   icon?: boolean
   asChild?: boolean
   feedback?: ButtonFeedback
+  hit?: 'touch'
 }
 
 const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
@@ -110,6 +113,7 @@ const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       icon = false,
       asChild = false,
       feedback,
+      hit,
       children,
       ...props
     },
@@ -123,6 +127,7 @@ const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         data-size={size === 'sm' ? undefined : size}
         data-icon={icon ? '' : undefined}
         data-feedback={feedback?.phase}
+        data-hit={hit}
         ref={ref}
         {...props}
         aria-label={

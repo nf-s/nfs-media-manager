@@ -19,13 +19,19 @@ type PlayFeedback = {
  */
 export function BrowseActions({
   place,
+  size,
   children,
 }: {
   place: 'tile' | 'row'
+  /**
+   * `touch`: 40px tile buttons on a phone, for cards at the Standard and
+   * Roomy grid sizes. Wider screens keep the pointer size.
+   */
+  size?: 'touch'
   children: ReactNode
 }) {
   return (
-    <span className="ds-play" data-place={place}>
+    <span className="ds-play" data-place={place} data-size={size}>
       {children}
     </span>
   )
@@ -98,6 +104,7 @@ export const MoreButton = forwardRef<HTMLButtonElement, MoreButtonProps>(
  */
 export function PlayPair({
   place,
+  size,
   title,
   playing = false,
   disabled = false,
@@ -114,6 +121,8 @@ export function PlayPair({
   children,
 }: {
   place: 'tile' | 'row'
+  /** `touch` on a card at the Standard or Roomy grid size (see BrowseActions). */
+  size?: 'touch'
   /** The item's name, used in the buttons' accessible names. */
   title: string
   playing?: boolean
@@ -133,7 +142,7 @@ export function PlayPair({
   const verb = playing ? 'Pause' : 'Play'
   const suffix = disabled && disabledReason ? `: ${disabledReason}` : ''
   return (
-    <BrowseActions place={place}>
+    <BrowseActions place={place} size={size}>
       <Button
         type="button"
         size="xs"

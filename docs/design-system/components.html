@@ -65,6 +65,37 @@
       ]
       const fixed = (html, width) =>
         `<div style="width:${width}px">${html}</div>`
+      /* Detail tabs as the app lists them, in a tab strip at a phone's
+         343px, with touch sizes. o.center scrolls the
+         selected tab to the middle of the row once the page has laid out. */
+      const ALBUM_TABS = [
+        'Overview',
+        'Appears in',
+        'Similar',
+        'Listening',
+        'Sources',
+        'Edit',
+      ]
+      const ARTIST_TABS = [
+        'Overview',
+        ['Albums', 3],
+        ['Tracks', 31],
+        ['Mixes', 2],
+        'Appears in',
+        'Listening',
+        'Coverage',
+        'Sources',
+      ]
+      const FILM_TABS = ['Overview', 'Appears in', 'Sources', 'Edit']
+      const strip = (items, selected, o = {}) =>
+        `<div data-touch${o.center ? ' data-g-center' : ''} style="width:min(343px, calc(100vw - 80px))">${tabs(
+          items,
+          selected,
+          {
+            edges: true,
+            label: `${items === ARTIST_TABS ? 'Artist' : items === FILM_TABS ? 'Film' : 'Album'} details`,
+          },
+        )}</div>`
       /* A row's More menu, each item with its icon */
       const ROW_MENU_ICON = {
         'Add to queue': 'queue',
@@ -183,7 +214,7 @@
         ]
           .filter(Boolean)
           .join(' · ')
-        const shared = `<span class="ds-pills">${pill(`${s.lists} shared lists`, { static: true, sources: true })}</span>`
+        const shared = `<span class="ds-pills">${pill(`${s.lists} shared lists`, { opens: `Sources for ${s.title}` })}</span>`
         const controls = play('row', { playable: s.state !== 'none' })
         const open =
           s.state === 'spotify'
@@ -514,6 +545,17 @@
                     btn('Refresh', { icon: 'refresh', disabled: true }),
                     'disabled',
                   ),
+                  g.item(
+                    `<span data-touch>${btn('', {
+                      icon: 'layers',
+                      size: 'xs',
+                      variant: 'ghost',
+                      hit: 'touch',
+                      aria: 'Sources for Tidewater',
+                      title: 'Sources for Tidewater',
+                    })}</span>`,
+                    'icon ghost · 24, touch target',
+                  ),
                 ]),
               ) +
               g.rules([
@@ -521,6 +563,7 @@
                 '<b>One primary per view.</b> Everything else is default or ghost. Slate fill is not used for anything except the primary action, the play toggle in the dock and the selection bar.',
                 '<b>Danger</b> is for actions that remove or disconnect. Each one asks for confirmation in a popover anchored to the button.',
                 '<b>Fixed wording.</b> Retry, Refresh, Cancel, Close and Open page keep the same label, icon and size wherever they appear.',
+                '<b>Touch target.</b> A 24px icon button that opens a field’s evidence (<code>Button hit="touch"</code>, <code>data-hit="touch"</code>) keeps its drawn size, but on a phone its pressable area is 40 × 40, centred on it. The row does not grow. Use it where a small control has no larger neighbour to press instead; where one button sits beside another, keep their centres 40px apart or the later one takes the overlap.',
               ]) +
               g.note(
                 'Replaces',
@@ -680,9 +723,60 @@
                 ),
               ) +
               g.spec(g.flow(D.badgeCards(), { top: true })) +
+              g.spec(
+                `<div data-touch>${g.flow(
+                  [
+                    g.item(
+                      fixed(
+                        card(A[3], {
+                          meta: albumMeta(A[3]),
+                          playSize: 'touch',
+                        }),
+                        168,
+                      ),
+                      'phone · Standard, touch size · 375px',
+                    ),
+                    g.item(
+                      fixed(
+                        card(A[4], {
+                          meta: albumMeta(A[4]),
+                          playSize: 'touch',
+                          state: 'playing',
+                        }),
+                        160,
+                      ),
+                      'phone · Standard, playing · 360px',
+                    ),
+                    g.item(
+                      fixed(
+                        card(D.data.VIDEOS[1], {
+                          badge: D.data.VIDEOS[1].duration,
+                          meta: [`<span>${D.data.VIDEOS[1].published}</span>`],
+                          tags: false,
+                          playSize: 'touch',
+                        }),
+                        168,
+                      ),
+                      'phone · touch size above a badge',
+                    ),
+                    g.item(
+                      fixed(
+                        card(A[5], {
+                          meta: [`<span>${A[5].year}</span>`],
+                          tags: false,
+                        }),
+                        106,
+                      ),
+                      'phone · Compact keeps 24px',
+                    ),
+                  ],
+                  { top: true },
+                )}</div>`,
+              ) +
               g.rules([
                 '<b>Wider rows and tiles.</b> Play, Add to queue, then More, the three-dot button (<code>PlayPair more</code>, <code>MoreButton</code>). Provider marks follow the group (<code>afterQueue</code>). Nothing sits between the three.',
                 '<b>Tile.</b> One white pill at the bottom right of the artwork. Hidden at rest on pointer devices, shown on hover and keyboard focus, always shown on touch, while the item is playing and while its menu is open.',
+                '<b>Touch size</b> (<code>PlayPair size="touch"</code>, <code>BrowseActions size="touch"</code>; <code>data-size="touch"</code>). On a phone, cards at the Standard and Roomy grid sizes draw the tile group with 40px buttons, still in the bottom right corner and above a badge. At Compact the group keeps its 24px buttons: three 40px buttons do not fit a three-column cover. Wider screens keep the pointer size, and tables, list rows and the toolbar stay compact. The order and what each button does do not change.',
                 '<b>On artwork that carries a badge</b> the group sits above the badge; it never covers it, and on short artwork the gap closes before the group leaves the artwork (<code>Art badge</code> marks the artwork <code>data-badge</code>).',
                 '<b>Row.</b> Put the group at the end of the title cell in lists and tables. At 700px or less keep Play or Pause and More visible. Move Add to queue to the first item in More, with its disabled state and feedback, and put provider links after the regular actions. The space is reserved, so nothing moves when it appears.',
                 '<b>The group stays shown while its menu is open,</b> and while a popover opened from the menu, such as the playlist picker, is open: More has <code>aria-expanded="true"</code> and keeps the hover look.',
@@ -766,6 +860,10 @@
                     'tag on a detail page · sources',
                   ),
                   g.item(
+                    `<span data-touch>${pill('25 shared lists', { opens: 'Sources for Quiet Machinery' })}</span>`,
+                    'evidence · the whole pill opens it',
+                  ),
+                  g.item(
                     pill('Shoegaze', { mode: 'any', remove: true }),
                     'filter · any',
                   ),
@@ -801,6 +899,7 @@
                 '<b>Clicking a tag filters</b> the current library by it, everywhere.',
                 '<b>Tag names are in title case</b> whatever case their source used: Indie Rock, Based on Novel or Book, UK Garage. One formatter writes them; the stored name and the filter value are not changed.',
                 '<b>A tag on a detail overview carries a sources icon</b> inside the pill. It explains why that tag appears on the open item and links to the contributing album or artist, provider pages and jobs when available. Browse rows, cards and tables show the tag alone.',
+                '<b>A pill that opens its evidence</b>, such as <code>25 shared lists</code> on Similar, is one button: the whole label opens the evidence popover, and the layers mark after the label says so (<code>Pill asChild hit="touch"</code> round the popover’s button). It takes the link pill’s hover. On a phone its pressable area is 40px tall while it is drawn at 20px (<code>data-hit="touch"</code>); the area may reach over the lines above and below, which open nothing. A tag keeps its label for filtering, so it keeps its own sources icon instead.',
                 '<b>The label keeps its descenders.</b> The pill has a line of 1; the label inside has the body line height, so the clip that shortens a long tag never cuts a g, p or y.',
               ]) +
               g.note(
@@ -971,7 +1070,42 @@
               g.note(
                 'Replaces',
                 'segmented tabs in detail panels, underline tabs on provider pages and five separate segmented-control implementations.',
-              ),
+              ) +
+              g.sub('Tab strip') +
+              g.spec(
+                g.flow(
+                  [
+                    g.item(
+                      strip(ALBUM_TABS, 0),
+                      'phone · opened on Overview: more to the right',
+                    ),
+                    g.item(
+                      strip(ALBUM_TABS, 2, { center: true }),
+                      'phone · Similar, part-way: more on both sides',
+                    ),
+                    g.item(
+                      strip(ALBUM_TABS, 5),
+                      'phone · Edit selected: more to the left',
+                    ),
+                    g.item(
+                      strip(ARTIST_TABS, 4),
+                      'phone · artist, eight tabs, Appears in selected',
+                    ),
+                    g.item(
+                      strip(FILM_TABS, 0),
+                      'phone · film, every tab fits: no control',
+                    ),
+                  ],
+                  { top: true },
+                ),
+              ) +
+              g.rules([
+                '<b>For a row of tabs that may not fit</b> (<code>TabsList edges</code>, <code>ds-tabstrip</code>): the tabs of every detail drawer, sheet and page. The row keeps the item’s tab order and scrolls sideways; swiping still works.',
+                '<b>An edge control on each side that has tabs out of view,</b> and none when every tab fits. Pressing it scrolls the row three quarters of its width that way. It is a ghost icon button with a chevron, 40px wide on a phone and 32px elsewhere, with the pinned table column’s edge shadow.',
+                '<b>The selected tab is brought into view</b> when the detail opens, when the tab changes by a link, Back or Forward, and when you return to the detail. Scroll padding keeps a selected or focused tab clear of a control.',
+                '<b>Keyboard and screen readers use the tablist.</b> Tab reaches the selected tab; Left and Right move to the next tab and select it; Home and End go to the first and last. The edge controls are not Tab stops and are hidden from screen readers.',
+                '<b>Never</b> put another tab, a count or an action in a control’s place, move tabs into a menu, or shorten the gaps to make a row fit.',
+              ]),
           },
           {
             id: 'workspace-tabs',
@@ -1530,7 +1664,71 @@
               g.note(
                 'Replaces',
                 'five table implementations with header heights of 24, 32, 34 and 35px and row heights of 28, 32 and 36px; numbers left-aligned in some and right-aligned in others; two sort-header designs.',
-              ),
+              ) +
+              g.sub('A row that needs attention') +
+              g.spec(
+                `<div class="ds-table-wrap">${table(
+                  [
+                    {
+                      h: 'Provider',
+                      w: 240,
+                      c: (r) =>
+                        `<span class="ds-cell-id">${mark(r.p, { hidden: true })}${D.cellTwo(D.PROVIDERS[r.p].name, r.sub, { tone: r.tone })}${r.fix ? D.cellFix(r.fix) : ''}</span>`,
+                    },
+                    {
+                      h: 'Connection',
+                      w: 128,
+                      c: (r) => status(r.conn[0], r.conn[1]),
+                    },
+                    {
+                      h: 'Queue',
+                      w: 196,
+                      c: (r) => status(r.queue[0], r.queue[1]),
+                    },
+                    { h: '', w: 120, end: true, c: () => '' },
+                  ],
+                  [
+                    {
+                      p: 'discogs',
+                      sub: 'Access denied · 2 held',
+                      tone: 'danger',
+                      fix: 'Add key',
+                      conn: ['attention', 'Needs key'],
+                      queue: ['attention', 'Stopped · access denied'],
+                    },
+                    {
+                      p: 'musicbrainz',
+                      sub: 'Cooldown · 16 held',
+                      tone: 'attention',
+                      fix: 'Clear cooldown',
+                      conn: ['never', 'Not required'],
+                      queue: ['waiting', 'Waiting until 14:20'],
+                    },
+                    {
+                      p: 'lastfm',
+                      sub: '2 failed jobs',
+                      tone: 'danger',
+                      fix: 'Show jobs',
+                      conn: ['done', 'Connected'],
+                      queue: ['done', 'Idle'],
+                    },
+                    {
+                      p: 'spotify',
+                      sub: 'Playback, library and playlists',
+                      conn: ['done', 'Connected'],
+                      queue: ['done', 'Idle'],
+                    },
+                  ],
+                  { layout: 'fixed', rows: 'two', label: 'Providers' },
+                )}</div>`,
+                { flush: true },
+              ) +
+              g.rules([
+                '<b>A row that needs attention</b> says why on its second line, in place of its description (<code>ds-cell-sub</code> with <code>data-tone</code>), and ends its identity cell with its one fix (<code>ds-cell-fix</code>, an extra-small button). Rows that need nothing keep their description and no fix.',
+                '<b>Tone by kind.</b> Danger for a missing key or sign-in, a stopped queue and failed jobs; attention for a held queue (paused, cooling down, budget used). The reason names the problem, then how many jobs a held queue holds (<code>Cooldown · 16 held</code>), or how many failed when that is the only problem (<code>2 failed jobs</code>). The full reason is its tooltip.',
+                '<b>One fix per row:</b> Add key, Sign in, Clear cooldown, Resume or Show jobs, whichever clears the reason. On that row it leaves the Actions column, so a phone reaches it without scrolling sideways. Keyboard order follows: title, then fix.',
+                '<b>Never a notice per row.</b> Above such a table the page shows one neutral summary line and a Needs attention filter in the toolbar (<a class="g-link" href="screens-ops.html#providers">Providers</a>).',
+              ]),
           },
           {
             id: 'summary-rows',
@@ -1789,11 +1987,11 @@
                 'In Add to playlist, show the current playlist before recent destinations when it accepts the selection. Search still covers eligible destinations.',
               ]) +
               g.sub('Album · Lists') +
-              `<div class="g-cols"><div>${g.spec(simLists())}</div><div>${g.spec(simListEvidence)}<p class="ds-muted">The shared lists’ evidence, opened from the pill’s source action</p></div></div>` +
+              `<div class="g-cols"><div>${g.spec(simLists())}</div><div>${g.spec(simListEvidence)}<p class="ds-muted">The shared lists’ evidence, opened from the pill</p></div></div>` +
               g.rules([
                 '<b>An album chooses its source</b> with a TIDAL / Lists segmented switch (Similar albums from), placed as a track’s: after the count and before the refresh button, or alone above a state. It starts on TIDAL when the album is matched on TIDAL, otherwise on Lists, and shows also when the album has no TIDAL match. Switching clears the list’s settings from the URL.',
                 '<b>Lists</b> uses the album rows, views and count line: <code>3 from lists · 1 in library · 1 on Spotify</code>. Every title opens its album, in or outside the library. An album outside the library says Outside library and has Add to library and Add to playlist… in its More; it plays and links to Spotify when its Spotify album is known.',
-                '<b>Shared lists</b> take the genres’ place: one pill, <code>3 shared lists</code>, whose source action opens the evidence. It shows the calculation, shared weight ÷ √ own weight = score, then the shared lists heaviest first, each opening its collection with its provider, album count and weight. A second list of one family is marked counted once. It shows the 20 heaviest lists and ends with one help line, <code>121 more not shown</code>, when the album shares more; the pill counts them all. Table shows the pill in a Shared lists column in place of Genres.',
+                '<b>Shared lists</b> take the genres’ place: one pill, <code>3 shared lists</code>, the whole of which opens the evidence (see <a href="#pill">Pill</a>). It shows the calculation, shared weight ÷ √ own weight = score, then the shared lists heaviest first, each opening its collection with its provider, album count and weight. A second list of one family is marked counted once. It shows the 20 heaviest lists and ends with one help line, <code>121 more not shown</code>, when the album shares more; the pill counts them all. Table shows the pill in a Shared lists column in place of Genres.',
                 '<b>Rank again</b> is the refresh button, with the date of the last ranking in its title. A list never ranked, or ranked before the list weights changed, is ranked when Lists opens and shows Loading meanwhile; a failed ranking shows its error and Rank again.',
               ]) +
               g.sub('States') +
@@ -1870,7 +2068,88 @@
               g.note(
                 'Replaces',
                 'six or seven brand-coloured badges on every film card, and a strip of provider icons with scores under only some of them on album cards.',
-              ),
+              ) +
+              g.sub('A score that opens its field') +
+              g.spec(
+                g.flow(
+                  [
+                    g.item(
+                      `<div class="ds-table-wrap" style="width:min(420px, calc(100vw - 80px))">${table(
+                        [
+                          { h: 'Title', c: (r) => D.link(r.title) },
+                          ...[
+                            ['IMDb', 'imdb', 'IMDb rating'],
+                            ['Metacritic', 'mc', 'Metascore'],
+                            ['RT', 'rt', 'Rotten Tomatoes'],
+                          ].map(([h, key, label]) => ({
+                            h,
+                            end: true,
+                            w: 84,
+                            c: (r, i) =>
+                              D.mono(r[key], {
+                                opens: D.opensField(label, r[key]),
+                                state:
+                                  i === 1 && key === 'imdb'
+                                    ? 'hover'
+                                    : undefined,
+                              }),
+                          })),
+                        ],
+                        F.slice(0, 4).map((f, i) =>
+                          i === 2 ? { ...f, mc: null } : f,
+                        ),
+                        { label: 'Films' },
+                      )}</div>`,
+                      'table cells · one missing score · the second under the pointer',
+                    ),
+                    g.item(
+                      fixed(
+                        card(A[0], {
+                          meta: [
+                            `<span>${A[0].year}</span>`,
+                            rating('RYM', A[0].rym, {
+                              opens: D.opensField('RYM rating', A[0].rym),
+                            }),
+                          ],
+                        }),
+                        164,
+                      ),
+                      'card',
+                    ),
+                    g.item(
+                      fixed(
+                        card(A[1], {
+                          meta: [
+                            `<span>${A[1].year}</span>`,
+                            rating('RYM', A[1].rym, {
+                              opens: D.opensField('RYM rating', A[1].rym),
+                              state: 'hover',
+                            }),
+                          ],
+                        }),
+                        164,
+                      ),
+                      'card · under the pointer',
+                    ),
+                    g.item(
+                      D.mono('3.71', {
+                        opens: D.opensField('RYM rating', '3.71'),
+                      }).replace(
+                        '<button ',
+                        '<button style="outline:2px solid var(--ds-accent);outline-offset:1px" ',
+                      ),
+                      'keyboard focus',
+                    ),
+                  ],
+                  { top: true },
+                ),
+              ) +
+              g.rules([
+                '<b>A provider score in Browse opens its field</b> (<code>RatingButton</code>, <code>ds-rating-button</code>): in a table cell and as the rating on a card. One click, tap or Enter opens the item’s detail over Browse on Overview, with All fields open at that rating’s row, the row marked with the selected row look and scrolled into view. Closing the detail leaves the query, the row and the scroll position as they were.',
+                '<b>The score keeps its look:</b> mono figures, right-aligned in a column. The button adds the ghost extra-small button’s chip on hover and the focus ring; in a cell it reaches into the end padding so the digits stay on the column’s line. It is 24px tall, as the row’s other controls.',
+                '<b>One Tab stop per score,</b> in column order. Name it with the rating and what it opens, such as “RYM rating: 3.71 out of 5. 4,218 votes. Opens its field evidence.”',
+                '<b>A missing score stays an inert dash.</b> A score never plays the item, and a column of scores never gets an info icon.',
+              ]),
           },
           {
             id: 'ratings-explorer',
@@ -2496,6 +2775,31 @@
               g.spec(
                 `<div style="width:343px;background:var(--ds-page);padding:4px 0 4px 8px;display:flex;align-items:center;gap:4px">${D.select(['Albums', 'Tracks', 'Films'], { label: 'Library' }).replace('ds-select', 'ds-select ds-library')}${D.select(['Browse', 'Ratings'], { label: 'Page' })}<span style="flex:1"></span>${btn('', { icon: 'refresh', variant: 'ghost', aria: 'Refresh' })}${btn('', { icon: 'user', variant: 'ghost', aria: 'Account' })}</div><div class="g-cap">Phone: the top row on Albums and Films Browse and Ratings</div>`,
               ) +
+              g.spec(
+                `<div class="g-stack">${[
+                  [
+                    { activity: [2, 'attention', '2 active'] },
+                    'Phone tab bar: Activity beside System while jobs run or wait',
+                  ],
+                  [
+                    { activity: [3, 'danger', '1 active, 3 issues'] },
+                    'Jobs need attention: the count in the danger tone',
+                  ],
+                  [{}, 'Nothing running or failed: no Activity button'],
+                ]
+                  .map(
+                    ([o, cap]) =>
+                      `<div><div style="width:min(359px, calc(100vw - 80px))">${D.tabBar(
+                        [
+                          ['Browse', 'grid'],
+                          ['Playlists', 'listMusic'],
+                          ['Imports', 'download'],
+                        ],
+                        { current: 'Browse', ...o },
+                      )}</div><div class="g-cap">${cap}</div></div>`,
+                  )
+                  .join('')}</div>`,
+              ) +
               g.sub('The view in the rail') +
               `<div class="g-cols">${[
                 [
@@ -2543,7 +2847,7 @@
                 { style: 'overflow-x:auto' },
               ) +
               g.rules([
-                "<b>Rail.</b> Each library's items end with one <b>System</b> item, the same in every library. It carries the job activity count when something is running, waiting or failed, so that state is visible from every page. On a phone the count sits on the corner of the tab's icon, also when a bar of one or two tabs makes the tab wide, and opens Activity above the tab bar.",
+                "<b>Rail.</b> Each library's items end with one <b>System</b> item, the same in every library. It carries the job activity count when something is running, waiting or failed, so that state is visible from every page. On a phone the count leaves the tab: Activity is its own 40px square button beside System, holding the count (<code>ds-nav-activity</code>), and opens Activity above the tab bar; the whole System tab opens System. With nothing running, waiting or failed there is no count and no button, and System is one tab. The tabs give up the button's width between them.",
                 '<b>Section navigation</b> (<code>SectionSidebar</code>) sits in the rail under the main navigation as second-level items, and above the page as tabs on a phone. On a System page the System tabs follow System: Jobs, Providers, Metadata, Matches, History, Tags. Providers counts the providers that need a look. A section inside another, such as Tags, puts its own items under a rail label with its name, and a second tab row on a phone.',
                 '<b>Second-level pages.</b> A page that belongs under another, such as Ratings under Browse in Films and Albums, follows it as a level-2 item (<code>data-level="2"</code>): 28px high, regular weight and no icon. The icon keeps its room, so the label lines up with its parent’s. It is current on its own page, and its parent is then not current.',
                 '<b>On a phone</b> the bottom tab bar lists no second-level items. On Browse and Ratings a <b>Page</b> select sits beside the library select. For Tracks Browse it contains Browse alone.',
@@ -2606,6 +2910,20 @@
               ]),
           },
         ],
+      })
+
+      /* Lay the centred tab strips out as after a swipe: the selected tab in
+         the middle of the row, once the fonts have loaded. */
+      document.fonts.ready.then(() => {
+        document
+          .querySelectorAll('[data-g-center] .ds-tabs')
+          .forEach((list) => {
+            const tab = list.querySelector('[aria-selected="true"]')
+            const row = list.getBoundingClientRect()
+            const item = tab.getBoundingClientRect()
+            list.scrollLeft +=
+              item.left + item.width / 2 - (row.left + row.width / 2)
+          })
       })
     </script>
   </body>

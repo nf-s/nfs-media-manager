@@ -230,6 +230,37 @@
   background: var(--ds-danger-bg);
   border-color: var(--ds-line);
 }
+/* Touch target: a control drawn smaller than a finger (data-hit="touch"),
+   such as an evidence pill or a 24px evidence button. On a phone its
+   pressable area reaches the touch size, centred on it; nothing is drawn and
+   the layout does not move. The area may reach over text around it that
+   opens nothing. */
+[data-touch] [data-hit='touch'] {
+  position: relative;
+}
+[data-touch] [data-hit='touch']::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: max(100%, var(--ds-h-touch));
+  height: max(100%, var(--ds-h-touch));
+  transform: translate(-50%, -50%);
+}
+@media (max-width: 700px) {
+  [data-hit='touch'] {
+    position: relative;
+  }
+  [data-hit='touch']::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, var(--ds-h-touch));
+    height: max(100%, var(--ds-h-touch));
+    transform: translate(-50%, -50%);
+  }
+}
 
 /* 3 Play control ---------------------------------------------------------
    One component, three placements. Order is always Play, Queue, More, then
@@ -325,6 +356,25 @@
 @media (hover: none) {
   .ds-play[data-place='tile'] {
     opacity: 1;
+  }
+}
+/* Touch size of the tile group (data-size="touch"): 40px buttons on a
+   phone, for cards at the Standard and Roomy grid sizes. Wider screens keep
+   the pointer size. The badge clearance above follows the button size. */
+[data-touch] .ds-play[data-place='tile'][data-size='touch'] {
+  --ds-h-tile: var(--ds-h-touch);
+}
+[data-touch] .ds-play[data-place='tile'][data-size='touch'] > :is(button, a) {
+  width: var(--ds-h-tile);
+  height: var(--ds-h-tile);
+}
+@media (max-width: 700px) {
+  .ds-play[data-place='tile'][data-size='touch'] {
+    --ds-h-tile: var(--ds-h-touch);
+  }
+  .ds-play[data-place='tile'][data-size='touch'] > :is(button, a) {
+    width: var(--ds-h-tile);
+    height: var(--ds-h-tile);
   }
 }
 
@@ -697,6 +747,66 @@ a:focus-visible > .ds-logo[data-none] {
 }
 .ds-tabpanel:focus-visible {
   outline: none;
+}
+/* Tab strip: a row of tabs that may not fit. An edge control is drawn on
+   each side that has tabs out of view (data-more-start, data-more-end) and
+   scrolls the row that way. The controls are for pointer and touch only:
+   the tablist itself reaches every tab. Scroll padding keeps a selected or
+   focused tab clear of a control. */
+.ds-tabstrip {
+  position: relative;
+  min-width: 0;
+}
+.ds-tabstrip > .ds-tabs {
+  scroll-padding-inline: var(--ds-h-md);
+}
+.ds-tabstrip > .ds-btn.ds-tabstrip-edge {
+  position: absolute;
+  top: 0;
+  bottom: 1px;
+  z-index: 1;
+  display: none;
+  width: var(--ds-h-md);
+  height: auto;
+  border-radius: 0;
+  background: var(--ds-surface);
+}
+.ds-tabstrip > .ds-btn.ds-tabstrip-edge:hover {
+  background: var(--ds-hover);
+}
+.ds-tabstrip-edge::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  box-shadow: var(--ds-shadow-edge);
+  pointer-events: none;
+}
+.ds-tabstrip-edge[data-side='start'] {
+  left: 0;
+}
+.ds-tabstrip-edge[data-side='end'] {
+  right: 0;
+}
+.ds-tabstrip-edge[data-side='end']::before {
+  transform: scaleX(-1);
+}
+.ds-tabstrip[data-more-start] > .ds-tabstrip-edge[data-side='start'],
+.ds-tabstrip[data-more-end] > .ds-tabstrip-edge[data-side='end'] {
+  display: inline-flex;
+}
+[data-touch] .ds-tabstrip > .ds-tabs {
+  scroll-padding-inline: var(--ds-h-touch);
+}
+[data-touch] .ds-tabstrip > .ds-btn.ds-tabstrip-edge {
+  width: var(--ds-h-touch);
+}
+@media (max-width: 700px) {
+  .ds-tabstrip > .ds-tabs {
+    scroll-padding-inline: var(--ds-h-touch);
+  }
+  .ds-tabstrip > .ds-btn.ds-tabstrip-edge {
+    width: var(--ds-h-touch);
+  }
 }
 
 .ds-workspace-tabs,
@@ -1266,6 +1376,18 @@ a:focus-visible > .ds-logo[data-none] {
   font-size: var(--ds-text-sm);
   text-overflow: ellipsis;
 }
+/* A row that needs attention: its reason replaces the second line, in the
+   tone of the problem, and its one fix ends the identity cell */
+.ds-cell-sub[data-tone='danger'] {
+  color: var(--ds-danger);
+}
+.ds-cell-sub[data-tone='attention'] {
+  color: var(--ds-attention);
+}
+.ds-cell-id > .ds-cell-fix {
+  flex: none;
+  margin-left: auto;
+}
 /* Group heading row: provider groups, job batches */
 .ds-table tbody tr[data-group] {
   background: var(--ds-sunken);
@@ -1778,6 +1900,40 @@ a:focus-visible > .ds-logo[data-none] {
 .ds-rating[data-sorted] {
   color: var(--ds-ink);
   font-weight: 600;
+}
+/* Rating button: a score that opens the field it comes from. The ghost xs
+   button's look around the score as it shows without the button (the mono
+   value in a table cell, a .ds-rating on a card), pulled into the cell's end
+   padding so the digits stay on the column's alignment line. */
+.ds-rating-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: var(--ds-h-xs);
+  margin-right: calc(var(--ds-3) * -1);
+  padding: 0 var(--ds-3);
+  border: 0;
+  border-radius: var(--ds-r-xs);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-decoration: none;
+  vertical-align: middle;
+  cursor: pointer;
+}
+.ds-rating-button:hover,
+.ds-rating-button[data-state='hover'] {
+  background: var(--ds-chip);
+  color: var(--ds-ink);
+  text-decoration: none;
+}
+/* On a card the meta line clips what passes its edges, so the button keeps
+   its padding inside the line and draws its focus ring inside its box. */
+.ds-card-meta > .ds-rating-button {
+  margin-right: 0;
+}
+.ds-card-meta > .ds-rating-button:focus-visible {
+  outline-offset: calc(var(--ds-1) * -1);
 }
 .ds-ratings {
   display: flex;
@@ -2661,6 +2817,13 @@ a:focus-visible > .ds-logo[data-none] {
   margin: var(--ds-6) 0 0;
   background: var(--ds-surface);
 }
+.ds-inspector-body > .ds-tabstrip {
+  position: sticky;
+  top: calc(var(--ds-6) * -1);
+  z-index: 3;
+  margin: var(--ds-6) 0 0;
+  background: var(--ds-surface);
+}
 /* The detail header: small artwork beside the text, then one action row
    across the whole header. --ds-detail-art is the artwork's width: 72px in
    the drawer, 96px on a standalone page and 56px on a phone. */
@@ -2861,6 +3024,26 @@ a:focus-visible > .ds-logo[data-none] {
 /* Its icon's room stays empty, so its label lines up with the item above */
 .ds-nav-item[data-level='2'] > .ds-i {
   visibility: hidden;
+}
+/* Job activity in the phone tab bar: its own square beside System, at the
+   touch size, holding the count; the whole System tab opens System. With
+   no count it is not shown. Wider screens keep the count on the System
+   item. */
+[data-touch] .ds-btn.ds-nav-activity {
+  flex: none;
+  width: var(--ds-h-touch);
+  height: var(--ds-h-touch);
+  padding: 0;
+  border: 0;
+}
+@media (max-width: 700px) {
+  .ds-btn.ds-nav-activity {
+    flex: none;
+    width: var(--ds-h-touch);
+    height: var(--ds-h-touch);
+    padding: 0;
+    border: 0;
+  }
 }
 .ds-rail-label {
   padding: var(--ds-6) var(--ds-4) var(--ds-2);

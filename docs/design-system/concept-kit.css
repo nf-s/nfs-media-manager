@@ -1,6 +1,7 @@
-/* Shared by the concept-*.html pages while they are pending decisions.
-   Deleted with them. Layout of the comparison frames and of the app's phone
-   shell only; every visual comes from tokens.css and components.css. */
+/* Shared by the concept-*.html pages and the accepted-*.html pages (accepted
+   designs not yet applied). Deleted with the last of them. Layout of the
+   comparison frames and of the app's phone shell only; every visual comes
+   from tokens.css and components.css. */
 
 /* A frame is the same page loaded in an iframe at a fixed viewport, so the
    phone rules of components.css apply at 375px whatever the reader's screen. */

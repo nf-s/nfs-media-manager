@@ -35,15 +35,43 @@
         PLAYLISTS: PL,
       } = D.data
 
+      /* A provider score in Browse opens its field: the card's rating and
+         the score columns of Albums and Films Table */
       const albumCard = (a, o = {}) =>
         card(a, {
-          meta: [`<span>${a.year}</span>`, rating('RYM', a.rym)],
+          meta: [
+            `<span>${a.year}</span>`,
+            rating('RYM', a.rym, {
+              opens: D.opensField('RYM rating', a.rym),
+            }),
+          ],
           ...o,
         })
       const filmCard = (f, o = {}) =>
         card(f, {
-          meta: [`<span>${f.year}</span>`, rating('IMDb', f.imdb)],
+          meta: [
+            `<span>${f.year}</span>`,
+            rating('IMDb', f.imdb, {
+              opens: D.opensField('IMDb rating', f.imdb),
+            }),
+          ],
           ...o,
+        })
+      const SCORE_COLUMNS = {
+        RYM: ['rym', 'RYM rating'],
+        IMDb: ['imdb', 'IMDb rating'],
+        Metacritic: ['mc', 'Metascore'],
+        RT: ['rt', 'Rotten Tomatoes'],
+      }
+      const scoreButtons = (cols) =>
+        cols.map((col) => {
+          const score = SCORE_COLUMNS[col.h]
+          if (!score) return col
+          const [key, label] = score
+          return {
+            ...col,
+            c: (r) => D.mono(r[key], { opens: D.opensField(label, r[key]) }),
+          }
         })
       const artistCard = (a) =>
         card(a, {
@@ -132,18 +160,16 @@
         ],
       ])
       const phoneNow = `<div class="g-phone-now">${D.artBox(A[0])}<div class="ds-row-main"><span class="ds-row-title">Sodium Glow</span><span class="ds-row-by">Mira Kestrel · Kitchen</span></div><span class="ds-actions ds-toolbar-end">${btn('', { icon: 'pause', variant: 'ghost', aria: 'Pause' })}${btn('', { icon: 'next', variant: 'ghost', aria: 'Next' })}</span></div>`
-      const phoneTabs = `<div class="g-phone-tabs">${[
-        ['disc', 'Albums', true],
-        ['music', 'Tracks'],
-        ['user', 'Artists'],
-        ['film', 'Films'],
-        ['more', 'More'],
-      ]
-        .map(
-          ([ic, label, on]) =>
-            `<span${on ? ' aria-current="page"' : ''}>${icon(ic)}${label}</span>`,
-        )
-        .join('')}</div>`
+      /* The tab bar: Albums' pages, then System with Activity beside it
+         while jobs run */
+      const phoneTabs = D.tabBar(
+        [
+          ['Browse', 'grid'],
+          ['Playlists', 'listMusic'],
+          ['Imports', 'download'],
+        ],
+        { current: 'Browse', activity: [2, 'attention', '2 active'] },
+      )
       const phone = (body) =>
         `<div class="g-phone">${body}${phoneNow}${phoneTabs}</div>`
 
@@ -322,7 +348,7 @@
                   count: '128 albums',
                 }) +
                   `<div class="ds-table-wrap">${table(
-                    withSelect(D.COLS.albums, (r, i) => i === 2),
+                    withSelect(scoreButtons(D.COLS.albums), (r, i) => i === 2),
                     A.slice(0, 8),
                     {
                       row: (r, i) => ({
@@ -337,6 +363,7 @@
                 '<b>RYM appears once.</b> Today it is a column and also part of the Providers column, which is cut off at the panel edge. The Providers column is removed; match state belongs in Sources and in the Metadata page.',
                 '<b>Tags are the last column</b> and absorb spare width. Two pills and a count, never a cut pill.',
                 '<b>Scrolling sideways</b> keeps the checkbox and title in place.',
+                '<b>A score opens its field</b> in the item’s detail over Browse, on a card and in a score column; a missing score stays a dash. See <a class="g-link" href="components.html#rating">Rating</a>.',
               ]),
           },
           {
@@ -472,9 +499,9 @@
                 `<div class="ds-table-wrap">${table(
                   [
                     { ...D.COLS.films[0], sticky: 0, edge: true },
-                    ...D.COLS.films.slice(1),
+                    ...scoreButtons(D.COLS.films.slice(1)),
                   ],
-                  F,
+                  F.map((f, i) => (i === 2 ? { ...f, mc: null } : f)),
                 )}</div>`,
               )}</div>` +
               g.rules([
@@ -885,9 +912,20 @@
             id: 'phone',
             title: 'Phone',
             body:
-              `<p>At 375px the album grid used to show five columns of thumbnails with the play circles covering most of each one. It now starts compact with three columns, a persistent mini player and bottom navigation.</p>` +
+              `<p>At 375px the album grid used to show five columns of thumbnails with the play circles covering most of each one. It now shows two columns at Standard, with the play group at the touch size, or three at Compact, then a persistent mini player and the tab bar.</p>` +
               g.flow(
                 [
+                  g.item(
+                    phone(
+                      `${phoneBar(0)}<div class="g-phone-scroll" data-touch><div class="ds-grid" style="--ds-card-min:164px;grid-template-columns:repeat(2, minmax(0, 1fr))">${A.slice(
+                        0,
+                        6,
+                      )
+                        .map((a) => albumCard(a, { playSize: 'touch' }))
+                        .join('')}</div></div>`,
+                    ),
+                    'Grid at Standard: two columns, touch-size play group',
+                  ),
                   g.item(
                     phone(
                       `${phoneBar(0)}<div class="g-phone-scroll" data-touch><div class="ds-grid" style="--ds-card-min:96px">${A.slice(
@@ -897,7 +935,7 @@
                         .map((a) => albumCard(a))
                         .join('')}</div></div>`,
                     ),
-                    'Grid: compact by default, three columns, play group always visible',
+                    'Grid at Compact: three columns, the 24px play group',
                   ),
                   g.item(
                     phone(
@@ -921,7 +959,7 @@
                           play: D.play('header'),
                           links: D.logoLinks(['spotify', 'lastfm', 'discogs']),
                         },
-                      )}${D.tabs(['Overview', 'Listening', 'Sources'], 0).replace('class="ds-tabs"', 'class="ds-tabs" style="margin-top:12px"')}${D.section(
+                      )}${D.tabs(['Overview', 'Appears in', 'Similar', 'Listening', 'Sources', 'Edit'], 0, { edges: true, label: 'Album details' }).replace('class="ds-tabstrip"', 'class="ds-tabstrip" style="margin-top:12px"')}${D.section(
                         'Tracks',
                         table(
                           D.COLS.albumTracks.slice(0, 3),
@@ -937,6 +975,8 @@
               ) +
               g.rules([
                 '<b>Controls are 40px tall</b> on touch; type sizes do not change.',
+                '<b>Grid sizes on a phone.</b> Standard and Roomy keep at least two columns, and their cards draw the play group at the <a class="g-link" href="components.html#play">touch size</a>: at 375px covers are 168px (160px at 360px). Compact keeps three columns of 106px covers with the 24px group.',
+                '<b>The tab bar</b> ends with System and, while jobs run, wait or fail, the Activity button with its count beside it (<a class="g-link" href="components.html#shell">Rail and player dock</a>).',
                 '<b>A detail’s More</b> is in the drawer bar, not the header. A header with no other action has no action row.',
                 '<b>Search shares the first toolbar line with any leading actions.</b> The sort picker, direction, view switch and short Filters button wrap below. The sort picker takes the remaining width. The count follows them, on that line when it fits and on its own when it does not. Grid size is in the Filters drawer.',
                 '<b>Tables scroll sideways as a whole.</b> No column stays in place, so the title column never covers the others, and no column is wider than two thirds of the screen, so part of the next one always shows.',

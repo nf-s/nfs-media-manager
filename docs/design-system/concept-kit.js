@@ -1,5 +1,5 @@
-/* Shared by the concept-*.html pages while they are pending decisions.
-   Deleted with them.
+/* Shared by the concept-*.html pages and the accepted-*.html pages (accepted
+   designs not yet applied). Deleted with the last of them.
 
    CK.frame(id, kind, html, caption) registers one screen and returns a figure
    holding an iframe of this same page with ?frame=<id>. The iframe has a real
@@ -17,7 +17,8 @@ window.CK = (() => {
   const file = location.pathname.split('/').pop()
 
   /* o.w, o.h: another viewport, such as [360, 740] or a taller desktop.
-     caption: plain text or markup; lead with <b>Now</b> or <b>Concept A</b>. */
+     caption: plain text or markup; lead with <b>Now</b>, <b>Concept A</b>
+     or <b>Accepted</b>. */
   function figure(id, kind, w, h, caption) {
     const src = `${file}?frame=${encodeURIComponent(id)}`
     return `<figure class="c-figure" data-kind="${kind}" style="--c-w:${w}px;--c-h:${h}px;--c-box-w:${w}px;--c-box-h:${h}px" data-w="${w}" data-h="${h}"><div class="c-scroll-x"><div class="c-box"><iframe src="${src}" title="${D.esc(id)}"></iframe></div></div><figcaption><span>${caption} · ${w}px</span><a href="${src}" target="_blank" rel="noopener">Open alone</a></figcaption></figure>`
@@ -126,10 +127,11 @@ window.CK = (() => {
   function start(options) {
     const id = new URLSearchParams(location.search).get('frame')
     if (id === null) {
-      D.page({
-        ...options,
-        lede: `${options.lede} <a href="concept-index.html">All concepts</a>`,
-      })
+      /* Only a concept page links back to the list of concepts */
+      const back = file.startsWith('concept-')
+        ? ' <a href="concept-index.html">All concepts</a>'
+        : ''
+      D.page({ ...options, lede: `${options.lede}${back}` })
       fit()
       window.addEventListener('resize', fit)
       return

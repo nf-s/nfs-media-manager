@@ -58,6 +58,8 @@
       const inspectorFrame = (html, height) =>
         `<div class="g-inspector" style="--g-h:${height || 760}px">${html}</div>`
       const linkBtn = (label) => btn(label, { variant: 'link' })
+      /* Every detail's tabs are a tab strip */
+      const inspector = (o) => D.inspector({ ...o, edges: true })
 
       /* Headers */
       const addToPlaylist = btn('Add to playlist', { icon: 'plus', size: 'md' })
@@ -248,7 +250,7 @@
         })
 
       const albumInspector = (tab, body) =>
-        D.inspector({
+        inspector({
           crumbs: ['Albums', 'Harbour Lights'],
           head: albumHead,
           tabs: [
@@ -546,7 +548,7 @@
         'Coverage',
         'Sources',
       ]
-      const artistAlbums = D.inspector({
+      const artistAlbums = inspector({
         crumbs: ['Artists', 'Mira Kestrel'],
         head: artistHead,
         tabs: artistTabs,
@@ -582,7 +584,7 @@
               .join('')}</div>`,
         ),
       })
-      const artistTracks = D.inspector({
+      const artistTracks = inspector({
         crumbs: ['Artists', 'Mira Kestrel'],
         head: artistHead,
         tabs: artistTabs,
@@ -763,7 +765,7 @@
           `<p class="ds-muted" style="margin:0 0 8px">Looking up uses Soundcharts credits.</p>${btn('Look up public playlists', { size: 'md' })}`,
         )
       const albumAppearsInspector = albumInspector(1, albumAppears)
-      const trackAppearsInspector = D.inspector({
+      const trackAppearsInspector = inspector({
         crumbs: ['Tracks', 'Harbour Lights'],
         head: trackHead,
         tabs: ['Overview', 'Appears in', 'Similar', 'Sources'],
@@ -826,7 +828,7 @@
           aside: `<span class="ds-actions">${D.select(['Daily', 'Off', 'Every hour', 'Every 3 hours', 'Every 6 hours', 'Weekly'], { label: 'Schedule' })}${D.select(['Skip duplicates', 'Add again', 'Ask each time'], { label: 'Duplicates' })}${btn('Sync now')}</span>`,
         },
       )
-      const playlistTracks = D.inspector({
+      const playlistTracks = inspector({
         crumbs: ['Playlists', PL[0].title],
         head: playlistHead,
         tabs: ['Overview', 'Explore', 'Listening', 'Coverage', 'Sources'],
@@ -877,7 +879,7 @@
       })
 
       /* A playlist made in the app: its entries in position order */
-      const libraryPlaylist = D.inspector({
+      const libraryPlaylist = inspector({
         crumbs: ['Playlists', 'Night bus'],
         head: D.detailHead({
           item: { kind: 'playlist', art: null, title: 'Night bus' },
@@ -954,7 +956,7 @@
           rows,
         )}</div>`
       const seriesFacts = (rows) => section('Series', kv(rows))
-      const albumSeries = D.inspector({
+      const albumSeries = inspector({
         crumbs: ['Collections', 'Harbour Lights Sessions'],
         head: D.detailHead({
           item: {
@@ -1035,7 +1037,7 @@
             { flush: true },
           ),
       })
-      const trackSeries = D.inspector({
+      const trackSeries = inspector({
         crumbs: ['Collections', 'Night Ferry Covers'],
         head: D.detailHead({
           item: { kind: 'collection', art: null, title: 'Night Ferry Covers' },
@@ -1080,6 +1082,122 @@
             { flush: true },
           ),
       })
+
+      /* The detail sheet on a phone, over Browse: the bar with the title,
+         More and Close, then the header, the tab strip and the panel */
+      const phoneSheet = (title, head, tabsHtml, panel) =>
+        `<div class="g-phone" data-touch><div class="g-phone-scroll"><div class="ds-grid">${A.slice(
+          0,
+          6,
+        )
+          .map((a) =>
+            card(a, {
+              meta: [`<span>${a.year}</span>`, rating('RYM', a.rym)],
+            }),
+          )
+          .join(
+            '',
+          )}</div></div><div class="g-phone-scrim"></div><aside class="ds-inspector g-phone-sheet" aria-label="${title}"><div class="ds-inspector-bar"><div class="ds-crumbs"><b>${title}</b></div>${btn('', { icon: 'more', variant: 'ghost', aria: 'More actions', title: 'More actions' })}${btn('', { icon: 'x', variant: 'ghost', aria: 'Close' })}</div><div class="ds-inspector-body">${head}${tabsHtml}${panel}</div></aside></div>`
+      const ALBUM_TABS = [
+        'Overview',
+        'Appears in',
+        'Similar',
+        'Listening',
+        'Sources',
+        'Edit',
+      ]
+      const ARTIST_TABS = [
+        'Overview',
+        ['Albums', 3],
+        ['Tracks', 31],
+        ['Mixes', 2],
+        'Appears in',
+        'Listening',
+        'Coverage',
+        'Sources',
+      ]
+      const albumPhoneHead = D.detailHead({
+        item: A[0],
+        kind: 'Album',
+        by: 'by <a href="#">Mira Kestrel</a>',
+        facts: ['8 Mar 2019', '11 tracks', '42:18'],
+        figures: [
+          { text: '412 scrobbles', link: true },
+          'Last played 9 Nov 2026',
+        ],
+        play: D.play('header'),
+        actions: addToPlaylist,
+      })
+      const artistPhoneHead = D.detailHead({
+        item: AR[0],
+        kind: 'Artist',
+        scrollFactsLabel: 'Artist facts',
+        facts: ['New Zealand', '3 albums', '31 tracks'],
+        figures: [{ text: '902 scrobbles', link: true }],
+      })
+      const phoneTracks = section(
+        'Tracks',
+        `<div class="ds-table-wrap">${table(D.COLS.albumTracks, AT.slice(0, 6))}</div>`,
+        { note: '11 · 42:18', flush: true },
+      )
+      const phoneField = (label, type, value = '') =>
+        `<label class="ds-field"><span class="ds-label">${label}</span><input class="ds-input" data-size="md" type="${type}" value="${D.esc(value)}" /></label>`
+      const phoneEdit = `<div class="g-stack" style="margin-top:16px">${[
+        phoneField('Title', 'text', 'Harbour Lights'),
+        phoneField('Original title', 'text'),
+        phoneField('Release date', 'date', '2019-03-08'),
+        phoneField('Duration (seconds)', 'number', '2538'),
+      ].join('')}</div>`
+      const phoneAppearsIn = section(
+        'Appears in',
+        `<div class="ds-table-wrap">${table(
+          [
+            {
+              h: 'Playlist',
+              c: (r) =>
+                `<a class="ds-cell-title" href="#">${D.esc(r.title)}</a>`,
+            },
+            { h: 'Tracks', end: true, w: 72, c: (r) => r.tracks },
+          ],
+          PL.slice(0, 4),
+        )}</div>`,
+        { flush: true },
+      )
+      const detailPhones = `<div class="g-scroll">${g.flow(
+        [
+          g.item(
+            phoneSheet(
+              'Harbour Lights',
+              albumPhoneHead,
+              D.tabs(ALBUM_TABS, 0, { edges: true, label: 'Album details' }),
+              phoneTracks,
+            ),
+            'Album, opened on Overview: the control on the right',
+          ),
+          g.item(
+            phoneSheet(
+              'Harbour Lights',
+              albumPhoneHead,
+              D.tabs(ALBUM_TABS, 5, { edges: true, label: 'Album details' }),
+              phoneEdit,
+            ),
+            'Edit selected, opened or returned to: the row at its end, the control on the left',
+          ),
+          g.item(
+            phoneSheet(
+              'Mira Kestrel',
+              artistPhoneHead,
+              D.tabs(ARTIST_TABS, 4, {
+                edges: true,
+                label: 'Artist details',
+              }),
+              phoneAppearsIn,
+            ),
+            'Artist, eight tabs: Appears in selected, clear of the control',
+          ),
+        ],
+        { top: true },
+      )}</div>`
 
       D.page({
         title: 'Detail screens',
@@ -1170,6 +1288,11 @@
                 '<b>Coverage is a tab for artists and playlists,</b> never a section of Overview.',
                 '<b>Sources is last,</b> before Edit. Every tab can be linked to directly.',
                 '<b>Tabs are underlined,</b> the same control the provider pages use.',
+              ]) +
+              g.sub('On a phone') +
+              detailPhones +
+              g.rules([
+                '<b>Tabs that do not fit stay in one row</b> in this order, in the tab strip: an edge control on the side with tabs out of view, none when every tab fits. The same applies to every drawer, sheet and page, and to a drawer narrowed to 360px. See <a class="g-link" href="components.html#tabs">Tabs and segmented control</a>.',
               ]),
           },
           {
@@ -1230,7 +1353,7 @@
             title: 'Track, artist and film',
             body:
               `<div class="g-inspectors">${inspectorFrame(
-                D.inspector({
+                inspector({
                   crumbs: ['Tracks', 'Harbour Lights'],
                   head: trackHead,
                   tabs: ['Overview', 'Appears in', 'Similar', 'Sources'],
@@ -1238,7 +1361,7 @@
                 }),
                 820,
               )}${inspectorFrame(
-                D.inspector({
+                inspector({
                   crumbs: ['Artists', 'Mira Kestrel'],
                   head: artistHead,
                   tabs: [
@@ -1254,7 +1377,7 @@
                 }),
                 820,
               )}${inspectorFrame(
-                D.inspector({
+                inspector({
                   crumbs: ['Films', 'The Quiet Meridian'],
                   head: filmHead,
                   tabs: ['Overview', 'Appears in', 'Sources', 'Edit'],

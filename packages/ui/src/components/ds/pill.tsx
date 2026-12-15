@@ -1,4 +1,9 @@
-import { Children, type HTMLAttributes, type ReactNode } from 'react'
+import {
+  Children,
+  type ButtonHTMLAttributes,
+  type HTMLAttributes,
+  type ReactNode,
+} from 'react'
 import { Slot } from '@radix-ui/react-slot'
 import { Globe2, X } from 'lucide-react'
 import { cn } from '../../lib/utils'
@@ -9,12 +14,15 @@ export type PillMode = 'any' | 'required' | 'exclude'
 /**
  * One pill shape for tags, filters and small labels. Pass `asChild` to make
  * a link or button the pill itself; wrap its text in `PillLabel` so a long
- * label shortens with an ellipsis.
+ * label shortens with an ellipsis. A pill whose whole label opens its
+ * evidence is a button with `hit="touch"`: on a phone its pressable area is
+ * 40px tall and its look does not change.
  */
 export function Pill({
   mode,
   tone,
   size,
+  hit,
   icon,
   removable = false,
   asChild = false,
@@ -25,6 +33,7 @@ export function Pill({
   mode?: PillMode
   tone?: 'attention' | 'outline'
   size?: 'md'
+  hit?: 'touch'
   icon?: ReactNode
   removable?: boolean
   asChild?: boolean
@@ -34,6 +43,7 @@ export function Pill({
     'data-mode': mode,
     'data-tone': tone,
     'data-size': size,
+    'data-hit': hit,
     ...props,
   }
   if (asChild) return <Slot {...shared}>{children}</Slot>
@@ -188,4 +198,22 @@ export function Rating({
       {value}
     </span>
   )
+}
+
+/**
+ * A score that opens the field it comes from, in the item's field evidence.
+ * It wraps the score as it shows without the button: the mono value in a
+ * table cell, or a `Rating` on a card. Pass `asChild` to make a link the
+ * button itself. Name it with the rating and what it opens, such as "RYM
+ * rating: 3.71 out of 5. 4,218 votes. Opens its field evidence." A missing
+ * score is never wrapped: it stays `EmptyValue`.
+ */
+export function RatingButton({
+  asChild = false,
+  className,
+  ...props
+}: ButtonHTMLAttributes<HTMLButtonElement> & { asChild?: boolean }) {
+  const shared = { className: cn('ds-rating-button', className), ...props }
+  if (asChild) return <Slot {...shared} />
+  return <button type="button" {...shared} />
 }

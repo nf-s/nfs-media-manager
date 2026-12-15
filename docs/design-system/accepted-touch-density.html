@@ -1,0 +1,472 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>
+      Accepted, not yet applied: touch targets and phone grid · Media Manager
+      design library
+    </title>
+    <link rel="icon" href="data:," />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      rel="stylesheet"
+      href="../../packages/ui/src/design-system/tokens.css"
+    />
+    <link
+      rel="stylesheet"
+      href="../../packages/ui/src/design-system/components.css"
+    />
+    <link rel="stylesheet" href="assets/gallery.css" />
+    <link rel="stylesheet" href="concept-kit.css" />
+    <!--
+      Styles for the frames only, tokens only. The x-accepted rules draw the
+      accepted design; the "What changes" table lists the real declarations
+      that apply it.
+    -->
+    <style>
+      /* Hit-area outlines drawn over a frame: the box a finger can press,
+         with its size. They mark the screens; they are not part of the design.
+         Red under 24px, amber 24 to 39px, slate at 40px or more. */
+      .x-hits {
+        position: fixed;
+        inset: 0;
+        z-index: 30;
+        pointer-events: none;
+      }
+      .x-hit {
+        position: absolute;
+        outline: 1px dashed var(--ds-attention-mark);
+        outline-offset: -1px;
+      }
+      .x-hit[data-band='small'] {
+        outline: 2px solid var(--ds-danger);
+        outline-offset: -2px;
+      }
+      .x-hit[data-band='touch'] {
+        outline-color: var(--ds-accent);
+      }
+      .x-hit-tag {
+        position: absolute;
+        padding: 0 var(--ds-1);
+        border-radius: var(--ds-r-xs);
+        background: var(--ds-surface);
+        box-shadow: 0 0 0 1px var(--ds-attention-mark);
+        color: var(--ds-ink);
+        font: 500 var(--ds-text-xs) / var(--ds-leading-tight) var(--ds-mono);
+        white-space: nowrap;
+      }
+      .x-hit-tag[data-band='small'] {
+        box-shadow: 0 0 0 1px var(--ds-danger);
+        color: var(--ds-danger);
+      }
+      .x-hit-tag[data-band='touch'] {
+        box-shadow: 0 0 0 1px var(--ds-accent);
+      }
+
+      /* The scrim behind the sort list */
+      .x-scrim {
+        position: absolute;
+        inset: 0;
+        z-index: 6;
+        background: var(--ds-scrim);
+      }
+      .x-searchrow {
+        display: flex;
+        flex-basis: 100%;
+        gap: var(--ds-3);
+        min-width: 0;
+      }
+      .x-searchrow > .ds-search {
+        min-width: 0;
+      }
+      /* Menu and sort list drawn open as the phone sheets they are */
+      .c-phone > .ds-pop[data-sheet],
+      .c-phone > .ds-sortpop {
+        z-index: 8;
+      }
+      .c-phone > .ds-sortpop {
+        display: flex;
+        flex-direction: column;
+        gap: var(--ds-4);
+        overflow: hidden;
+      }
+
+      /* The phone tab bar lays System and its Activity button side by
+         side (the app's .shell-nav-row) */
+      .x-system {
+        display: flex;
+        flex: 1 0 auto;
+        min-width: 0;
+      }
+      .x-system > .ds-nav-item {
+        flex: 1 1 auto;
+      }
+      /* Accepted: sort sheet rows at the touch height (What changes) */
+      @media (max-width: 700px) {
+        .x-accepted.ds-sortpop .ds-menu-item {
+          height: var(--ds-h-touch);
+        }
+      }
+      /* The app keeps at least two columns at Standard (fewestGridColumns) */
+      .x-two > .ds-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    </style>
+  </head>
+  <body class="ds g" data-page="accepted-touch-density.html">
+    <script src="assets/ds.js"></script>
+    <script src="concept-kit.js"></script>
+    <script>
+      const D = DS
+      const { g, btn, esc } = D
+      const { ALBUMS: A } = D.data
+
+      /* Hit-area outlines for a frame. Each entry: [selector, which ('all'
+         or an index), label ('' for none, null for the measured size),
+         least width, least height]. An optional sixth item, 'tl', puts the
+         label inside the box at its top left. */
+      const hits = (list) =>
+        `<i hidden class="x-spec" data-spec='${JSON.stringify(list)}'></i>`
+
+      /* Albums Browse on a phone: Add album, search and Tags on the first
+         row, then sort, view, scope, Filters and the count */
+      const albumSort = ['Added', 'Released', 'Scrobbles', 'RYM rating']
+      const phoneToolbar = D.toolbar({
+        placeholder: 'Search albums',
+        searchEnd: D.tagsPanelButton({ phone: true }),
+        sort: albumSort,
+        view: 0,
+        tools: D.scopeToggle(false),
+        short: true,
+        count: '59 albums',
+      }).replace(
+        '<span class="g-searchrow">',
+        `<span class="g-searchrow x-searchrow">${btn('Add album')}`,
+      )
+      const compactCard = (a) =>
+        D.card(a, { meta: [`<span>${a.year}</span>`], tags: false })
+      const standardCard = (a) =>
+        D.card(a, {
+          meta: [`<span>${a.year}</span>`, D.rating('RYM', a.rym)],
+          playSize: 'touch',
+        })
+      const grid = (cards, min, cls = '') =>
+        `<div class="c-scroll ${cls}" data-touch><div class="ds-grid" style="--ds-card-min:${min}px">${cards.join('')}</div></div>`
+
+      /* The tab bar. Accepted: Activity is its own button beside System */
+      const navNow = CK.phoneNav()
+      const activity = D.navActivity(16, 'attention', '16 active')
+      const navAccepted = navNow
+        .split('</a>')
+        .map((part) =>
+          part.includes('<span>System</span>')
+            ? `<span class="x-system">${part.replace(/<span class="ds-count"[^>]*>[^<]*<\/span>/, '')}</a>${activity}</span>`
+            : part,
+        )
+        .join('</a>')
+        .replace(`${activity}</span></a>`, `${activity}</span>`)
+      const albumsPhone = (body, o = {}) =>
+        CK.appPhone({
+          library: 'Albums',
+          page: 'Browse',
+          body: phoneToolbar + body,
+          ...o,
+        }).replace(navNow, o.accepted ? navAccepted : navNow)
+
+      /* The sort list as the phone sheet it is */
+      const SORT_FIELDS = [
+        'Title',
+        'Artists',
+        'Tags',
+        'Released',
+        'Added',
+        'Duration',
+        'Scrobbles',
+        'Last listened',
+        'Scrobbles, last year',
+        'RYM rating',
+        'RYM votes',
+        'Discogs rating',
+        'Discogs votes',
+        'Countries',
+        'Playlists',
+      ]
+      const sortSheet = (cls = '') =>
+        D.sortList(SORT_FIELDS.map((f) => [f, f === 'Added']))
+          .replace(' style="position:static"', '')
+          .replace(
+            'class="ds-pop ds-sortpop"',
+            `class="ds-pop ds-sortpop ${cls}"`,
+          )
+      const browseWith = (sheet, o = {}) =>
+        albumsPhone(grid(A.slice(0, 9).map(compactCard), 96), {
+          after: `<div class="x-scrim"></div>${sheet}`,
+          ...o,
+        })
+
+      const NAV_NOW = [
+        ['.c-nav .ds-nav-item', 3, null, 0, 0, 'tl'],
+        ['.c-nav .ds-nav-item .ds-count', 'all', null, 0, 0],
+      ]
+      const NAV_ACCEPTED = [
+        ['.x-system .ds-nav-item', 0, null, 0, 0, 'tl'],
+        ['.ds-nav-activity', 0, null, 0, 0],
+      ]
+      const SORT_HITS = [
+        ['.ds-sortpop .ds-menu-item', 0, null, 0, 0],
+        ['.ds-sortpop .ds-menu-item', 4, null, 0, 0],
+      ]
+
+      /* Now */
+      const nowAlbums = CK.frame(
+        'now-albums',
+        'phone',
+        albumsPhone(grid(A.slice(0, 12).map(compactCard), 96)) +
+          hits([
+            ['.ds-card .ds-play > button', 0, 'Play 24×26', 0, 0],
+            ['.ds-card .ds-play > button', 1, '', 0, 0],
+            ['.ds-card .ds-play > button', 2, '', 0, 0],
+            ...NAV_NOW,
+          ]),
+        '<b>Now</b> Phones start at Compact: three columns, the group on each cover at 24px; the System count that opens Activity is 18px tall inside the System tab',
+      )
+      const nowSort = CK.frame(
+        'now-sort',
+        'phone',
+        browseWith(sortSheet()) + hits(SORT_HITS),
+        '<b>Now</b> Sort opens a sheet with 32px rows',
+      )
+
+      /* Accepted */
+      const acceptedAlbums = CK.frame(
+        'accepted-albums',
+        'phone',
+        albumsPhone(grid(A.slice(0, 6).map(standardCard), 164, 'x-two'), {
+          accepted: true,
+        }) +
+          hits([
+            ['.ds-card .ds-play > button', 0, null, 0, 0],
+            ['.ds-card .ds-play > button', 1, '', 0, 0],
+            ['.ds-card .ds-play > button', 2, '', 0, 0],
+            ...NAV_ACCEPTED,
+          ]),
+        '<b>Accepted</b> Phones start at Standard: two columns with the cover group at 40px; Activity is a 40px button beside System',
+      )
+      const accepted360 = CK.frame(
+        'accepted-360',
+        'phone',
+        albumsPhone(grid(A.slice(0, 6).map(standardCard), 164, 'x-two'), {
+          accepted: true,
+        }) + hits([['.ds-card .ds-play', 1, null, 0, 0], ...NAV_ACCEPTED]),
+        '<b>Accepted</b> 360px: two columns of 160px covers; the group still fits',
+        { w: 360 },
+      )
+      const acceptedSort = CK.frame(
+        'accepted-sort',
+        'phone',
+        browseWith(sortSheet('x-accepted'), { accepted: true }) +
+          hits(SORT_HITS),
+        '<b>Accepted</b> Sort rows at 40px, as More’s rows are: about 11 fields per sheet instead of 14',
+      )
+
+      /* The declarations and settings that apply it */
+      const c = (s) => `<code>${esc(s)}</code>`
+      const CHANGES = [
+        [
+          'Sort sheet rows',
+          c('.ds-sortpop .ds-menu-item') +
+            ' in ' +
+            c('@media (max-width: 700px)'),
+          'components.css:2577',
+          'height',
+          `${c('var(--ds-h-md)')} (32px)`,
+          `${c('var(--ds-h-touch)')} (40px)`,
+          'The Sort sheet of every Browse page and every list with the sort picker, at 700px and below',
+        ],
+        [
+          'Phone grid size',
+          c('defaultGridDensity(phone)'),
+          'apps/web/utils/media-grid.ts:11',
+          'returned size',
+          `${c("'compact'")} on a phone, ${c("'standard'")} elsewhere`,
+          `${c("'standard'")} everywhere`,
+          'Every Browse grid and every grid inside a detail (useGridDensity.ts:37 and :81) on a phone, when no size is saved or in the URL',
+        ],
+        [
+          'Phone grid size',
+          'The rule that names the starting size',
+          'docs/design-system/components.html#filters (View) and screens-browse.html#grid (Grid size)',
+          'text',
+          '“Phones start compact; wider screens start standard.”',
+          '“Every screen starts at Standard.”',
+          'Library rules',
+        ],
+      ]
+
+      CK.start({
+        title: 'Accepted, not yet applied: touch targets and phone grid',
+        lede: 'The accepted phone grid and sort sheet, and the declarations that apply them. The rest of the accepted design is already in the library.',
+        sections: [
+          {
+            id: 'accepted',
+            title: 'Accepted',
+            body:
+              `<p><b>Accepted and not yet applied:</b> the two parts listed in What changes. The app still shows Now.</p>` +
+              g.rules([
+                '<b>Phones start at Standard.</b> Two columns at 375px instead of three, with the cover group at the touch size. Compact stays one setting away in the Filters drawer, with its 24px group. Grids inside a detail open at two columns too.',
+                '<b>Sort sheet rows at 40px</b> on a phone, as the rows of More’s sheet already are.',
+                '<b>Desktop pointer sizes do not change.</b> Tables, list rows and the toolbar stay compact.',
+              ]) +
+              g.sub('Already in the library') +
+              g.rules([
+                '<b>Touch size of the cover group</b>: <a class="g-link" href="components.html#play">Play group</a>, and the phone grid in <a class="g-link" href="screens-browse.html#phone">Browse · Phone</a>.',
+                '<b>Activity beside System</b> in the phone tab bar: <a class="g-link" href="components.html#shell">Rail and player dock</a>.',
+                '<b>A pill whose whole label opens its evidence</b>, 40px tall to a finger: <a class="g-link" href="components.html#pill">Pill</a> and <a class="g-link" href="components.html#similar">Similar</a>.',
+                '<b>Evidence buttons at 40 × 40 to a finger</b>, drawn at 24px: <a class="g-link" href="components.html#button">Button</a>.',
+              ]) +
+              g.sub('Measured') +
+              `<div class="ds-table-wrap">${g.doc(
+                ['Measure, 375 × 812', 'Now', 'Accepted'],
+                [
+                  ['Columns in the album grid', '3', '2'],
+                  ['Cover width', '106px', '168px (160px at 360px)'],
+                  ['First cover from the top', '166px', '166px'],
+                  [
+                    'Covers above the tab bar (bar at 763px)',
+                    '9 whole, 3 cut',
+                    '4 whole, 2 cut',
+                  ],
+                  [
+                    'The same with the playback prompt showing',
+                    '6 whole, 3 cut',
+                    '4 whole, none cut',
+                  ],
+                  [
+                    'Cover group',
+                    '80 × 30, three 24 × 26 buttons',
+                    '44px tall, three 40 × 40 buttons, the bottom 30% of the cover',
+                  ],
+                  ['Activity target', '23 × 18 on the System tab', '40 × 40'],
+                  [
+                    'Tab bar tabs',
+                    'about 90px wide',
+                    '77–82px (73–78px at 360px)',
+                  ],
+                  ['Sort sheet rows', '32px', '40px'],
+                  ['Sort fields in one sheet', 'about 14', 'about 11'],
+                ],
+              )}</div>`,
+          },
+          {
+            id: 'now',
+            title: 'Now',
+            body: CK.compare([nowAlbums, nowSort]),
+          },
+          {
+            id: 'accepted-design',
+            title: 'Accepted design',
+            body:
+              CK.compare([
+                CK.again('now-albums', '<b>Now</b> Albums Browse'),
+                acceptedAlbums,
+                accepted360,
+              ]) +
+              CK.compare([
+                CK.again('now-sort', '<b>Now</b> Sort sheet'),
+                acceptedSort,
+              ]),
+          },
+          {
+            id: 'changes',
+            title: 'What changes',
+            body:
+              '<p>One row per declaration or setting. <code>components.css</code> is <code>packages/ui/src/design-system/components.css</code>.</p>' +
+              `<div class="ds-table-wrap">${g.doc(
+                [
+                  'Part',
+                  'Selector or setting',
+                  'File',
+                  'Property',
+                  'Now',
+                  'Accepted',
+                  'Shows on',
+                ],
+                CHANGES,
+              )}</div>`,
+          },
+          {
+            id: 'apply',
+            title: 'When this is applied',
+            body: g.rules([
+              '<b>Change every declaration and setting in What changes.</b> Find each by its selector or name; line numbers move as the files change. Each part can be applied on its own.',
+              '<b>Redraw the affected examples</b> on the library pages: the phone sheet rule in Components <code>#sort</code> (its rows at 40px), and the starting grid size in Components <code>#filters</code> and Browse <code>#grid</code>.',
+              '<b>Check at 360, 375 and 390px</b> with the playback prompt showing and dismissed: the first cover stays at 166px, the cover counts above match, Compact still gives three columns, and desktop is unchanged.',
+              '<b>Then delete this page and its link</b> from the library index.',
+            ]),
+          },
+        ],
+      })
+
+      /* Draw the hit-area outlines of a frame once its fonts are in */
+      function drawHits() {
+        const spec = document.querySelector('.x-spec')
+        if (!spec) return
+        const layer = document.createElement('div')
+        layer.className = 'x-hits'
+        document.body.append(layer)
+        const vw = window.innerWidth
+        const vh = window.innerHeight
+        for (const [sel, which, tag, leastW, leastH, place] of JSON.parse(
+          spec.dataset.spec,
+        )) {
+          const found = [...document.querySelectorAll(sel)]
+          const els = which === 'all' ? found : [found[which]]
+          for (const el of els) {
+            if (!el) continue
+            const r = el.getBoundingClientRect()
+            if (!r.width || r.bottom < 0 || r.top > vh) continue
+            const w = Math.max(r.width, leastW)
+            const h = Math.max(r.height, leastH)
+            const left = r.left - (w - r.width) / 2
+            const top = r.top - (h - r.height) / 2
+            const small = Math.min(Math.round(w), Math.round(h))
+            const band = small < 24 ? 'small' : small < 40 ? 'mid' : 'touch'
+            const box = document.createElement('div')
+            box.className = 'x-hit'
+            box.dataset.band = band
+            Object.assign(box.style, {
+              left: `${left}px`,
+              top: `${top}px`,
+              width: `${w}px`,
+              height: `${h}px`,
+            })
+            layer.append(box)
+            if (tag === '') continue
+            const label = document.createElement('span')
+            label.className = 'x-hit-tag'
+            label.dataset.band = band
+            label.textContent = tag || `${Math.round(w)}×${Math.round(h)}`
+            layer.append(label)
+            const lw = label.offsetWidth
+            const lh = label.offsetHeight
+            const inside = w >= lw + 8 && h >= lh + 8
+            let x = inside ? left + w - lw - 2 : left
+            let y = inside ? top + 2 : top - lh - 2
+            if (place === 'tl') [x, y] = [left + 2, top + 2]
+            if (y < 0) y = top + h + 2
+            x = Math.max(2, Math.min(x, vw - lw - 2))
+            Object.assign(label.style, { left: `${x}px`, top: `${y}px` })
+          }
+        }
+      }
+      if (new URLSearchParams(location.search).has('frame'))
+        document.fonts.ready.then(drawHits)
+    </script>
+  </body>
+</html>

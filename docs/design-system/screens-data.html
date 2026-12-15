@@ -208,71 +208,81 @@
 
       /* Field provenance */
       const edited = pill('Edited', { tone: 'outline', static: true })
-      const provenance = table(
-        [
-          {
-            h: 'Field',
-            w: 130,
-            c: (r) => `<span class="ds-muted">${r[0]}</span>`,
-          },
-          { h: 'Value', c: (r) => r[1] },
-          {
-            h: 'Source',
-            w: 170,
-            c: (r) => (r[2] === 'you' ? edited : D.provider(r[2])),
-          },
-          {
-            h: 'Updated',
-            w: 100,
-            c: (r) => `<span class="ds-muted">${r[3]}</span>`,
-          },
-          {
-            h: '',
-            w: 40,
-            end: true,
-            c: () =>
-              btn('', {
-                icon: 'pencil',
-                size: 'xs',
-                variant: 'ghost',
-                aria: 'Edit value',
-              }),
-          },
-        ],
-        [
-          ['Title', 'Harbour Lights', 'spotify', '3 days ago'],
-          ['Artists', D.link('Mira Kestrel'), 'spotify', '3 days ago'],
-          ['Release date', '8 Mar 2019', 'discogs', '12 days ago'],
-          ['Label', 'Tidewater', 'discogs', '12 days ago'],
-          ['Country', 'New Zealand', 'you', '4 Oct 2026'],
+      /* o.marked: the field a score opened, marked with the selected row
+         look (the row's aria-selected) */
+      const provenanceTable = (o = {}) =>
+        table(
           [
-            'Genres',
-            pills(['Dream Pop', 'Shoegaze', 'Ethereal Wave'], {}),
-            'rym',
-            '41 days ago',
+            {
+              h: 'Field',
+              w: 130,
+              c: (r) => `<span class="ds-muted">${r[0]}</span>`,
+            },
+            { h: 'Value', c: (r) => r[1] },
+            {
+              h: 'Source',
+              w: 170,
+              c: (r) => (r[2] === 'you' ? edited : D.provider(r[2])),
+            },
+            {
+              h: 'Updated',
+              w: 100,
+              c: (r) => `<span class="ds-muted">${r[3]}</span>`,
+            },
+            {
+              h: '',
+              w: 40,
+              end: true,
+              c: () =>
+                btn('', {
+                  icon: 'pencil',
+                  size: 'xs',
+                  variant: 'ghost',
+                  aria: 'Edit value',
+                }),
+            },
           ],
           [
-            'Descriptors',
-            pills(['nocturnal', 'lush', 'atmospheric'], { max: 3 }),
-            'rym',
-            '41 days ago',
+            ['Title', 'Harbour Lights', 'spotify', '3 days ago'],
+            ['Artists', D.link('Mira Kestrel'), 'spotify', '3 days ago'],
+            ['Release date', '8 Mar 2019', 'discogs', '12 days ago'],
+            ['Label', 'Tidewater', 'discogs', '12 days ago'],
+            ['Country', 'New Zealand', 'you', '4 Oct 2026'],
+            [
+              'Genres',
+              pills(['Dream Pop', 'Shoegaze', 'Ethereal Wave'], {}),
+              'rym',
+              '41 days ago',
+            ],
+            [
+              'Descriptors',
+              pills(['nocturnal', 'lush', 'atmospheric'], { max: 3 }),
+              'rym',
+              '41 days ago',
+            ],
+            [
+              'Rating',
+              '<span class="ds-mono">3.71</span> <span class="ds-muted">from 4,218 votes</span>',
+              'rym',
+              '41 days ago',
+            ],
+            [
+              'Rating',
+              '<span class="ds-mono">4.4</span> <span class="ds-muted">from 312 votes</span>',
+              'discogs',
+              '12 days ago',
+            ],
+            ['Scrobbles', '412', 'lastfm', 'Today'],
+            ['Artwork', '640 × 640', 'spotify', '3 days ago'],
           ],
-          [
-            'Rating',
-            '<span class="ds-mono">3.71</span> <span class="ds-muted">from 4,218 votes</span>',
-            'rym',
-            '41 days ago',
-          ],
-          [
-            'Rating',
-            '<span class="ds-mono">4.4</span> <span class="ds-muted">from 312 votes</span>',
-            'discogs',
-            '12 days ago',
-          ],
-          ['Scrobbles', '412', 'lastfm', 'Today'],
-          ['Artwork', '640 × 640', 'spotify', '3 days ago'],
-        ],
-      )
+          {
+            row: (r) =>
+              o.marked && r[2] === o.marked && r[0] === 'Rating'
+                ? { 'aria-selected': 'true' }
+                : {},
+          },
+        )
+      const provenance = provenanceTable()
 
       /* Playlist coverage */
       const playlistHead = D.detailHead({
@@ -414,6 +424,14 @@
                 '<b>One row per value.</b> Where two providers supply the same field, both are listed and the one in use comes first.',
                 '<b>An edited value</b> is marked Edited and wins over providers until it is cleared. This is what the Edit tab does today, shown next to what it overrides.',
                 '<b>Needs API:</b> tags already record their source; other fields would need the response to say which provider each value came from.',
+              ]) +
+              g.sub('Opened from a score') +
+              g.spec(
+                `<div class="ds-table-wrap">${provenanceTable({ marked: 'rym' })}</div>`,
+                { flush: true },
+              ) +
+              g.rules([
+                '<b>A score in Browse opens its row here:</b> All fields opens with that rating’s row marked with the selected row look and scrolled into view.',
               ]),
           },
           {

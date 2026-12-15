@@ -161,7 +161,9 @@
 
   /* Controls */
 
-  /* o.lead is ready markup in the icon's place, such as a provider mark */
+  /* o.lead is ready markup in the icon's place, such as a provider mark.
+     o.hit: 'touch' gives a control drawn smaller than a finger a 40px
+     pressable area on a phone (data-hit), with no change to its look. */
   function btn(label, o = {}) {
     const inner = `${o.lead || (o.icon ? icon(o.icon, { size: 'sm' }) : '')}${label ? esc(label) : ''}${o.end ? icon(o.end, { size: 'sm' }) : ''}`
     return `<button type="button" class="ds-btn${o.cls ? ` ${o.cls}` : ''}"${attrs(
@@ -170,6 +172,7 @@
         'data-feedback': o.feedback,
         'data-size': o.size,
         'data-icon': !label && Boolean(o.icon),
+        'data-hit': o.hit,
         'aria-label': o.aria,
         'aria-pressed': o.pressed ? 'true' : undefined,
         'aria-haspopup': o.menu ? 'menu' : undefined,
@@ -199,7 +202,9 @@
      draws More showing the phase of an action chosen from its menu, such
      as Adding… for Add to library. The header pair starts the header's
      action row (detailHead's o.play): a labelled Play and a square Queue
-     button; More stays at the end of the row. */
+     button; More stays at the end of the row. o.size: 'touch' draws the
+     tile group's touch size (40px buttons on a phone), for cards at the
+     Standard and Roomy grid sizes. */
   function play(place = 'row', o = {}) {
     if (place === 'header') {
       return `${btn('Play', { icon: 'play', variant: 'primary', size: 'md' })}${btn('', { icon: 'queue', size: 'md', aria: 'Add to queue', title: 'Add to queue' })}`
@@ -214,7 +219,7 @@
     const link = o.provider
       ? `<a href="#" data-row-secondary="" aria-label="Open on ${esc(PROVIDERS[o.provider].name)} (opens in a new tab)" target="_blank" rel="noopener noreferrer">${mark(o.provider, { size: 'sm', hidden: true })}</a>`
       : ''
-    return `<span class="ds-play" data-place="${place}">${pair}${more}${link}</span>`
+    return `<span class="ds-play" data-place="${place}"${attrs({ 'data-size': o.size })}>${pair}${more}${link}</span>`
   }
 
   /* An item's group in a row or on its artwork. Albums and tracks have Play,
@@ -234,10 +239,16 @@
       playing: o.playing,
       open: o.open,
       feedback: o.feedback,
+      size: o.size,
     })
   }
 
+  /* o.opens: the accessible name of the evidence the whole pill opens
+     ('Sources for Quiet Machinery'). The pill is then one button with the
+     layers mark after its label and a 40px pressable area on a phone. */
   function pill(label, o = {}) {
+    if (o.opens)
+      return `<button type="button" class="ds-pill" data-hit="touch"${attrs({ 'data-size': o.size, 'aria-expanded': 'false', 'aria-label': o.opens, title: o.opens })}><span class="ds-pill-label">${esc(label)}</span>${icon('layers')}</button>`
     const tagName = o.static ? 'span' : 'a'
     return `<${tagName} class="ds-pill"${attrs({ href: o.static ? undefined : '#', 'data-mode': o.mode, 'data-tone': o.tone, 'data-size': o.size })}>${o.icon ? icon(o.icon) : ''}<span class="ds-pill-label">${esc(label)}</span>${o.remove ? icon('x') : ''}${o.sources ? icon('layers') : ''}</${tagName}>`
   }
@@ -354,9 +365,18 @@
       .join('')}</span>`
 
   const EMPTY = '<span class="ds-empty-value">–</span>'
+  /* o.opens names a score that opens its field: the score is wrapped in the
+     rating button (RatingButton), whose accessible name and tooltip it is.
+     o.state: 'hover' draws the pointer over it. A missing score stays EMPTY. */
+  const ratingButton = (inner, o) =>
+    `<button type="button" class="ds-rating-button"${attrs({ 'data-state': o.state, 'aria-label': o.opens, title: o.opens })}>${inner}</button>`
+  /* The accessible name of a score that opens its field */
+  const opensField = (label, value) =>
+    `${label}: ${value}. Opens its field evidence.`
   function rating(source, value, o = {}) {
     if (value === null || value === undefined) return EMPTY
-    return `<span class="ds-rating"${attrs({ 'data-sorted': o.sorted })}><i>${esc(source)}</i>${esc(value)}</span>`
+    const shown = `<span class="ds-rating"${attrs({ 'data-sorted': o.sorted })}><i>${esc(source)}</i>${esc(value)}</span>`
+    return o.opens ? ratingButton(shown, o) : shown
   }
 
   function ratingWeight(label, value) {
@@ -395,13 +415,22 @@
     return `<span class="ds-rating-position" role="img"${attrs({ 'aria-label': label, title: label })}>${values.map((value) => `<i data-observation="counted" style="left:${value}%"></i>`).join('')}<i data-score style="left:${score}%"></i></span>`
   }
 
-  function tabs(items, selected = 0) {
-    return `<div class="ds-tabs" role="tablist">${items
+  /* o.edges draws the tab strip (TabsList edges): the row in a ds-tabstrip
+     with an edge control on each side, shown on the sides marked by
+     o.edges.start and o.edges.end. On a page, hydrate measures the row and
+     marks the sides itself, as the app does. o.label names the tablist. */
+  const tabEdge = (side) =>
+    `<button type="button" class="ds-btn ds-tabstrip-edge" data-variant="ghost" data-icon tabindex="-1" aria-hidden="true" data-side="${side}" title="${side === 'start' ? 'Show earlier tabs' : 'Show later tabs'}">${icon(side === 'start' ? 'chevL' : 'chevR', { size: 'sm' })}</button>`
+  function tabs(items, selected = 0, o = {}) {
+    const list = `<div class="ds-tabs" role="tablist"${attrs({ 'aria-label': o.label })}>${items
       .map((item, i) => {
         const [label, n] = Array.isArray(item) ? item : [item]
         return `<button type="button" class="ds-tab" role="tab" aria-selected="${i === selected}">${esc(label)}${n !== undefined ? count(n) : ''}</button>`
       })
       .join('')}</div>`
+    if (!o.edges) return list
+    const more = o.edges === true ? {} : o.edges
+    return `<div class="ds-tabstrip"${attrs({ 'data-more-start': Boolean(more.start), 'data-more-end': Boolean(more.end) })}>${list}${tabEdge('start')}${tabEdge('end')}</div>`
   }
 
   function workspaceTabs(items, selected = 0) {
@@ -579,6 +608,16 @@
   function idCell(item, o = {}) {
     return `<span class="ds-cell-id">${o.thumb === false ? '' : thumb(item)}<a class="ds-cell-title" href="#">${esc(item.title)}</a>${itemPlay(item, 'row', o)}</span>`
   }
+
+  /* A title over one line of description, as in the Providers table.
+     o.tone ('danger' or 'attention') draws the line as the reason a row
+     needs attention, in the tone of its problem. */
+  const cellTwo = (title, sub, o = {}) =>
+    `<span class="ds-cell-two"><a class="ds-cell-title" href="#">${esc(title)}</a><span class="ds-cell-sub"${attrs({ 'data-tone': o.tone, title: sub })}>${esc(sub)}</span></span>`
+  /* The one fix of a row that needs attention, at the end of its identity
+     cell: an extra-small button */
+  const cellFix = (label) =>
+    `<span class="ds-cell-actions ds-cell-fix">${btn(label, { size: 'xs' })}</span>`
 
   /* What a record is made of. partToggle: the chevron before the title,
      named for its current state; PART_SLOT: the chevron's space on a row
@@ -766,12 +805,14 @@
   const toolbarToggle = (label, o = {}) =>
     `<button type="button" class="ds-btn" aria-pressed="${Boolean(o.pressed)}"${attrs(o.iconOnly ? { 'aria-label': label, title: label, 'data-icon': true } : { 'aria-label': o.aria, title: o.title })}>${o.lead || (o.icon ? icon(o.icon, { size: 'sm' }) : '')}${o.iconOnly ? '' : esc(label)}${o.count === undefined ? '' : count(Number(o.count).toLocaleString('en'))}</button>`
 
+  /* o.playSize: 'touch' for the tile group's touch size (see play) */
   function card(item, o = {}) {
     const controls = itemPlay(item, 'tile', {
       play: o.play,
       more: o.more,
       open: o.open,
       playing: o.state === 'playing',
+      size: o.playSize,
     })
     return `<article class="ds-card"${attrs({ 'data-state': o.state, 'data-meter': Boolean(o.meter), 'aria-selected': o.selected ? 'true' : undefined })}>${artBox(item, { controls, badge: o.badge })}<a class="ds-card-title" href="#">${esc(item.title)}</a>${item.by ? `<span class="ds-card-by">${esc(item.by)}</span>` : ''}<span class="ds-card-meta">${(o.meta || []).join('')}</span>${o.meter || ''}${o.tags !== false && item.tags && item.tags.length ? pills(item.tags, { max: 2 }) : ''}</article>`
   }
@@ -1053,13 +1094,41 @@
           : `<a href="#">${esc(c)}</a>${icon('chevR', { size: 'sm' })}`,
       )
       .join('')
-    return `<aside class="ds-inspector"><div class="ds-inspector-bar">${btn('', { icon: 'chevL', variant: 'ghost', aria: 'Back' })}<div class="ds-crumbs">${crumbs}</div>${btn('Open page', { icon: 'expand', variant: 'ghost' })}${btn('', { icon: 'x', variant: 'ghost', aria: 'Close' })}</div><div class="ds-inspector-body">${o.head}${o.tabs ? tabs(o.tabs, o.tab || 0) : ''}${o.body}</div></aside>`
+    return `<aside class="ds-inspector"><div class="ds-inspector-bar">${btn('', { icon: 'chevL', variant: 'ghost', aria: 'Back' })}<div class="ds-crumbs">${crumbs}</div>${btn('Open page', { icon: 'expand', variant: 'ghost' })}${btn('', { icon: 'x', variant: 'ghost', aria: 'Close' })}</div><div class="ds-inspector-body">${o.head}${o.tabs ? tabs(o.tabs, o.tab || 0, { edges: o.edges, label: o.tabsLabel }) : ''}${o.body}</div></aside>`
   }
 
   /* Shell */
 
   function navItem(n) {
     return `<a class="ds-nav-item" href="#"${attrs({ 'aria-current': n.current ? 'page' : undefined, 'data-level': n.level })}>${n.icon ? icon(n.icon) : ''}<span>${esc(n.label)}</span>${n.count !== undefined ? count(n.count, n.tone) : ''}</a>`
+  }
+
+  /* Job activity beside System in the phone tab bar: a ghost button at the
+     touch size holding the count (danger while jobs need attention,
+     attention while jobs run or wait). summary names it. */
+  const navActivity = (n, tone, summary) =>
+    `<button type="button" class="ds-btn ds-nav-activity" data-variant="ghost" data-size="xs" aria-expanded="false" aria-label="Job activity: ${esc(summary)}" title="${esc(summary)}">${count(n, tone)}</button>`
+
+  /* The phone tab bar as the app lays it out at 700px and below (the
+     shell's stylesheet), drawn at any width: the library's pages, then
+     System with Activity beside it while o.activity ([count, tone,
+     summary]) is set. o.current names the current tab. */
+  const TAB_BAR_STYLE =
+    'display:flex;flex:none;gap:var(--ds-1);padding:var(--ds-2) var(--ds-3);border-top:1px solid var(--ds-line);background:var(--ds-surface)'
+  const TAB_STYLE =
+    'flex:1 0 auto;flex-direction:column;justify-content:center;gap:var(--ds-1);min-width:var(--ds-h-touch);height:var(--ds-h-touch);padding:0 var(--ds-3);font-size:var(--ds-text-xs);white-space:nowrap'
+  function tabBar(items, o = {}) {
+    const tab = ([label, ic]) =>
+      navItem({ label, icon: ic, current: label === o.current }).replace(
+        '<a class="ds-nav-item"',
+        `<a class="ds-nav-item" style="${TAB_STYLE}${label === o.current ? ';background:var(--ds-chip);box-shadow:none' : ''}"`,
+      )
+    const system = tab(['System', 'activity']).replace(
+      'flex:1 0 auto',
+      'flex:1 1 auto',
+    )
+    const activity = o.activity ? navActivity(...o.activity) : ''
+    return `<nav aria-label="Main navigation" data-touch style="${TAB_BAR_STYLE}">${items.map(tab).join('')}<div style="display:flex;flex:1 0 auto;min-width:0">${system}${activity}</div></nav>`
   }
 
   function dock(o = {}) {
@@ -2071,6 +2140,53 @@
       wrap.addEventListener('scroll', sync, { passive: true })
       sync()
     })
+    /* Tab strips behave as TabsList edges does: mark the sides with tabs
+       out of view, keep the selected tab in view, step on an edge press. */
+    root.querySelectorAll('.ds-tabstrip').forEach((strip) => {
+      const list = strip.querySelector('.ds-tabs')
+      const sync = () => {
+        const max = list.scrollWidth - list.clientWidth
+        strip.toggleAttribute('data-more-start', list.scrollLeft > 1)
+        strip.toggleAttribute('data-more-end', list.scrollLeft < max - 1)
+      }
+      const reveal = () => {
+        const tab = list.querySelector('[aria-selected="true"]')
+        if (tab) {
+          const style = getComputedStyle(list)
+          const start = parseFloat(style.scrollPaddingInlineStart) || 0
+          const end = parseFloat(style.scrollPaddingInlineEnd) || 0
+          const row = list.getBoundingClientRect()
+          const item = tab.getBoundingClientRect()
+          if (item.left < row.left + start)
+            list.scrollLeft += item.left - row.left - start
+          else if (item.right > row.right - end)
+            list.scrollLeft += item.right - row.right + end
+        }
+        sync()
+      }
+      list.addEventListener('scroll', sync, { passive: true })
+      new MutationObserver(reveal).observe(list, {
+        subtree: true,
+        attributeFilter: ['aria-selected'],
+      })
+      if ('ResizeObserver' in window) {
+        const observer = new ResizeObserver(sync)
+        observer.observe(list)
+        ;[...list.children].forEach((tab) => observer.observe(tab))
+      }
+      strip.querySelectorAll('.ds-tabstrip-edge').forEach((edge) => {
+        edge.addEventListener('mousedown', (event) => event.preventDefault())
+        edge.addEventListener('click', () =>
+          list.scrollBy({
+            left:
+              (edge.dataset.side === 'end' ? 1 : -1) * list.clientWidth * 0.75,
+            behavior: 'smooth',
+          }),
+        )
+      })
+      reveal()
+      if (document.fonts) document.fonts.ready.then(reveal)
+    })
     root.addEventListener('click', (event) => {
       const segButton = event.target.closest('.ds-seg[data-toggle] button')
       if (segButton) {
@@ -2111,10 +2227,12 @@
      identity, creator, parent, properties, dates, counts, ratings, pills */
 
   const link = (text) => `<a href="#">${esc(text)}</a>`
-  const mono = (value) =>
-    value === null || value === undefined
-      ? EMPTY
-      : `<span class="ds-mono">${esc(value)}</span>`
+  /* o.opens: the score opens its field (see rating) */
+  const mono = (value, o = {}) => {
+    if (value === null || value === undefined) return EMPTY
+    const shown = `<span class="ds-mono">${esc(value)}</span>`
+    return o.opens ? ratingButton(shown, o) : shown
+  }
   const COLS = {
     albums: [
       { h: 'Title', sort: '', c: (r) => idCell(r) },
@@ -2220,6 +2338,7 @@
     logoLinks,
     PROVIDERS,
     rating,
+    opensField,
     ratingWeight,
     ratingDifference,
     ratingPosition,
@@ -2243,6 +2362,8 @@
     table,
     checkCol,
     idCell,
+    cellTwo,
+    cellFix,
     partToggle,
     PART_SLOT,
     partTitle,
@@ -2283,6 +2404,8 @@
     headActions,
     inspector,
     navItem,
+    navActivity,
+    tabBar,
     dock,
     shell,
     systemNav,

@@ -382,180 +382,308 @@
           },
         )}</div><div class="ds-selectbar"><span><b>3 selected</b></span>${D.select(['Rate Your Music', 'Discogs', 'MusicBrainz'], { label: 'Provider' })}<label class="ds-checkrow"><input type="checkbox" class="ds-check" checked /> Only missing or older than 30 days</label><span class="ds-actions ds-toolbar-end"><span class="ds-muted">3 jobs</span>${btn('Review and queue', { variant: 'primary' })}${btn('', { icon: 'x', aria: 'Clear selection' })}</span></div>`
 
-      /* Providers */
-      const budget = (used, total) =>
-        `<div class="ds-progress" title="${used.toLocaleString('en')} of ${total.toLocaleString('en')} requests today">${D.meter(Math.round((used / total) * 100), used / total > 0.8 ? 'attention' : undefined)}<span>${Math.round((used / total) * 100)}%</span></div>`
-      const prov = [
-        { _group: 'Accounts' },
-        {
-          p: 'spotify',
-          roles: 'Playback, library',
-          conn: ['done', 'Connected'],
-          queue: ['done', 'Idle'],
-          queued: 0,
-          failed: 0,
-          last: '6 min ago',
-          seed: 3,
-          budget: null,
-        },
-        {
-          p: 'lastfm',
-          roles: 'Scrobbles, tags',
-          conn: ['done', 'Connected'],
-          queue: ['running'],
-          queued: 1,
-          failed: 0,
-          last: '1 min ago',
-          seed: 5,
-          budget: null,
-        },
-        {
-          p: 'youtube',
-          roles: 'Subscriptions',
-          conn: ['attention', 'Needs sign-in'],
-          queue: ['paused'],
-          queued: 12,
-          failed: 3,
-          last: '2 days ago',
-          seed: 7,
-          budget: [8200, 10000],
-        },
-        {
-          p: 'sonos',
-          roles: 'Playback',
-          conn: ['done', 'Connected'],
-          queue: ['done', 'Idle'],
-          queued: 0,
-          failed: 0,
+      /* Providers. Every provider, then what is wrong with each. kind:
+         'access' (a key or sign-in is missing), 'queue' (the queue holds
+         jobs), 'jobs' (only failed jobs). reason and fix: the row's second
+         line and its one fix. */
+      const IDLE = ['done', 'Idle']
+      const base = (p, group, purpose, conn, o = {}) => ({
+        p,
+        group,
+        purpose,
+        conn,
+        queue: IDLE,
+        queued: 0,
+        running: 0,
+        failed: 0,
+        last: '1 hour ago',
+        seed: 3,
+        budget: null,
+        runsOn: 'Server',
+        ...o,
+      })
+      const FINE = [
+        base(
+          'lastfm',
+          'account',
+          'Scrobbles, listeners and tags',
+          'connected',
+          { last: '4 min ago', seed: 5 },
+        ),
+        base('sonos', 'account', 'Rooms and what they play', 'connected', {
           last: '6 min ago',
           seed: 9,
-          budget: null,
-        },
-        { _group: 'Metadata' },
-        {
-          p: 'discogs',
-          roles: 'Albums, artists',
-          conn: ['done', 'Token set'],
-          queue: ['running'],
-          queued: 86,
-          failed: 0,
+        }),
+        base(
+          'spotify',
+          'account',
+          'Playback, library and playlists',
+          'connected',
+          { last: '6 min ago', seed: 3 },
+        ),
+        base(
+          'youtube',
+          'account',
+          'Subscribed channels and their videos',
+          'connected',
+          { last: '25 min ago', seed: 15, budget: [820, 10000] },
+        ),
+        base('discogs', 'metadata', 'Album metadata and releases', 'key', {
           last: '2 min ago',
-          seed: 11,
-          budget: [41, 60],
-        },
-        {
-          p: 'musicbrainz',
-          roles: 'Albums, artists',
-          conn: ['never', 'Not required'],
-          queue: ['done', 'Idle'],
-          queued: 0,
-          failed: 1,
-          last: '1 hour ago',
-          seed: 13,
-          budget: null,
-        },
-        {
-          p: 'rym',
-          roles: 'Ratings, genres',
-          conn: ['done', 'Key set'],
-          queue: ['waiting', 'Waiting until 14:20'],
-          queued: 38,
-          failed: 2,
-          last: '1 hour ago',
-          seed: 15,
-          budget: [312, 1000],
-        },
-        {
-          p: 'tmdb',
-          roles: 'Films, people',
-          conn: ['done', 'Key set'],
-          queue: ['done', 'Idle'],
-          queued: 0,
-          failed: 0,
-          last: '34 min ago',
           seed: 17,
-          budget: null,
-        },
-        {
-          p: 'omdb',
-          roles: 'Film ratings',
-          conn: ['attention', 'Needs key'],
-          queue: ['paused'],
-          queued: 0,
-          failed: 0,
-          last: 'Never',
-          seed: 19,
-          budget: [0, 1000],
-        },
-        {
-          p: 'mdblist',
-          roles: 'Film ratings',
-          conn: ['done', 'Key set'],
-          queue: ['done', 'Idle'],
-          queued: 0,
-          failed: 0,
+          budget: [41, 60],
+        }),
+        base('mdblist', 'metadata', 'Film keywords and lists', 'key', {
           last: '3 hours ago',
           seed: 21,
           budget: [640, 1000],
-        },
+        }),
+        base(
+          'musicbrainz',
+          'metadata',
+          'Release groups, genres and identifiers',
+          'not-required',
+          { seed: 25 },
+        ),
+        base('omdb', 'metadata', 'Film metadata and ratings', 'key', {
+          last: '5 hours ago',
+          seed: 27,
+          budget: [120, 1000],
+        }),
+        base('rym', 'metadata', 'Album ratings and genres', 'key', {
+          last: '5 hours ago',
+          seed: 29,
+          runsOn: 'Local worker · online',
+        }),
+        base('tmdb', 'metadata', 'Films, people and artwork', 'key', {
+          last: '34 min ago',
+          seed: 33,
+        }),
       ]
-      const jobCount = (r) =>
-        [
-          r.queued ? `${r.queued} queued` : '',
-          r.failed
-            ? `<span style="color:var(--ds-danger);font-weight:600">${r.failed} failed</span>`
-            : '',
-        ]
-          .filter(Boolean)
-          .join(' · ') || D.EMPTY
+      const DISCOGS = {
+        conn: 'needs-key',
+        queue: ['attention', 'Stopped · access denied'],
+        queued: 2,
+        failed: 2,
+        last: '9 days ago',
+        kind: 'access',
+        reason: 'Access denied · 2 held',
+        fix: 'Add key',
+      }
+      const PROBLEMS = {
+        youtube: {
+          conn: 'needs-sign-in',
+          failed: 1,
+          last: '2 days ago',
+          kind: 'access',
+          reason: 'Sign-in expired',
+          fix: 'Sign in',
+        },
+        discogs: DISCOGS,
+        omdb: {
+          conn: 'needs-key',
+          last: null,
+          budget: null,
+          kind: 'access',
+          reason: 'No key yet',
+          fix: 'Add key',
+        },
+        musicbrainz: {
+          queue: ['waiting', 'Waiting until 14:20'],
+          queued: 16,
+          failed: 6,
+          kind: 'queue',
+          reason: 'Cooldown · 16 held',
+          fix: 'Clear cooldown',
+        },
+        mdblist: {
+          queue: ['waiting', 'Waiting until 00:00'],
+          queued: 2,
+          budget: [1000, 1000],
+          kind: 'queue',
+          reason: 'Budget used · 2 held',
+          fix: 'Show jobs',
+        },
+        tmdb: {
+          queue: ['paused', 'Paused'],
+          queued: 5,
+          kind: 'queue',
+          reason: 'Paused · 5 held',
+          fix: 'Resume',
+        },
+        lastfm: {
+          queued: 2,
+          failed: 2,
+          kind: 'jobs',
+          reason: '2 failed jobs',
+          fix: 'Show jobs',
+        },
+        rym: {
+          failed: 1,
+          kind: 'jobs',
+          reason: '1 failed job',
+          fix: 'Show jobs',
+        },
+      }
+      const withProblems = (changes) =>
+        FINE.map((r) => (changes[r.p] ? { ...r, ...changes[r.p] } : r))
+      const SETS = {
+        many: withProblems(PROBLEMS),
+        one: withProblems({ discogs: DISCOGS }),
+        zero: FINE,
+      }
+      const flagged = (set) => set.filter((r) => r.kind)
+      const failedJobs = (set) => set.reduce((n, r) => n + r.failed, 0)
+      const CONN = {
+        key: ['done', 'Key set'],
+        connected: ['done', 'Connected'],
+        'needs-key': ['attention', 'Needs key'],
+        'needs-sign-in': ['attention', 'Needs sign-in'],
+        'not-required': ['never', 'Not required'],
+      }
+      /* Danger for access and failed jobs and a stopped queue; attention
+         for a held queue */
+      const TONE = { access: 'danger', queue: 'attention', jobs: 'danger' }
+      const tone = (r) => (r.queue[0] === 'attention' ? 'danger' : TONE[r.kind])
+      const jobLink = (n) => (n ? `<a href="#">${n}</a>` : muted('0'))
+      const budget = ([used, total]) => {
+        const pct = Math.round((used / total) * 100)
+        return `<div class="ds-progress" title="${used.toLocaleString('en')} of ${total.toLocaleString('en')} requests today">${D.meter(pct, pct > 80 ? 'attention' : undefined)}<span>${pct}%</span></div>`
+      }
       const provCols = [
         {
           h: 'Provider',
+          w: 264,
+          sticky: 0,
+          edge: true,
           c: (r) =>
-            `<span class="ds-cell-id">${mark(r.p, { hidden: true })}<span class="ds-cell-two"><a class="ds-cell-title" href="#">${D.PROVIDERS[r.p].name}</a><span class="ds-cell-sub ds-muted">${r.roles}</span></span></span>`,
+            `<span class="ds-cell-id">${mark(r.p, { hidden: true })}${D.cellTwo(D.PROVIDERS[r.p].name, r.kind ? r.reason : r.purpose, { tone: r.kind ? tone(r) : undefined })}${r.kind ? D.cellFix(r.fix) : ''}</span>`,
         },
-        { h: 'Connection', w: 130, c: (r) => status(r.conn[0], r.conn[1]) },
-        { h: 'Queue', w: 162, c: (r) => status(r.queue[0], r.queue[1]) },
-        { h: 'Jobs', w: 140, c: jobCount },
+        { h: 'Connection', w: 128, c: (r) => status(...CONN[r.conn]) },
+        { h: 'Queue', w: 196, c: (r) => status(r.queue[0], r.queue[1]) },
+        { h: 'Queued', w: 72, end: true, c: (r) => jobLink(r.queued) },
+        { h: 'Running', w: 72, end: true, c: (r) => jobLink(r.running) },
+        {
+          h: 'Needs attention',
+          w: 112,
+          end: true,
+          c: (r) =>
+            r.failed
+              ? `<a href="#" aria-label="${r.failed} jobs need attention">${D.count(r.failed, 'danger')}</a>`
+              : muted('0'),
+        },
         {
           h: 'Last success',
-          w: 96,
-          c: (r) => (r.last === 'Never' ? status('never') : muted(r.last)),
+          w: 104,
+          c: (r) => (r.last ? muted(r.last) : status('never')),
         },
         {
           h: 'Requests · 24h',
-          w: 100,
-          c: (r) => (r.last === 'Never' ? '' : D.sparkSeed(r.seed)),
+          w: 104,
+          c: (r) => (r.last ? D.sparkSeed(r.seed) : D.EMPTY),
         },
         {
-          h: 'Daily budget',
+          h: 'Budget',
           w: 112,
-          c: (r) =>
-            r.budget ? budget(r.budget[0], r.budget[1]) : muted('No limit'),
+          c: (r) => (r.budget ? budget(r.budget) : muted('No limit')),
         },
-        {
-          h: '',
-          w: 92,
-          end: true,
-          c: (r) =>
-            r.conn[0] === 'attention'
-              ? btn(r.p === 'omdb' ? 'Add key' : 'Sign in', { size: 'xs' })
-              : btn(r.queue[0] === 'paused' ? 'Resume' : 'Pause', {
-                  size: 'xs',
-                  variant: 'ghost',
-                }),
-        },
+        { h: 'Runs on', w: 148, c: (r) => r.runsOn },
+        /* Actions: Clear cooldown, and Pause or Resume, on a held queue. A
+           row that needs attention has its fix in the provider cell
+           instead, so no row here shows one. */
+        { h: '', w: 112, end: true, c: () => '' },
       ]
-      const providersMain =
-        `<div class="ds-pagehead"><h1>Providers</h1><p>10 providers · 3 need attention</p></div>` +
-        `<div style="padding:8px 12px 4px" class="g-stack">${D.notice('Rate Your Music is waiting until 14:20 after a rate limit. 38 jobs are queued behind it.', { tone: 'attention', action: btn('Open', { size: 'xs' }) })}${D.notice('YouTube needs you to sign in again. Subscriptions have not synced for 2 days.', { tone: 'danger', action: btn('Sign in', { size: 'xs' }) })}</div>` +
-        `<div class="ds-main-scroll"><div class="ds-table-wrap">${table(provCols, prov, { layout: 'fixed', rows: 'two' })}</div></div>`
-      const providersScreen = D.shell({
-        library: 'Albums',
-        nav: D.libraryNav(''),
-        current: 'Providers',
-        main: providersMain,
-      })
+      const provTable = (set, only) => {
+        const rows = only ? flagged(set) : set
+        const groups = [
+          ['account', 'Accounts'],
+          ['metadata', 'Metadata'],
+        ].flatMap(([key, label]) => {
+          const list = rows.filter((r) => r.group === key)
+          return list.length ? [{ _group: label }, ...list] : []
+        })
+        return `<div class="ds-table-wrap">${table(provCols, groups, { layout: 'fixed', rows: 'two', label: 'Providers' })}</div>`
+      }
+      /* The page: o.all is Show all pressed (the toggle released) */
+      function providersPage(set, o = {}) {
+        const n = flagged(set).length
+        const only = n > 0 && !o.all
+        const k = (kind) => set.filter((r) => r.kind === kind).length
+        const parts = [
+          k('access') &&
+            `${k('access')} ${k('access') === 1 ? 'needs' : 'need'} a key or sign-in`,
+          k('queue') &&
+            `${k('queue')} ${k('queue') === 1 ? 'has' : 'have'} a held queue`,
+          k('jobs') &&
+            `${k('jobs')} ${k('jobs') === 1 ? 'has' : 'have'} only failed jobs`,
+        ].filter(Boolean)
+        const summary = only
+          ? `<div style="padding:0 var(--ds-gutter) var(--ds-4)">${D.notice(`${parts.join(' · ')}. Held: jobs waiting on the problem.`, { action: btn(`Show all ${set.length}`, { size: 'xs' }) })}</div>`
+          : ''
+        const toggle = D.toolbarToggle('Needs attention', {
+          pressed: only,
+          count: n || undefined,
+        })
+        const shown = only
+          ? `${n} of ${set.length} providers`
+          : `${set.length} providers`
+        return (
+          `<div class="ds-pagehead"><h1>Providers</h1>${n ? `<p>${n} ${n === 1 ? 'needs' : 'need'} attention</p>` : ''}</div>` +
+          `<div class="ds-toolbar">${D.select(['All libraries'], { label: 'Library' })}${toggle}<span class="ds-toolbar-count">${shown}</span></div>` +
+          summary +
+          provTable(set, only)
+        )
+      }
+      /* The desktop screen; the rail carries this set's counts */
+      function providersScreen(set, o = {}, height = 800) {
+        const jobs = failedJobs(set)
+        const looks = flagged(set).length
+        const html = D.shell({
+          library: 'Albums',
+          nav: D.libraryNav(''),
+          current: 'Providers',
+          main: `<div class="ds-main-scroll">${providersPage(set, o)}</div>`,
+        })
+          .replace(
+            `<span>System</span>${D.count(3, 'attention')}`,
+            `<span>System</span>${jobs ? D.count(jobs, 'danger') : ''}`,
+          )
+          .replace(
+            `<span>Providers</span>${D.count(3, 'attention')}`,
+            `<span>Providers</span>${looks ? D.count(looks, 'attention') : ''}`,
+          )
+        return `<div class="g-scroll"><div class="g-screen" style="--g-h:${height}px">${html}</div></div>`
+      }
+      /* The phone screen: the System tabs, the page, the tab bar */
+      const SYSTEM_TABS = [
+        'Jobs',
+        'Providers',
+        'Metadata',
+        'Matches',
+        'History',
+        'Tags',
+      ]
+      function providersPhone(set, o = {}) {
+        const jobs = failedJobs(set)
+        const looks = flagged(set).length
+        const tabs = `<nav class="ds-tabs" aria-label="System" style="flex:none;margin:0 var(--ds-gutter)">${SYSTEM_TABS.map(
+          (label) =>
+            `<a class="ds-tab" href="#"${label === 'Providers' ? ' aria-current="page"' : ''}><span class="ds-truncate">${label}</span>${label === 'Providers' && looks ? D.count(looks, 'attention') : ''}</a>`,
+        ).join('')}</nav>`
+        const bar = D.tabBar(
+          [
+            ['Browse', 'grid'],
+            ['Playlists', 'listMusic'],
+            ['Imports', 'download'],
+          ],
+          {
+            current: 'System',
+            activity: jobs ? [jobs, 'danger', `${jobs} issues`] : undefined,
+          },
+        )
+        /* At most the screen's width less the page's margins */
+        return `<div class="g-phone" style="width:min(375px, calc(100vw - 32px))">${tabs}<div class="g-phone-scroll" data-touch>${providersPage(set, o)}</div>${bar}</div>`
+      }
 
       const providerPage = `<div class="ds-page"><div class="ds-crumbs" style="margin-bottom:12px"><a href="#">Providers</a>${icon('chevR', { size: 'sm' })}<b>Rate Your Music</b></div><header class="ds-detail-head" data-art="none"><div class="ds-detail-text"><div class="ds-kicker">Provider</div><h2 class="ds-detail-title">Rate Your Music</h2><div class="ds-detail-facts"><span>${status('waiting', 'Waiting until 14:20')}</span><span>Ratings and genres for albums and artists</span><span>Key set</span></div></div><div class="ds-detail-actions">${btn('Pause queue', { size: 'md' })}${btn('Resume now', { size: 'md' })}<span class="ds-spacer"></span>${btn('Open site', { end: 'external', variant: 'ghost', size: 'md' })}</div></header>${D.tabs(['Overview', ['Jobs', 38], 'Settings'], 0).replace('class="ds-tabs"', 'class="ds-tabs" style="margin-top:16px"')}<div style="margin-top:12px">${D.notice('Rate limited at 13:20. The queue resumes at 14:20; 38 jobs are waiting.', { tone: 'attention', action: btn('Resume now', { size: 'xs' }) })}</div><div class="ds-page-cols"><div>${section(
         '',
@@ -680,13 +808,43 @@
             id: 'providers',
             title: 'Providers · overview',
             body:
-              `<p>The page used to show one provider at a time, chosen from the rail, so finding the one that was stuck meant opening each. It now opens on all of them.</p>` +
-              `<div class="g-scroll"><div class="g-screen" style="--g-h:800px">${providersScreen}</div></div>` +
+              `<p>The page used to show one provider at a time, chosen from the rail, so finding the one that was stuck meant opening each. It now opens on all of them, filtered to those that need attention while any do.</p>` +
+              providersScreen(SETS.many) +
+              `<p class="ds-muted">Opened while 8 of 10 need attention: the filter is on, one summary line, each row with its reason and fix</p>` +
+              providersScreen(SETS.many, { all: true }) +
+              `<p class="ds-muted">After Show all, or with Needs attention released: every provider; the 8 keep their reason and fix</p>` +
+              `<div class="g-cols">${[
+                [SETS.one, 'One problem: one row until Show all'],
+                [
+                  SETS.zero,
+                  'No problems: the toggle has no count and is not pressed; every provider shows',
+                ],
+              ]
+                .map(
+                  ([set, cap]) =>
+                    `<div>${providersScreen(set, {}, 520)}<p class="ds-muted">${cap}</p></div>`,
+                )
+                .join('')}</div>` +
+              g.flow(
+                [
+                  g.item(providersPhone(SETS.many), 'Phone · filtered'),
+                  g.item(
+                    providersPhone(SETS.many, { all: true }),
+                    'Phone · Show all',
+                  ),
+                  g.item(providersPhone(SETS.one), 'Phone · one problem'),
+                  g.item(providersPhone(SETS.zero), 'Phone · no problems'),
+                ],
+                { top: true },
+              ) +
               g.rules([
                 '<b>One row per provider,</b> grouped into Accounts (things you sign in to) and Metadata (keys and public APIs).',
-                '<b>Columns:</b> connection, queue state, queued and failed jobs, last success, requests over 24 hours, daily budget. What the provider is used for sits under its name.',
-                '<b>Problems rise to the top</b> as notices with the action that fixes them.',
-                '<b>Pause, Resume, Sign in and Add key</b> are available from the row.',
+                '<b>Columns:</b> connection, queue state, queued, running and failed jobs, last success, requests over 24 hours, daily budget, where it runs, then Actions. What the provider is used for sits under its name.',
+                '<b>Needs attention</b> is a toolbar toggle with its count, as on Jobs: pressing it shows only the providers that need attention, the filter is kept in the URL, and releasing it shows every provider. The page opens with it pressed while any provider needs attention; with none it has no count and is not pressed. The count, the rows shown and the head (<code>8 need attention</code>, <code>1 needs attention</code>) always agree.',
+                '<b>A provider needs attention</b> when a key or sign-in is missing, its queue holds jobs (stopped, paused, cooling down or out of budget), or it has jobs that need attention. A provider with only failed jobs is counted and listed like the others.',
+                '<b>One summary line</b> above the table while the filter is on: how many of each kind, then Show all with the number of providers. Neutral, with no tone. There is no notice per provider.',
+                '<b>Each row that needs attention</b> says why in place of its purpose and ends its provider cell with its one fix: Add key, Sign in, Clear cooldown, Resume or Show jobs (see <a class="g-link" href="components.html#table">Table</a>). The fix leaves the Actions column on that row, so the first column holds everything a phone needs.',
+                '<b>The first table row stays in view</b> with zero, one or many problems, at desktop and phone widths.',
                 "<b>Providers is a System tab.</b> The tab counts the providers that need a look in the open page's library: on Jobs, the number on its Providers button (Tracks counts Spotify only); elsewhere, the number in the Providers page head for that library.",
                 '<b>Each provider appears once.</b> Sonos is listed under both Albums and Films today.',
               ]),
