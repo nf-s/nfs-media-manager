@@ -87,6 +87,7 @@ import {
 } from '@repo/ui/components/ui/table'
 import { formatCount, formatDate, formatItemCount } from '@repo/ui/lib/format'
 import { usePhoneWidth } from '@/hooks/useGridDensity'
+import { useExploreBranch } from '@/hooks/use-explore-branch'
 import { fetchApiData } from '@/utils/api'
 import { detailPageHref } from '@/utils/detail-inspector'
 import { pageItems, property } from '@/utils/detail-placeholder'
@@ -187,6 +188,7 @@ import {
   isDirectEntry,
   readExploreDepth,
   type ExploreDepth,
+  type ExploreEntry,
   type ExploreEvidence,
   type ExploreHopLinks,
   type TrackSimilarSource,
@@ -987,6 +989,8 @@ export function SimilarTrack({
         view: { [SIMILAR_SOURCE_PARAM]: 'explore' },
       },
     })
+  else if (exploreFromHere)
+    menuItems.push({ label: 'Explore from here', onSelect: exploreFromHere })
   if (lookup && checkLookup && menuOpen) {
     if (plan.isSuccess && !plan.isFetching && plan.data.rows > 0) {
       menuItems.push({ label: 'Match on Spotify', onSelect: lookup.onLookup })
@@ -2614,6 +2618,162 @@ function exploreGap(
   }
 }
 
+type BranchStep = {
+  entry: ExploreEntry
+  previous: URLSearchParams
+  from?: ExploreEntry['keys']
+  fromTrack?: ExploreEntry['keys']
+}
+
+function BranchListNotice({
+  branch: { provider, key, list, read },
+}: {
+  branch: ReturnType<typeof useExploreBranch>
+}) {
+  if (!key || list.data?.readAt) return null
+  const name = provider === 'tidal' ? 'TIDAL' : 'Last.fm'
+  if (list.isPending) return <SimilarLoading />
+  if (list.isError)
+    return (
+      <Notice
+        tone="danger"
+        action={
+          <ReadButton size="xs" read={() => list.refetch()}>
+            Retry
+          </ReadButton>
+        }
+      >
+        {errorMessage(
+          list.error,
+          `Could not load saved recommendations from ${name}.`,
+        )}
+      </Notice>
+    )
+  return (
+    <Notice
+      tone={read.isError ? 'danger' : undefined}
+      action={
+        <Button
+          size="xs"
+          disabled={read.isPending || list.isFetching}
+          onClick={() => read.mutate()}
+        >
+          {read.isPending
+            ? `Reading from ${name}…`
+            : read.isError
+              ? 'Read again'
+              : `Read from ${name}`}
+        </Button>
+      }
+    >
+      {read.isError
+        ? `Could not read from ${name}. ${errorMessage(read.error, 'Try again.')}`
+        : `Not read from ${name}`}
+    </Notice>
+  )
+}
+
+/** Explore a provider suggestion in place. Its lists are branches, never a new library track. */
+function ExploreBranch({
+  id,
+  step,
+  onOpen,
+  onBack,
+}: {
+  id: string
+  step: BranchStep
+  onOpen: (entry: ExploreEntry, fromTrack: ExploreEntry['keys']) => void
+  onBack: () => void
+}) {
+  const { item, keys } = step.entry
+  const tidal = useExploreBranch(
+    id,
+    'tidal',
+    keys.tidal,
+    step.from?.tidal,
+    step.fromTrack?.tidal,
+  )
+  const lastfm = useExploreBranch(
+    id,
+    'lastfm',
+    keys.lastfm,
+    step.from?.lastfm,
+    step.fromTrack?.lastfm,
+  )
+  const entries = useMemo(
+    () =>
+      exploreSimilarEntries(
+        tidal.list.data?.tidalItems ?? [],
+        lastfm.list.data?.lastfmItems ?? [],
+      ),
+    [tidal.list.data, lastfm.list.data],
+  )
+  const evidence = useMemo(() => exploreEvidenceByKey(entries), [entries])
+  const byKey = useMemo(
+    () => new Map(entries.map((entry) => [similarItemKey(entry.item), entry])),
+    [entries],
+  )
+  const title = isLastfmSimilarItem(item)
+    ? item.title
+    : tidalSuggestionTitle(item)
+  return (
+    <>
+      <FilterLine>
+        <Button size="xs" onClick={onBack}>
+          Back to results
+        </Button>
+        <span>
+          {[item.artists.join(', '), title].filter(Boolean).join(' – ')}
+        </span>
+      </FilterLine>
+      <BranchListNotice branch={tidal} />
+      <BranchListNotice branch={lastfm} />
+      {entries.length ? (
+        <SimilarTrackBrowser
+          source="explore"
+          items={entries.map((entry) => entry.item)}
+          explore={{ evidence, artists: item.artists }}
+          seedId={id}
+          // Branch rows already include Browse metadata. The root track's
+          // optional metadata query would refer to a different list.
+          readAt={null}
+          count={(visible) =>
+            `${visible < entries.length ? formatCount(visible) + ' of ' : ''}${formatCount(entries.length)} from Explore`
+          }
+          end={null}
+        >
+          {(options) => {
+            const key = similarItemKey(options.row.item)
+            const entry = byKey.get(key)
+            return (
+              <SimilarTrack
+                key={key}
+                {...options}
+                seedId={id}
+                detailId={options.row.detailId}
+                inLibrary={Boolean(options.row.track.inLibrary)}
+                exploreFromHere={
+                  entry
+                    ? () =>
+                        onOpen(entry, {
+                          tidal: tidal.list.data?.trackId,
+                          lastfm: lastfm.list.data?.trackId,
+                        })
+                    : undefined
+                }
+              />
+            )
+          }}
+        </SimilarTrackBrowser>
+      ) : (
+        (tidal.list.data?.readAt || lastfm.list.data?.readAt) && (
+          <State size="sm" title="No similar tracks in the saved lists" />
+        )
+      )}
+    </>
+  )
+}
+
 /**
  * The Explore source of a track's Similar tab (SIMILAR-21): the stored TIDAL
  * and Last.fm lists as one list, a track both name as one row. Opening it
@@ -2670,6 +2830,36 @@ export function ExploreSimilarBody({
   )
   const evidence = useMemo(() => exploreEvidenceByKey(entries), [entries])
   const lookups = hops?.lookups
+  const view = useDetailView()
+  const [steps, setSteps] = useState<BranchStep[]>([])
+  const step = steps.at(-1)
+  const byKey = useMemo(
+    () => new Map(entries.map((entry) => [similarItemKey(entry.item), entry])),
+    [entries],
+  )
+  function openBranch(entry: ExploreEntry, fromTrack?: ExploreEntry['keys']) {
+    setSteps([
+      ...steps,
+      { entry, previous: view.params, from: step?.entry.keys, fromTrack },
+    ])
+    const params = new URLSearchParams(view.params)
+    for (const key of browseStateKeys)
+      if (key !== 'view' && key !== 'density') params.delete(key)
+    view.replace(params)
+  }
+  if (step)
+    return (
+      <ExploreBranch
+        key={steps.length}
+        id={tidal.itemId}
+        step={step}
+        onOpen={openBranch}
+        onBack={() => {
+          setSteps(steps.slice(0, -1))
+          view.replace(step.previous)
+        }}
+      />
+    )
   function rowLookup(
     item: TidalSimilarItem | LastfmSimilarItem,
   ): SimilarRowLookup | undefined {
@@ -2802,7 +2992,11 @@ export function ExploreSimilarBody({
         }
       >
         {(rowOptions) => {
-          const options = { ...rowOptions, exploreFromHere: true }
+          const entry = byKey.get(similarItemKey(rowOptions.row.item))
+          const options = {
+            ...rowOptions,
+            exploreFromHere: entry ? () => openBranch(entry) : undefined,
+          }
           const { item } = options.row
           // A track only a first result's list names offers what is free:
           // its library entry and its provider link (SIMILAR-23).
@@ -3517,6 +3711,7 @@ function ExploreSimilarItems({
   return (
     <>
       <ExploreSimilarBody
+        key={id}
         tidal={tidal.data}
         lastfm={lastfm.data}
         artists={artists}

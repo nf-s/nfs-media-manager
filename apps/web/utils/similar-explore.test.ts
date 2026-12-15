@@ -441,6 +441,10 @@ test('a Last.fm branch row adds a Last.fm link to the row it matches, by each ke
   )
   assert.deepEqual(titles(entries), ['Mike', 'November', 'Oscar', 'Papa'])
   for (const [index, entry] of entries.entries()) {
+    assert.deepEqual(entry.keys, {
+      tidal: tidal[index]?.tidalId,
+      lastfm: named[index]?.lastfmPath,
+    })
     assert.equal(entry.evidence.sources, 2)
     assert.equal(entry.evidence.links, 2)
     assert.deepEqual(entry.evidence.lastfmLists, {
@@ -467,6 +471,7 @@ test('a track only Last.fm branch lists name is a row once three of them do', ()
   )
   // Romeo is on two lists: not a row.
   assert.deepEqual(titles(entries), ['Quebec'])
+  assert.equal(entries[0]?.keys.lastfm, quebec.lastfmPath)
   assert.deepEqual(entries[0]?.evidence, {
     tidal: null,
     lastfm: null,

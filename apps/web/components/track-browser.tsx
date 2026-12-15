@@ -392,7 +392,7 @@ export function EmbeddedTrackBrowser({
 export type SimilarTrackRowOptions = {
   row: SimilarBrowseRow
   /** Track Explore can open the row as a new seed (SIMILAR-28). */
-  exploreFromHere?: boolean
+  exploreFromHere?: () => void
   maxScrobbles?: number
   gridMeter?: ReactNode
   view: BrowseView

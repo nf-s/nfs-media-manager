@@ -81,6 +81,8 @@ export type ExploreEvidence = {
 export type ExploreEntry = {
   /** The suggestion the row plays and opens: see `primaryExploreItem`. */
   item: TidalSimilarItem | LastfmSimilarItem
+  /** Provider identities for Explore from here, including indirect results. */
+  keys: Partial<Record<ExploreProvider, string>>
   tidal: TidalSimilarItem | null
   lastfm: LastfmSimilarItem | null
   evidence: ExploreEvidence
@@ -106,6 +108,7 @@ function compareEntries(a: ExploreEntry, b: ExploreEntry) {
 }
 
 type Candidate = {
+  keys: ExploreEntry['keys']
   identities: Identity[]
   item: TidalSimilarItem | LastfmSimilarItem
   tidal: { item: TidalSimilarItem; position: number } | null
@@ -150,6 +153,7 @@ export function exploreSimilarEntries(
   ) => {
     const candidate: Candidate = {
       identities: [],
+      keys: {},
       ...fields,
       tidalLinks: new Map(),
       lastfmLinks: new Map(),
@@ -200,6 +204,7 @@ export function exploreSimilarEntries(
       const candidate =
         index.find(identity) ??
         create(identity, { item, tidal: null, lastfm: null })
+      candidate.keys.tidal ??= item.tidalId
       if (candidate.tidal === null && candidate.lastfm === null)
         candidate.item = primaryExploreItem(candidate.item, item)
       index.add(candidate, identity)
@@ -230,6 +235,7 @@ export function exploreSimilarEntries(
       const link = { from, position: row.position }
       const candidate = index.find(identity)
       if (candidate) {
+        candidate.keys.lastfm ??= item.lastfmPath
         index.add(candidate, identity)
         if (!candidate.lastfmLinks.has(branch.key))
           candidate.lastfmLinks.set(branch.key, link)
@@ -257,6 +263,7 @@ export function exploreSimilarEntries(
       })
       for (const identity of others) index.add(candidate, identity)
       candidate.lastfmLinks = held.links
+      candidate.keys.lastfm = held.item.lastfmPath
     }
   const hopLinks = (links: Map<string, ExploreHopLink>, of: number) =>
     links.size ? { links: [...links.values()], of } : undefined
@@ -269,6 +276,10 @@ export function exploreSimilarEntries(
         (candidate.lastfm ? 1 : 0) + candidate.lastfmLinks.size
       return {
         item: candidate.item,
+        keys: {
+          tidal: candidate.tidal?.item.tidalId ?? candidate.keys.tidal,
+          lastfm: candidate.lastfm?.item.lastfmPath ?? candidate.keys.lastfm,
+        },
         tidal: candidate.tidal?.item ?? null,
         lastfm: candidate.lastfm?.item ?? null,
         evidence: {

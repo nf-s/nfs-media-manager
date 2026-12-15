@@ -76,7 +76,7 @@ const emptyHops = SimilarHopsSchema.parse({
 const reply = (route: Route, data: unknown) =>
   route.fulfill({ json: { statusCode: 200, message: 'OK', data } })
 
-async function openExplore(page: Page, hops = () => emptyHops) {
+async function openExplore(page: Page, hops = () => emptyHops, merged = false) {
   await page.route(`**/api/v1/tracks/${seed}`, (route) => reply(route, track))
   await page.route(`**/api/v1/lastfm/similar/tracks/${seed}{,?*}`, (route) =>
     reply(
@@ -88,7 +88,16 @@ async function openExplore(page: Page, hops = () => emptyHops) {
         job: null,
         readAt,
         response: null,
-        items: [],
+        items: merged
+          ? [
+              {
+                ...suggestions[0],
+                provider: 'lastfm',
+                lastfmPath: 'fixture artist/blocked recording',
+                match: 0.8,
+              },
+            ]
+          : [],
       }),
     ),
   )
@@ -118,6 +127,100 @@ async function openExplore(page: Page, hops = () => emptyHops) {
     page.getByRole('checkbox', { name: /^Select row \d+, Blocked recording$/ }),
   ).toBeVisible()
 }
+
+test('Explore follows saved recommendations and only reads a missing list on request', async ({
+  page,
+}) => {
+  const saved = {
+    ...suggestions[1],
+    tidalId: '930103',
+    title: 'Saved branch result',
+  }
+  const next = {
+    ...suggestions[0],
+    tidalId: '930104',
+    title: 'Next branch result',
+  }
+  const reads: string[] = []
+  const missing = { readAt: null, tidalItems: [], lastfmItems: [] }
+  let lastfmSaved = false
+  let failed = false
+  await page.route(`${similar}/lookup/plan`, (route) =>
+    reply(route, {
+      rows: 0,
+      skipped: 1,
+      sonovault: 0,
+      spotify: 0,
+      spotifyMax: 0,
+    }),
+  )
+  await page.route(`${similar}/branch/**`, (route) => {
+    const url = new URL(route.request().url())
+    const key = url.searchParams.get('key')
+    if (route.request().method() === 'POST') {
+      reads.push(url.pathname.split('/').at(-1) ?? '')
+      if (!failed) {
+        failed = true
+        return route.fulfill({
+          status: 429,
+          json: { statusCode: 429, message: 'Provider cooling down.' },
+        })
+      }
+      lastfmSaved = true
+    }
+    if (url.pathname.endsWith('/lastfm')) {
+      expect(key).toBe('fixture artist/blocked recording')
+      return reply(route, lastfmSaved ? { ...missing, readAt } : missing)
+    }
+    if (key === saved.tidalId) {
+      expect(url.searchParams.get('from')).toBe('930101')
+      expect(url.searchParams.get('fromTrack')).toBe('borrowed-track')
+      return reply(route, { ...missing, readAt, tidalItems: [next] })
+    }
+    expect(key).toBe('930101')
+    return reply(route, {
+      ...missing,
+      readAt,
+      trackId: 'borrowed-track',
+      tidalItems: [saved],
+    })
+  })
+  await openExplore(page, () => emptyHops, true)
+  async function follow(title: string) {
+    await page.getByText(title, { exact: true }).first().hover()
+    const more = page.getByRole('button', { name: `More actions for ${title}` })
+    await more.click()
+    await page.getByRole('menuitem', { name: 'Explore from here' }).click()
+  }
+  await follow('Blocked recording')
+  const savedRow = page
+    .getByText('Saved branch result', { exact: true })
+    .first()
+  await expect(savedRow).toBeAttached()
+  const read = page.getByRole('button', { name: 'Read from Last.fm' })
+  await expect(read).toBeVisible()
+  expect(reads).toEqual([])
+  await read.click()
+  await expect(page.getByText(/Could not read from Last.fm/)).toBeVisible()
+  await expect(savedRow).toBeAttached()
+  await page.getByRole('button', { name: 'Read again', exact: true }).click()
+  await expect(
+    page.getByText(/(Not read|Could not read) from Last.fm/),
+  ).toHaveCount(0)
+  await follow('Saved branch result')
+  await expect(
+    page.getByText('Next branch result', { exact: true }).first(),
+  ).toBeVisible()
+  const back = page.getByRole('button', { name: 'Back to results' })
+  await back.click()
+  await expect(savedRow).toBeAttached()
+  await back.click()
+  await expect(
+    page.getByText('Blocked recording', { exact: true }).first(),
+  ).toBeAttached()
+  expect(reads).toEqual(['lastfm', 'lastfm'])
+  await page.unrouteAll({ behavior: 'wait' })
+})
 
 test('Explore checks whether a row can be matched before offering Match on Spotify', async ({
   page,

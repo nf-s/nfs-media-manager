@@ -1750,7 +1750,7 @@ test('Explore from here opens a stored recommendation as the new seed', () => {
     ],
   })
   const html = trackTab(tidal, lastfmSimilar(), 'explore')
-  assert.equal(html.match(/>Explore from here</g)?.length, 2)
+  assert.equal(html.match(/>Explore from here</g)?.length, 4)
   for (const id of ['library-100011', 'mapped'])
     assert.ok(
       html.includes(
@@ -1781,7 +1781,8 @@ test('a Spotify-only match plays without inventing a track to seed Explore', () 
     assert.ok(button)
     assert.doesNotMatch(button, /disabled/)
   }
-  assert.doesNotMatch(html, /Explore from here/)
+  assert.equal(html.match(/>Explore from here</g)?.length, 2)
+  assert.doesNotMatch(html, /href="[^"]*"[^>]*>Explore from here</)
   // Only the direct TIDAL suggestion supports an explicit library addition.
   assert.equal(html.match(/>Add to library</g)?.length, 1)
   const stored = trackTab(
