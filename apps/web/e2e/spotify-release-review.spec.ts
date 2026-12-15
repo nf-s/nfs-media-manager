@@ -430,8 +430,12 @@ async function routeReviewAlbums(page: Page, inLibrary: boolean) {
   return seedAlbum.id
 }
 
-for (const target of [chosen, otherEdition]) {
-  test(`Add from a nested album inspector can review and choose ${target.title}`, async ({
+for (const { target, manual } of [
+  { target: chosen, manual: false },
+  { target: otherEdition, manual: false },
+  { target: chosen, manual: true },
+]) {
+  test(`Add from a nested album inspector can review and choose ${manual ? 'the manual match' : target.title}`, async ({
     page,
   }) => {
     const parentAlbumId = await routeReviewAlbums(page, false)
@@ -468,7 +472,17 @@ for (const target of [chosen, otherEdition]) {
             libraryTracks: 0,
             outsideTracks: 0,
             tracks: [],
-            candidates: [chosen, otherEdition],
+            candidates: manual
+              ? [
+                  { ...chosen, manualSpotifyMatch: true },
+                  {
+                    ...otherEdition,
+                    title: chosen.title,
+                    blocked:
+                      'Another album was manually matched to this Spotify release.',
+                  },
+                ]
+              : [chosen, otherEdition],
             blocked: null,
           }),
         )
@@ -486,37 +500,54 @@ for (const target of [chosen, otherEdition]) {
       )
     })
 
-    const inspect = JSON.stringify([
-      {
-        kind: 'album',
-        id: parentAlbumId,
-        view: 'tab=appearances&sourceMode=closed',
-      },
-      {
-        kind: 'collection',
-        id: 'fixture-review-collection',
-        mediaType: 'album',
-        view: 'libraryScope=all&view=list',
-      },
-      {
-        kind: 'album',
-        id: chosen.id,
-        view: 'sourceProvider=spotify&sourceMode=history',
-      },
-    ])
-    const search = new URLSearchParams({
-      sortBy: 'publishedAt',
-      direction: 'desc',
-      q: 'Fixture mix',
-      inspect,
-    })
-    await page.goto(`/mixes?${search}`)
+    const inspect = JSON.stringify(
+      manual
+        ? [
+            {
+              kind: 'collection',
+              id: 'fixture-review-collection',
+              mediaType: 'album',
+              view: 'libraryScope=all',
+            },
+            { kind: 'album', id: chosen.id },
+          ]
+        : [
+            {
+              kind: 'album',
+              id: parentAlbumId,
+              view: 'tab=appearances&sourceMode=closed',
+            },
+            {
+              kind: 'collection',
+              id: 'fixture-review-collection',
+              mediaType: 'album',
+              view: 'libraryScope=all&view=list',
+            },
+            {
+              kind: 'album',
+              id: chosen.id,
+              view: 'sourceProvider=spotify&sourceMode=history',
+            },
+          ],
+    )
+    const pathname = manual ? `/albums/${parentAlbumId}` : '/mixes'
+    const search = new URLSearchParams(
+      manual
+        ? { tab: 'appearances', inspect }
+        : {
+            sortBy: 'publishedAt',
+            direction: 'desc',
+            q: 'Fixture mix',
+            inspect,
+          },
+    )
+    await page.goto(`${pathname}?${search}`)
     const inspector = page.getByRole('complementary', { name: 'Album details' })
     const heading = inspector.getByRole('heading', { name: chosen.title })
     await expect(heading).toBeVisible()
     await expect(page).toHaveURL(
       (url) =>
-        url.pathname === '/mixes' &&
+        url.pathname === pathname &&
         url.searchParams.get('inspect') === inspect,
     )
     const inspectionUrl = page.url()
@@ -539,13 +570,25 @@ for (const target of [chosen, otherEdition]) {
     ).toBeVisible()
     const confirm = dialog.getByRole('button', { name: 'Use this album' })
     await expect(confirm).toBeDisabled()
+    const choice = dialog.getByRole('radio', {
+      name: manual ? /This album/ : new RegExp(target.title),
+    })
+    if (manual) {
+      await expect(
+        dialog.getByText(/Manually matched to this Spotify release/),
+      ).toBeVisible()
+      await expect(dialog.getByRole('radio', { disabled: true })).toHaveCount(1)
+      await choice.click()
+      await expect(confirm).toBeEnabled()
+    }
     await dialog.getByRole('button', { name: 'Cancel' }).click()
     await expect(review).toBeFocused()
     await expect(page).toHaveURL(inspectionUrl)
     expect(choices).toBe(0)
 
     await review.click()
-    await dialog.getByRole('radio', { name: new RegExp(target.title) }).check()
+    await expect(choice).not.toBeChecked()
+    await choice.check()
     await confirm.click()
     await expect(dialog).toHaveCount(0)
     await expect(page).toHaveURL(inspectionUrl)

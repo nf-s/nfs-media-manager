@@ -27,6 +27,7 @@ import type { ChangeReader } from './library-change-effect'
 import { getLibraryChange, recordChange } from './library-changes'
 import { mediaItemSubject, recordMatchDecision } from './match-decisions'
 import {
+  manualSpotifyClaim,
   rawSpotifyAlbumReleaseIds,
   spotifyClaimProblem,
   spotifyClaimVersion,
@@ -180,11 +181,14 @@ export async function spotifyReleasePlan(
       exists(select from provider_snapshot s where s.media_item_id=m.id and s.provider='spotify'
         and s.normalized_data->'references' @> jsonb_build_array(
           jsonb_build_object('referenceType','album','externalId',${spotifyAlbumId}::text))) as "spotifySnapshot",
+      manual.agrees as "manualMatch",
       case when m.metadata->>'legacyHidden'='true' then 'This matching album is hidden.'
         when c.redirected then 'Review the redirected album in Sources first.'
+        when manual.agrees is false then 'The manual Spotify link does not match this release. Check this album’s Sources.'
         else ${spotifyClaimProblem(sql`m.id`, sql`${spotifyAlbumId}::text`)} end as blocked
     from (select target, bool_or(target<>album_id) as redirected from claims group by target) c
     join media_item m on m.id=c.target and m.media_type='album'
+    cross join lateral (${manualSpotifyClaim(sql`m.id`, sql`${spotifyAlbumId}::text`)}) manual
     cross join lateral (select edition_of_id,spotify_url from album where media_item_id=m.id offset 0) a
     cross join lateral (select count(*)::int total,bool_or(track_media_item_id=${trackId ?? null}::text) listed
       from track where album_media_item_id=m.id) t
@@ -199,7 +203,17 @@ export async function spotifyReleasePlan(
         and ${spotifyAlbumIdSql(sql`pr.external_id`)}=${spotifyAlbumId}
     ) r
     order by "spotifySnapshot" desc, "spotifyReference" desc, "spotifyObservation" desc, m.id`)
-  const candidates = CandidateRow.array().parse(rows)
+  // Keep reviews without a manual choice byte-for-byte compatible with
+  // revisions already recorded in History for Redo.
+  const candidates = CandidateRow.extend({
+    manualMatch: z.boolean().nullable(),
+  })
+    .array()
+    .parse(rows)
+    .map(({ manualMatch, ...candidate }) => {
+      if (manualMatch) candidate.manualSpotifyMatch = true
+      return candidate
+    })
   const impacts = await reader.execute(sql`
     select media_item.id,media_item.title,media_item.in_library as "inLibrary",
       exists(select from provider_reference r where r.media_item_id=lt.media_item_id
@@ -220,8 +234,15 @@ export async function spotifyReleasePlan(
     await reader.execute(sql`select 1 from (${spotifyReleaseMembers([spotifyAlbumId], !trackId)}) matches
     where hidden or candidate_count>1`)
   if (!active.rows.length || !effective.length) throw changed()
+  const manual = candidates.filter((c) => c.manualSpotifyMatch)
+  const [preferred] = manual
   const blocked =
     candidates.find((c) => c.blocked)?.blocked ??
+    (manual.length > 1
+      ? 'Multiple albums were manually matched to this release. Check their Spotify links in Sources.'
+      : preferred && members.length && !preferred.inLibrary
+        ? 'The manual match is outside the library. Check its Spotify link and the library album’s Sources.'
+        : null) ??
     (tracks.some((t) => t.rejected)
       ? 'Review the rejected Spotify track match in Sources first.'
       : null)
@@ -232,7 +253,7 @@ export async function spotifyReleasePlan(
   const libraryTracks = tracks.filter((t) => t.inLibrary).length
   const shared = sharedBarcodeAlbums(candidates)
   const stronger =
-    blocked || previous || shared.size
+    blocked || previous || preferred || shared.size
       ? undefined
       : strongerCandidate(candidates)
   const review = SpotifyReleaseReviewSchema.parse({
@@ -249,9 +270,11 @@ export async function spotifyReleasePlan(
       ...(shared.has(c.id) ? { sharedBarcode: true } : {}),
       blocked:
         c.blocked ??
-        (members.length && !c.inLibrary
-          ? 'A library album already claims this release.'
-          : null),
+        (preferred && !c.manualSpotifyMatch
+          ? 'Another album was manually matched to this Spotify release.'
+          : members.length && !c.inLibrary
+            ? 'A library album already claims this release.'
+            : null),
     })),
   })
   const evidence = candidates.map(({ id, referenceVersion, inLibrary }) => ({

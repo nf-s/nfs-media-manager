@@ -112,6 +112,7 @@ function ReleaseImpact({ review }: { review: SpotifyReleaseReview }) {
 
 function releaseEvidence(candidate: SpotifyReleaseCandidate) {
   return [
+    candidate.manualSpotifyMatch && 'Manually matched to this Spotify release',
     candidate.spotifyObservation && 'Spotify catalog observation',
     candidate.spotifySnapshot && 'Stored Spotify snapshot',
     candidate.spotifyReference &&

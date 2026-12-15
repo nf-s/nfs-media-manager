@@ -742,6 +742,69 @@ it('reopens a reviewed release after an addition gets a new competitor and block
   expect((await review()).candidates).toHaveLength(3)
 })
 
+it('confirms the matching manual Spotify album, preserves its ID and allows a separate Add', async () => {
+  const { membership } = await releaseConflict()
+  const plan = () => readSpotifyReleaseReview(spotifyAlbumId)
+  const before = await plan()
+  const manual = {
+    id: 'manual-album',
+    mediaItemId: 'original',
+    provider: 'spotify',
+    referenceType: 'album',
+    externalId: spotifyAlbumId,
+  }
+  await databaseClient.insert(schema.providerReferenceOverride).values({
+    ...manual,
+    id: 'earlier-choice',
+    externalId: extendedAlbumId,
+    createdAt: new Date('2020-01-01T00:00:00Z'),
+  })
+  expect((await plan()).blocked).toMatch(/manual/)
+  await databaseClient.insert(schema.providerReferenceOverride).values(manual)
+  const review = await plan()
+  expect(review.blocked).toBeNull()
+  expect(review.candidates.find((c) => c.id === 'original')).toMatchObject({
+    manualSpotifyMatch: true,
+    blocked: null,
+  })
+  expect(
+    review.candidates.find((c) => c.id === 'alternative')?.blocked,
+  ).toMatch(/manually/)
+  const choose = (revision: string, targetId = 'original') =>
+    chooseSpotifyRelease(spotifyAlbumId, { targetId, revision }, null)
+  await expect(choose(before.revision)).rejects.toMatchObject({
+    response: { statusCode: 409 },
+  })
+  await expect(choose(review.revision, 'alternative')).rejects.toMatchObject({
+    response: { statusCode: 409 },
+  })
+  const change = await choose(review.revision)
+  expect(await membership()).toMatchObject({
+    items: [{ mediaItemId: null, releaseDecision: { targetId: 'original' } }],
+  })
+  await undoLibraryChange(change.id)
+  expect((await plan()).blocked).toBeNull()
+  await redoLibraryChange(change.id)
+  expect(request).not.toHaveBeenCalled()
+  await expect(
+    addCatalogItem('original', 'fixture-owner'),
+  ).resolves.toMatchObject({ mediaItemId: 'original', created: true })
+  expect(
+    await databaseClient
+      .select()
+      .from(schema.providerReferenceOverride)
+      .where(eq(schema.providerReferenceOverride.id, manual.id)),
+  ).toMatchObject([manual])
+  expect(await membership()).toMatchObject({
+    items: [{ mediaItemId: 'original' }],
+  })
+  await databaseClient
+    .insert(schema.providerReferenceOverride)
+    .values({ ...manual, id: 'later-rival', mediaItemId: 'alternative' })
+  expect(await membership()).toMatchObject({ items: [{ ambiguous: true }] })
+  expect((await plan()).blocked).toMatch(/manually/)
+})
+
 it('protects changed tracks, hidden albums, rejected matches and manual release decisions', async () => {
   const { review, choose, membership } = await releaseConflict()
   const plan = await review()
@@ -777,17 +840,40 @@ it('protects changed tracks, hidden albums, rejected matches and manual release 
     externalId: spotifyAlbumId,
   })
   const manual = await review()
-  expect(manual.blocked).toMatch(/manual/)
+  expect(manual.blocked).toBeNull()
+  expect(manual.candidates.find((c) => c.id === 'original')?.blocked).toMatch(
+    /manually/,
+  )
   await expect(choose(manual.revision)).rejects.toMatchObject({
     response: { statusCode: 409 },
   })
+  await databaseClient.insert(schema.providerReferenceOverride).values({
+    id: 'other-manual',
+    mediaItemId: 'original',
+    provider: 'spotify',
+    referenceType: 'album',
+    externalId: spotifyAlbumId,
+  })
+  expect((await review()).blocked).toMatch(/manually/)
   await databaseClient.delete(schema.providerReferenceOverride)
   await databaseClient.insert(schema.mediaOverride).values({
     id: 'manual-spotify-url',
     mediaItemId: 'alternative',
     field: 'spotifyUrl',
-    value: spotifyAlbumId,
+    value: `https://open.spotify.com/album/${spotifyAlbumId}`,
   })
+  const urlReview = await review()
+  expect(urlReview.blocked).toBeNull()
+  expect(
+    urlReview.candidates.find((c) => c.id === 'alternative')
+      ?.manualSpotifyMatch,
+  ).toBe(true)
+  await databaseClient
+    .update(schema.mediaOverride)
+    .set({ value: extendedAlbumId })
+  await expect(choose(urlReview.revision, 'alternative')).rejects.toMatchObject(
+    { response: { statusCode: 409 } },
+  )
   expect((await review()).blocked).toMatch(/manual/)
   await databaseClient.delete(schema.mediaOverride)
   await databaseClient

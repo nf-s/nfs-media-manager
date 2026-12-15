@@ -40,6 +40,22 @@ export function spotifyClaimVersion(album: SQLWrapper, release: SQLWrapper) {
       and ${spotifyAlbumIdSql(sql`v.external_id`)}=${release})`
 }
 
+/** Overrides are a history. Compare only the current choice for each field,
+ * using the same ordering as provider-state. No choice yields SQL null. */
+export function manualSpotifyClaim(album: SQLWrapper, release: SQLWrapper) {
+  return sql`select bool_and(${spotifyAlbumIdSql(sql`manual.value`)} is not distinct from ${release}) as agrees
+    from (
+      (select distinct on (o.provider,o.reference_type) o.external_id as value
+       from provider_reference_override o where o.media_item_id=${album}
+         and ${spotifyAlbumReferenceSql(sql`o.provider`, sql`o.reference_type`, true)}
+       order by o.provider,o.reference_type,o.created_at desc,o.id desc)
+      union all
+      (select o.value #>> '{}' from media_override o
+       where o.media_item_id=${album} and o.field='spotifyUrl'
+       order by o.created_at desc,o.id desc limit 1)
+    ) manual`
+}
+
 /** Check both the source of the ID and decisions that a review must never override. */
 export function spotifyClaimProblem(album: SQLWrapper, release: SQLWrapper) {
   return sql`case
@@ -48,10 +64,6 @@ export function spotifyClaimProblem(album: SQLWrapper, release: SQLWrapper) {
       and ${spotifyAlbumIdSql(sql`r.external_id`)}=${release}
       and (r.metadata->>'rejected'='true' or r.metadata->>'verified'='false' or r.metadata->>'superseded'='true'))
       then 'This Spotify reference was rejected or replaced.'
-    when exists (select from provider_reference_override o where o.media_item_id=${album}
-      and ${spotifyAlbumReferenceSql(sql`o.provider`, sql`o.reference_type`, true)})
-      or exists (select from media_override o where o.media_item_id=${album} and o.field='spotifyUrl')
-      then 'Review the manual Spotify choice in Sources first.'
     when exists (select from album stored where stored.media_item_id=${album}
       and ${spotifyAlbumIdSql(sql`stored.spotify_url`)}<>${release})
       then 'This album has a different Spotify URL. Review Sources first.'
@@ -88,7 +100,9 @@ export function activeSpotifyReleaseDecisions(scope?: SQL, knownClaims?: SQL) {
           and held.album_id<>all(d.other_ids))
       and not exists (select from catalog_media_alias a where a.alias_id=d.target_id or a.alias_id=any(d.other_ids))
       and not exists (select from unnest(array_prepend(d.target_id,d.other_ids)) checked(id)
-        where ${spotifyClaimProblem(sql`checked.id`, sql`d.spotify_album_id`)} is not null)
+        cross join lateral (${manualSpotifyClaim(sql`checked.id`, sql`d.spotify_album_id`)}) manual
+        where manual.agrees is false or (manual.agrees and checked.id<>d.target_id)
+          or ${spotifyClaimProblem(sql`checked.id`, sql`d.spotify_album_id`)} is not null)
       and not exists (select from media_item alt where alt.id=any(d.other_ids)
         and (alt.metadata->>'legacyHidden'='true' or (alt.in_library and not m.in_library)))`
 }

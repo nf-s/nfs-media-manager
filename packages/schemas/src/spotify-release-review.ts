@@ -63,6 +63,7 @@ export const SpotifyReleaseCandidateSchema = z.object({
   musicBrainzRule: z.string().nullable(),
   musicBrainzReleaseId: z.string().nullable(),
   copiedUrl: z.boolean(),
+  manualSpotifyMatch: z.literal(true).optional(),
   strongerEvidence: z.literal(true).optional(),
   sharedBarcode: z.literal(true).optional(),
   keepSeparateChangeId: z.string().nullable().optional(),
