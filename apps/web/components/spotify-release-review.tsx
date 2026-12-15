@@ -124,6 +124,7 @@ function releaseEvidence(candidate: SpotifyReleaseCandidate) {
 
 function ReleaseCandidate({
   candidate,
+  current,
   group,
   selected,
   disabled,
@@ -131,6 +132,7 @@ function ReleaseCandidate({
   onSelect,
 }: {
   candidate: SpotifyReleaseCandidate
+  current: boolean
   group: string
   selected: boolean
   disabled: boolean
@@ -167,6 +169,7 @@ function ReleaseCandidate({
       <MediaThumb kind="album" src={candidate.artworkUrl} />
       <div className="dtl-identity">
         <label htmlFor={id}>
+          {current && 'This album · '}
           <strong>{candidate.title}</strong>
           {candidate.artists.length ? ` · ${candidate.artists.join(', ')}` : ''}
           {candidate.releaseDate
@@ -256,11 +259,13 @@ function ReleaseCandidate({
 
 export function SpotifyReleaseReviewDialog({
   spotifyAlbumId,
+  albumId,
   trackId,
   onSaved,
   onClose,
 }: {
   spotifyAlbumId: string
+  albumId?: string
   trackId?: string
   onSaved: (change: LibraryChange) => void
   onClose: () => void
@@ -346,7 +351,10 @@ export function SpotifyReleaseReviewDialog({
         <>
           {review.blocked && <Notice tone="attention">{review.blocked}</Notice>}
           {!review.blocked && (
-            <p>Choose the album this Spotify release should open.</p>
+            <p>
+              Choose the album this Spotify release should open.
+              {albumId && ' This choice does not add it to your library.'}
+            </p>
           )}
           {review.previousTargetId && (
             <p>
@@ -363,6 +371,7 @@ export function SpotifyReleaseReviewDialog({
                 <ReleaseCandidate
                   key={candidate.id}
                   candidate={candidate}
+                  current={candidate.id === albumId}
                   group={group}
                   selected={selected?.id === candidate.id}
                   disabled={unavailable || Boolean(review.blocked)}
@@ -436,11 +445,13 @@ export function SpotifyReleaseReviewButton({
 
 export function SpotifyReleaseReviewAction({
   spotifyAlbumId,
+  albumId,
   trackId,
   label,
   onSaved,
 }: {
   spotifyAlbumId: string
+  albumId?: string
   trackId?: string
   label?: string
   onSaved?: (change: LibraryChange) => void
@@ -455,6 +466,7 @@ export function SpotifyReleaseReviewAction({
       {open && (
         <SpotifyReleaseReviewDialog
           spotifyAlbumId={spotifyAlbumId}
+          albumId={albumId}
           trackId={trackId}
           onSaved={(change) => onSaved?.(change)}
           onClose={() => setOpen(false)}
@@ -469,11 +481,13 @@ export function SpotifyReleaseChangeNotice({
   changeId = change?.id,
   target,
   onChanged,
+  nextStep,
 }: {
   change?: LibraryChange
   changeId?: string
   target: { id: string; title: string }
   onChanged?: (change: LibraryChange) => void
+  nextStep?: string
 }) {
   const [error, setError] = useState<string | null>(null)
   const undo = change && (
@@ -511,9 +525,48 @@ export function SpotifyReleaseChangeNotice({
         <DetailLink kind="album" id={target.id}>
           {target.title}
         </DetailLink>
-        .
+        .{nextStep && ` ${nextStep}`}
       </Notice>
       {error && <Notice tone="danger">{error}</Notice>}
     </>
+  )
+}
+
+export function SpotifyReleaseAdditionNotice({
+  albumId,
+  spotifyAlbumId,
+  message,
+}: {
+  albumId: string
+  spotifyAlbumId: string
+  message: string
+}) {
+  const [change, setChange] = useState<LibraryChange>()
+  if (change?.target && !change.undoneAt)
+    return (
+      <SpotifyReleaseChangeNotice
+        change={change}
+        target={change.target}
+        onChanged={setChange}
+        nextStep={
+          change.target.id === albumId
+            ? 'Choose Add to library again to add this album.'
+            : 'Open the chosen album to check its library status.'
+        }
+      />
+    )
+  return (
+    <Notice
+      tone="attention"
+      action={
+        <SpotifyReleaseReviewAction
+          spotifyAlbumId={spotifyAlbumId}
+          albumId={albumId}
+          onSaved={setChange}
+        />
+      }
+    >
+      {message}
+    </Notice>
   )
 }

@@ -8,6 +8,10 @@ Open **System → Matches** and choose Tracks, Albums, Artists, Films or Subscri
 
 Open **Review matches** in a track’s **Overview → Albums** or **Sources → Album**. To work through unresolved releases, open **System → Matches** with Tracks selected and choose **Spotify releases**. The list shows each release once, with the releases affecting the most library tracks first.
 
+If opening a track’s album or choosing **Add to library** stops at a Spotify release conflict, choose **Review matches** there. A list row opens the comparison directly. **This album** marks the record you tried to add. **Cancel** keeps the current view. After **Use this album**, a track link or list row opens the chosen album. An Add from album detail stays on the original album. Follow the chosen album’s link if it differs, then choose **Add to library** if it is still outside your library.
+
+After a manual album merge, **Add to library** on the album you kept accepts the other claims from that merge while they remain its outside editions. This adds only the kept album. It leaves the edition records and Spotify links intact. An additional claimant, a protected match or undoing the merge can require review again.
+
 Expand the track counts to see which tracks use the release. Compare the albums, their dates, track lists and library status. **Sources** opens the stored evidence. A Spotify URL copied by the MusicBrainz ID pass comes from the same selection as the ID. A catalog observation alone does not establish the correct edition.
 
 **Stronger evidence** identifies a single album with a direct Spotify reference and a Spotify observation or snapshot when the other matches rely on copied MusicBrainz IDs alone. If albums independently share a barcode, the comparison flags the shared barcode and omits the stronger evidence label. It ignores leading zeroes and codes copied by the MusicBrainz ID pass. No album is preselected.

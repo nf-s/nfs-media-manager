@@ -1,7 +1,9 @@
 import type { QueryClient } from '@tanstack/react-query'
+import { z } from 'zod'
 import { LibraryChangeSchema } from '@repo/schemas/library-changes'
 import {
   SpotifyReleaseChoiceSchema,
+  SpotifyReleaseConflictSchema,
   SpotifyReleasePageSchema,
   SpotifyReleaseQuerySchema,
   SpotifyReleaseReviewSchema,
@@ -11,6 +13,26 @@ import { fetchApiData } from './api'
 import type { LibraryChangeQuery } from './library-changes'
 
 const path = '/api/v1/manual-add/spotify-releases'
+export const spotifyReleaseConflict = {
+  status: 409,
+  schema: SpotifyReleaseConflictSchema,
+}
+const ReleaseConflictError = z.object({
+  statusCode: z.literal(409),
+  data: SpotifyReleaseConflictSchema,
+})
+
+export function spotifyConflictAction(error: unknown) {
+  return ReleaseConflictError.safeParse(error).data?.data
+}
+
+export function conflictingSpotifyRelease(error: unknown) {
+  const conflict = spotifyConflictAction(error)
+  return conflict?.action === 'review-spotify-release'
+    ? conflict.spotifyAlbumId
+    : undefined
+}
+
 const releasePath = (spotifyAlbumId: string) =>
   `${path}/${encodeURIComponent(spotifyAlbumId)}`
 export const spotifyReleasePagesKey = ['spotify-release-pages']

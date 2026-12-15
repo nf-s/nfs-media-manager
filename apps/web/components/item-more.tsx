@@ -1,10 +1,13 @@
 'use client'
 
 import { useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { BookPlus, ListMusic, Maximize2, X } from 'lucide-react'
 import type { LibraryPlaylistLibrary } from '@repo/schemas/library-playlists'
 import { RowMoreMenu, type DetailMenuItem } from './action-menu'
 import { CatalogItemMore } from './catalog-detail'
+import { SpotifyReleaseReviewDialog } from './spotify-release-review'
+import { spotifyConflictAction } from '@/utils/spotify-release-review'
 import { useDetailInspector } from './detail-inspector-context'
 import { LibraryPlaylistPicker } from './library-playlist-picker'
 import type { TrackPlayback } from './playlist-addition-controls'
@@ -82,8 +85,8 @@ export function libraryAddMenuItem(addition: LibraryAddition): DetailMenuItem {
     label: 'Add to library',
     icon: icon.library,
     disabled: addition.disabled || addition.feedback?.phase === 'pending',
-    onSelect: () => {
-      if (addition.choose) addition.choose()
+    onSelect: (button) => {
+      if (addition.choose) addition.choose(button)
       // The menu's button and the item's own error report the failure.
       else addition.add().catch(() => undefined)
     },
@@ -132,6 +135,7 @@ type Picking = TrackPlayback & {
 export function ItemMore({
   library,
   item,
+  onNavigate,
   detailView,
   playlist,
   place,
@@ -146,6 +150,7 @@ export function ItemMore({
   library: LibraryPlaylistLibrary
   /** The item's library ID; an item outside the library may have none. */
   item: { id?: string; title: string }
+  onNavigate?: () => void
   detailView?: Record<string, string>
   playlist?: ItemMorePlaylist
   /** Adds an item outside the library; leave it out for a library item. */
@@ -166,6 +171,11 @@ export function ItemMore({
   const anchor = useRef<HTMLElement | null>(null)
   const [picking, setPicking] = useState<Picking | null>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [review, setReview] = useState<{
+    albumId: string
+    spotifyAlbumId: string
+    container: Element
+  }>()
   const view = detailView && new URLSearchParams(detailView)
   const { id, title } = item
   /**
@@ -200,8 +210,39 @@ export function ItemMore({
     id,
     view: view?.toString(),
   }
+  // List and player rows have no detail header to hold a recovery notice.
+  function openAlbum(id: string) {
+    onNavigate?.()
+    inspector?.open({ kind: 'album', id })
+  }
+  function addAlbum(
+    button: HTMLElement,
+    albumId: string,
+    add: () => Promise<string>,
+  ) {
+    void add().catch((error: unknown) => {
+      const conflict = spotifyConflictAction(error)
+      if (conflict?.action === 'review-spotify-release')
+        setReview({
+          albumId,
+          spotifyAlbumId: conflict.spotifyAlbumId,
+          container: button.closest('[popover]') ?? document.body,
+        })
+      else if (conflict?.action === 'open-chosen-album')
+        openAlbum(conflict.targetId)
+    })
+  }
   const items = addition
-    ? outsideItemMenuItems({ addition, onAdd: pick })
+    ? outsideItemMenuItems({
+        addition:
+          library === 'albums' && id && !addition.choose
+            ? {
+                ...addition,
+                choose: (button) => addAlbum(button, id, addition.add),
+              }
+            : addition,
+        onAdd: pick,
+      })
     : target
       ? itemMoreMenuItems({
           playlist,
@@ -231,6 +272,20 @@ export function ItemMore({
         variant={variant}
         feedback={addition?.feedback}
       />
+      {/* Keep the Queue popover open, outside its fixed-size row buttons. */}
+      {review &&
+        review.albumId === id &&
+        createPortal(
+          <SpotifyReleaseReviewDialog
+            albumId={review.albumId}
+            spotifyAlbumId={review.spotifyAlbumId}
+            onClose={() => setReview(undefined)}
+            onSaved={({ target }) => {
+              if (target) openAlbum(target.id)
+            }}
+          />,
+          review.container,
+        )}
       {picking && (
         <LibraryPlaylistPicker
           subject={picking.subject}

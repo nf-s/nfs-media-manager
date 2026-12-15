@@ -9,6 +9,7 @@ import {
 } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 import type { ButtonFeedback } from '@repo/ui/components/ui/button'
+import { spotifyConflictAction } from '@/utils/spotify-release-review'
 
 /** The noun an Add to Library action names its item by. */
 export type LibraryActionKind =
@@ -31,7 +32,7 @@ export type LibraryAddition = {
    * manual add dialog, which then opens the added item. Add to playlist…
    * always uses `add`.
    */
-  choose?: () => void
+  choose?: (anchor: HTMLElement) => void
   /** How the addition is going, shown on the menu's button. */
   feedback?: ButtonFeedback
   disabled?: boolean
@@ -213,6 +214,12 @@ export function saveLibraryAddition(
         return id
       },
       (error: unknown) => {
+        // The review is the next step. A retry badge would follow the album
+        // into the inspector even after the user had resolved the conflict.
+        if (target.kind === 'album' && spotifyConflictAction(error)) {
+          for (const key of keys) client.setQueryData(key, null)
+          throw error
+        }
         const status =
           error !== null && typeof error === 'object' && 'statusCode' in error
             ? error.statusCode

@@ -26,6 +26,7 @@ import {
 } from '@/hooks/use-library-addition'
 import { addCatalogMedia, catalogDiscoveries } from '@/utils/catalog-api'
 import { invalidateManualMediaAddition } from '@/utils/manual-media-add'
+import { spotifyConflictAction } from '@/utils/spotify-release-review'
 import { providerLogoUrl } from '@/utils/provider-logos'
 import { discoverySourceLabels } from '@/utils/library-scope'
 import { providerLabel } from '@/utils/field-provenance'
@@ -34,6 +35,10 @@ import { DetailLink } from './detail-link'
 import { libraryChangesPaths } from './library-changes'
 import { ItemMore } from './item-more'
 import { errorMessage } from './lastfm-sync'
+import {
+  SpotifyReleaseAdditionNotice,
+  SpotifyReleaseChangeNotice,
+} from './spotify-release-review'
 
 function nativeQueryKeys(kind: CatalogNativeKind, id: string) {
   switch (kind) {
@@ -168,11 +173,33 @@ export function useCatalogLibraryAddition({
     },
   })
   const saved = inLibrary || Boolean(receipt?.committedId)
-  const error = action.isError && action.variables === id && (
-    <Notice tone="danger">
-      {errorMessage(action.error, 'Could not add to library.')}
-    </Notice>
-  )
+  const failure =
+    action.isError && action.variables === id ? action.error : null
+  const conflict =
+    failure && kind === 'album' ? spotifyConflictAction(failure) : undefined
+  const error =
+    failure &&
+    (conflict?.action === 'open-chosen-album' ? (
+      <SpotifyReleaseChangeNotice
+        changeId={conflict.changeId}
+        target={{ id: conflict.targetId, title: conflict.targetTitle }}
+        nextStep="Open the chosen album or undo the choice in History."
+      />
+    ) : conflict ? (
+      <SpotifyReleaseAdditionNotice
+        key={id}
+        albumId={id}
+        spotifyAlbumId={conflict.spotifyAlbumId}
+        message={errorMessage(
+          failure,
+          'Multiple albums match this Spotify release.',
+        )}
+      />
+    ) : (
+      <Notice tone="danger">
+        {errorMessage(failure, 'Could not add to library.')}
+      </Notice>
+    ))
   const savedId = receipt?.committedId ?? id
   if (saved) return { error, savedId }
   return {

@@ -21,7 +21,11 @@ import {
   invalidateManualMediaAddition,
   rememberManualMediaAddition,
 } from '@/utils/manual-media-add'
-import { spotifyReleaseChangeQuery } from '@/utils/spotify-release-review'
+import {
+  conflictingSpotifyRelease,
+  spotifyReleaseChangeQuery,
+  spotifyReleaseConflict,
+} from '@/utils/spotify-release-review'
 import {
   describeScrobbledAlbum,
   describeUnlistedAlbum,
@@ -80,6 +84,7 @@ export function useTrackAlbumAddition(item: TrackDetail) {
               SpotifyAlbumReferenceResultSchema,
               {
                 method: 'POST',
+                errorData: spotifyReleaseConflict,
                 body: JSON.stringify({
                   trackId: item.id,
                   spotifyAlbumId,
@@ -109,9 +114,12 @@ export function useTrackAlbumAddition(item: TrackDetail) {
   const unlisted = releaseDecision || album?.id === savedId ? null : savedId
   const catalogId = releaseDecision?.targetId ?? savedId ?? album?.id ?? null
   const saved = Boolean(savedId)
+  const failure = add.isError && add.variables === exactId ? add.error : null
+  const needsReview =
+    failure && exactId && conflictingSpotifyRelease(failure) === exactId
   const error =
-    add.isError && add.variables === exactId
-      ? errorMessage(add.error, 'Could not add album.')
+    failure && !needsReview
+      ? errorMessage(failure, 'Could not add album.')
       : null
   const canAdd =
     membership.isSuccess &&
@@ -170,12 +178,14 @@ export function useTrackAlbumAddition(item: TrackDetail) {
     action,
     showingReceipt: feedback?.phase === 'done',
     error,
-    releaseConflict: exact?.ambiguous
-      ? {
-          candidateCount: exact.releaseConflict?.candidateCount,
-          hidden: exact.releaseConflict?.hidden ?? false,
-        }
-      : null,
+    clearAddConflict: needsReview ? add.reset : undefined,
+    releaseConflict:
+      needsReview || exact?.ambiguous
+        ? {
+            candidateCount: exact?.releaseConflict?.candidateCount,
+            hidden: exact?.releaseConflict?.hidden ?? false,
+          }
+        : null,
     releaseDecision,
     membershipUpdatedAt: membership.dataUpdatedAt,
   }
@@ -268,26 +278,31 @@ export function TrackSpotifyReleaseNotice({
           )}
         </div>
       )}
-      {releaseConflict && exactId && (!target || change?.undoneAt) && (
-        <Notice
-          tone="attention"
-          action={
-            <SpotifyReleaseReviewAction
-              key={exactId}
-              spotifyAlbumId={exactId}
-              trackId={item.id}
-              label={hidden ? 'Review hidden album' : undefined}
-              onSaved={remember}
-            />
-          }
-        >
-          {hidden
-            ? 'The matching album is hidden.'
-            : count !== undefined && count > 1
-              ? `${formatCount(count)} albums match this Spotify release.`
-              : 'More than one catalog record matches this Spotify release.'}
-        </Notice>
-      )}
+      {releaseConflict &&
+        exactId &&
+        (addition.clearAddConflict || !target || change?.undoneAt) && (
+          <Notice
+            tone="attention"
+            action={
+              <SpotifyReleaseReviewAction
+                key={exactId}
+                spotifyAlbumId={exactId}
+                trackId={addition.clearAddConflict ? undefined : item.id}
+                label={hidden ? 'Review hidden album' : undefined}
+                onSaved={(change) => {
+                  addition.clearAddConflict?.()
+                  remember(change)
+                }}
+              />
+            }
+          >
+            {hidden
+              ? 'The matching album is hidden.'
+              : count !== undefined && count > 1
+                ? `${formatCount(count)} albums match this Spotify release.`
+                : 'More than one catalog record matches this Spotify release.'}
+          </Notice>
+        )}
     </>
   )
 }

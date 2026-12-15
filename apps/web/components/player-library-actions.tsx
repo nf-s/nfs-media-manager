@@ -410,12 +410,14 @@ export function playerMenuLibraryId({
  */
 export function PlayerItemMore({
   item,
+  onNavigate,
   membership,
   showSaved = false,
   showFeedback = true,
   extraItems = [],
 }: {
   item: PlaybackLibraryItem
+  onNavigate?: () => void
   membership: PlayerLibraryMembership
   showSaved?: boolean
   /** False for a second copy of a More shown elsewhere with the feedback. */
@@ -476,7 +478,12 @@ export function PlayerItemMore({
   return (
     <ItemMore
       library={playlistLibraries[item.kind]}
-      item={{ id: libraryId ?? undefined, title: item.title }}
+      onNavigate={onNavigate}
+      item={{
+        id:
+          libraryId ?? (item.kind === 'album' ? missing?.catalogId : undefined),
+        title: item.title,
+      }}
       addition={addition}
       spotifyItemId={spotify?.spotifyItemId}
       spotifyTrackId={spotify?.spotifyTrackId}

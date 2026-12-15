@@ -214,8 +214,10 @@ export async function spotifyReleasePlan(
   if (trackId && !tracks.some((t) => t.id === trackId)) throw changed()
   const members = candidates.filter((c) => c.inLibrary)
   const effective = members.length ? members : candidates
+  // A release opened directly from Add or an album link must include the
+  // outside records that block that action, even with one library match.
   const active =
-    await reader.execute(sql`select 1 from (${spotifyReleaseMembers([spotifyAlbumId])}) matches
+    await reader.execute(sql`select 1 from (${spotifyReleaseMembers([spotifyAlbumId], !trackId)}) matches
     where hidden or candidate_count>1`)
   if (!active.rows.length || !effective.length) throw changed()
   const blocked =
@@ -258,6 +260,38 @@ export async function spotifyReleasePlan(
     member: inLibrary,
   }))
   return { review, previous, evidence }
+}
+
+/** Add can honour the album the owner kept without choosing a Spotify
+ * destination for other tracks. Edition membership alone isn't a choice. */
+export async function isKeptSpotifyAlbum(
+  reader: ChangeReader,
+  spotifyAlbumId: string,
+  albumId: string,
+) {
+  const { review, previous } = await spotifyReleasePlan(reader, spotifyAlbumId)
+  if (previous || review.blocked || review.candidates.length < 2) return false
+  const kept = review.candidates.find((candidate) => candidate.id === albumId)
+  if (!kept || kept.editionOfId || kept.blocked) return false
+  const others = review.candidates.filter(
+    (candidate) => candidate.id !== albumId,
+  )
+  if (
+    others.some(
+      (candidate) => candidate.inLibrary || candidate.editionOfId !== albumId,
+    )
+  )
+    return false
+  const { rows } = await reader.execute(sql`
+    select 1 from library_change c
+    join library_change_effect e on e.change_id=c.id and e.type='album-edition'
+    where kind='album' and actor='owner' and action='merge' and undone_at is null
+      and target->>'id'=${albumId}
+      and e.record_ids @> ${sql.param([albumId])}::text[]
+      and e.payload->'steps' @> ${JSON.stringify(others.map(({ id }) => ({ id, to: albumId })))}::jsonb
+      and sources @> ${JSON.stringify(others.map(({ id }) => ({ id })))}::jsonb
+    limit 1`)
+  return rows.length > 0
 }
 
 export async function readSpotifyReleaseReview(

@@ -8,11 +8,16 @@ import { State } from '@repo/ui/components/ds/feedback'
 import { useQueryFetching } from '@/hooks/useQueryFetching'
 import { fetchApiData } from '@/utils/api'
 import { detailPageHref, type DetailTarget } from '@/utils/detail-inspector'
+import {
+  conflictingSpotifyRelease,
+  spotifyReleaseConflict,
+} from '@/utils/spotify-release-review'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import { CreatorDetailState } from './creator-detail-state'
 import { useDetailInspector } from './detail-inspector-context'
 import { errorMessage } from './lastfm-sync'
 import { useConfig } from './providers'
+import { SpotifyReleaseReviewAction } from './spotify-release-review'
 
 export function useSpotifyAlbumReference(
   trackId: string | null,
@@ -27,6 +32,7 @@ export function useSpotifyAlbumReference(
       SpotifyAlbumResolutionSchema,
       {
         method: 'POST',
+        errorData: spotifyReleaseConflict,
         body: JSON.stringify({
           trackId,
           spotifyAlbumId: spotifyAlbumId ?? undefined,
@@ -85,6 +91,27 @@ export function SpotifyAlbumReferenceState({
   function retry() {
     return album.refetch()
   }
+  const error = album.read.error ?? album.error
+  const releaseId = conflictingSpotifyRelease(error)
+  if (releaseId && !album.isFetching)
+    return (
+      <State
+        title={errorMessage(
+          error,
+          'Multiple albums match this Spotify release.',
+        )}
+        action={
+          <SpotifyReleaseReviewAction
+            key={releaseId}
+            spotifyAlbumId={releaseId}
+            onSaved={() => {
+              album.read.reset()
+              void album.refetch()
+            }}
+          />
+        }
+      />
+    )
   if (album.data?.mediaItemId === null)
     return (
       <State

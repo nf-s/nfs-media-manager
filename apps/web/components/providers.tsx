@@ -12,6 +12,7 @@ import { usePathname } from 'next/navigation'
 import { createContext, useContext, useLayoutEffect } from 'react'
 import { observeDocumentBrowsePath } from '@/hooks/useBrowsePerformance'
 import { clientQueryDefaults } from '@/utils/query-cache'
+import { spotifyConflictAction } from '@/utils/spotify-release-review'
 import {
   isPlaybackCatalogBusy,
   offerPlaybackCatalogRetry,
@@ -66,6 +67,8 @@ function isMessageOnlyObject(value: unknown): value is { message: string } {
 }
 
 function handleError(data: unknown): void {
+  // The album, track or row already offers the review or the chosen album.
+  if (spotifyConflictAction(data)) return
   const message =
     typeof data === 'string'
       ? data

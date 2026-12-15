@@ -398,6 +398,7 @@ function NowPlaying({
   const titleMore = titleItem && !primaryAlbum && (
     <PlayerItemMore
       item={titleItem}
+      onNavigate={onNavigate}
       membership={membership}
       showSaved={!inQueue && titleItem === playing.track}
     />
@@ -432,10 +433,18 @@ function NowPlaying({
           {secondary &&
             (inQueue ? (
               <QueueLibrarySlot>
-                <PlayerItemMore item={secondary} membership={membership} />
+                <PlayerItemMore
+                  item={secondary}
+                  membership={membership}
+                  onNavigate={onNavigate}
+                />
               </QueueLibrarySlot>
             ) : (
-              <PlayerItemMore item={secondary} membership={membership} />
+              <PlayerItemMore
+                item={secondary}
+                membership={membership}
+                onNavigate={onNavigate}
+              />
             ))}
         </span>
       )}
@@ -1125,10 +1134,15 @@ function QueueRows({
             </span>
             <QueueLibrarySlot touch>
               {!(queued && entry.item.kind === 'album') && (
-                <PlayerItemMore item={entry.identity} membership={membership} />
+                <PlayerItemMore
+                  item={entry.identity}
+                  membership={membership}
+                  onNavigate={onNavigate}
+                />
               )}
             </QueueLibrarySlot>
             <QueueRowActions
+              onNavigate={onNavigate}
               section={section}
               entry={entry}
               index={index}
@@ -1157,6 +1171,7 @@ function expandAlbumItem(
 }
 
 function QueueRowActions({
+  onNavigate,
   section,
   entry,
   index,
@@ -1164,6 +1179,7 @@ function QueueRowActions({
   actions,
   membership,
 }: {
+  onNavigate: () => void
   section: QueueSection
   entry: QueueEntry & { identity: PlaybackLibraryItem }
   index: number
@@ -1239,6 +1255,7 @@ function QueueRowActions({
       {queued && entry.item.kind === 'album' && (
         <PlayerItemMore
           item={entry.identity}
+          onNavigate={onNavigate}
           membership={membership}
           extraItems={[
             expandAlbumItem(edit.pending, () =>
@@ -1426,6 +1443,7 @@ function QueueContents({
             {playingAlbum && (
               <PlayerItemMore
                 item={queuedLibraryItem(playingAlbum)}
+                onNavigate={onNavigate}
                 membership={playing.membership}
                 extraItems={[
                   expandAlbumItem(

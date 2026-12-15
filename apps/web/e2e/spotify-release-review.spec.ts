@@ -1,11 +1,13 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { LibraryChangeSchema } from '@repo/schemas/library-changes'
 import { CatalogMembershipInputSchema } from '@repo/schemas/manual-add'
+import { AlbumDetailSchema } from '@repo/schemas/media'
 import {
   SpotifyReleaseCandidateSchema,
   SpotifyReleaseChoiceSchema,
 } from '@repo/schemas/spotify-release-review'
 import { TrackDetailSchema } from '@repo/schemas/tracks'
+import { webOrigin } from './preview'
 
 const spotifyAlbumId = '1234567890ABCDEFGHIJKL'
 const path = '/api/v1/manual-add/spotify-releases'
@@ -396,3 +398,306 @@ test('reviews offline, requires a fresh explicit choice and shares Undo across t
   expect(writes).toBe(3)
   expect(providerWrites).toBe(0)
 })
+
+const otherEdition = SpotifyReleaseCandidateSchema.parse({
+  ...chosen,
+  id: 'fixture-review-other-edition',
+  title: 'Earlier pressing',
+  releaseDate: '2022-06-09',
+})
+
+async function routeReviewAlbums(page: Page, inLibrary: boolean) {
+  const response = await page.request.get(
+    `${webOrigin}/api/v1/albums/pv-album-01`,
+  )
+  expect(response.ok()).toBe(true)
+  const seedAlbum = AlbumDetailSchema.parse((await response.json()).data)
+  for (const candidate of [chosen, otherEdition]) {
+    const album = AlbumDetailSchema.parse({
+      ...seedAlbum,
+      id: candidate.id,
+      slug: candidate.id,
+      title: candidate.title,
+      releaseDate: candidate.releaseDate,
+      inLibrary,
+      dateAdded: inLibrary ? seedAlbum.dateAdded : null,
+      spotifyUrl: `https://open.spotify.com/album/${spotifyAlbumId}`,
+    })
+    await page.route(`**/api/v1/albums/${album.id}`, (route) =>
+      route.fulfill(success(album)),
+    )
+  }
+  return seedAlbum.id
+}
+
+for (const target of [chosen, otherEdition]) {
+  test(`Add from a nested album inspector can review and choose ${target.title}`, async ({
+    page,
+  }) => {
+    const parentAlbumId = await routeReviewAlbums(page, false)
+
+    let adds = 0
+    let choices = 0
+    const revision = 'addition-review-revision'
+    const message =
+      'Multiple albums match this Spotify release. Choose which album to use before adding it.'
+    await page.route('**/api/v1/catalog/media/*/add', (route) => {
+      expect(new URL(route.request().url()).pathname).toBe(
+        `/api/v1/catalog/media/${choices ? target.id : chosen.id}/add`,
+      )
+      expect(route.request().method()).toBe('POST')
+      adds += 1
+      if (choices)
+        return route.fulfill(success({ mediaItemId: target.id, created: true }))
+      return route.fulfill({
+        status: 409,
+        json: {
+          statusCode: 409,
+          message,
+          data: { action: 'review-spotify-release', spotifyAlbumId },
+        },
+      })
+    })
+    await page.route(`**${path}/${spotifyAlbumId}**`, (route) => {
+      if (route.request().method() === 'GET')
+        return route.fulfill(
+          success({
+            spotifyAlbumId,
+            revision,
+            previousTargetId: null,
+            libraryTracks: 0,
+            outsideTracks: 0,
+            tracks: [],
+            candidates: [chosen, otherEdition],
+            blocked: null,
+          }),
+        )
+      expect(route.request().method()).toBe('POST')
+      expect(route.request().postDataJSON()).toMatchObject({
+        targetId: target.id,
+        revision,
+      })
+      choices += 1
+      return route.fulfill(
+        success({
+          ...change,
+          target: { ...change.target, id: target.id, title: target.title },
+        }),
+      )
+    })
+
+    const inspect = JSON.stringify([
+      {
+        kind: 'album',
+        id: parentAlbumId,
+        view: 'tab=appearances&sourceMode=closed',
+      },
+      {
+        kind: 'collection',
+        id: 'fixture-review-collection',
+        mediaType: 'album',
+        view: 'libraryScope=all&view=list',
+      },
+      {
+        kind: 'album',
+        id: chosen.id,
+        view: 'sourceProvider=spotify&sourceMode=history',
+      },
+    ])
+    const search = new URLSearchParams({
+      sortBy: 'publishedAt',
+      direction: 'desc',
+      q: 'Fixture mix',
+      inspect,
+    })
+    await page.goto(`/mixes?${search}`)
+    const inspector = page.getByRole('complementary', { name: 'Album details' })
+    const heading = inspector.getByRole('heading', { name: chosen.title })
+    await expect(heading).toBeVisible()
+    await expect(page).toHaveURL(
+      (url) =>
+        url.pathname === '/mixes' &&
+        url.searchParams.get('inspect') === inspect,
+    )
+    const inspectionUrl = page.url()
+    const more = inspector.getByRole('button', {
+      name: /^(?:.+ · )?More actions$/,
+    })
+    const add = inspector.getByRole('menuitem', { name: 'Add to library' })
+    await more.click()
+    await add.click()
+    await expect(inspector.getByText(message)).toBeVisible()
+    const review = inspector.getByRole('button', { name: 'Review matches' })
+    await review.click()
+    const dialog = page.getByRole('dialog', {
+      name: 'Review Spotify release matches',
+    })
+    await expect(
+      dialog.getByRole('radio', {
+        name: /Catalog edition.*This album|This album.*Catalog edition/,
+      }),
+    ).toBeVisible()
+    const confirm = dialog.getByRole('button', { name: 'Use this album' })
+    await expect(confirm).toBeDisabled()
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(review).toBeFocused()
+    await expect(page).toHaveURL(inspectionUrl)
+    expect(choices).toBe(0)
+
+    await review.click()
+    await dialog.getByRole('radio', { name: new RegExp(target.title) }).check()
+    await confirm.click()
+    await expect(dialog).toHaveCount(0)
+    await expect(page).toHaveURL(inspectionUrl)
+    await expect(more).not.toHaveAttribute('data-feedback', 'failed')
+    await expect(heading).toBeVisible()
+    await expect(
+      inspector.getByRole('button', { name: 'Undo', exact: true }),
+    ).toBeEnabled()
+    await expect(
+      inspector.getByRole('link', { name: 'History', exact: true }),
+    ).toHaveAttribute('href', `/albums/changes?changeId=${change.id}`)
+    expect(choices).toBe(1)
+    expect(adds).toBe(1)
+    if (target.id === chosen.id) {
+      await expect(
+        inspector.getByText(/Choose Add to library again/),
+      ).toBeVisible()
+    } else {
+      await expect(inspector.getByText(/Open the chosen album/)).toBeVisible()
+      const openChosen = inspector.getByRole('link', {
+        name: target.title,
+        exact: true,
+      })
+      await openChosen.click()
+      await expect(
+        inspector.getByRole('heading', { name: target.title }),
+      ).toBeVisible()
+      expect(adds).toBe(1)
+    }
+    await more.click()
+    await add.click()
+    await expect.poll(() => adds).toBe(2)
+    await expect(inspector.getByText(message)).toHaveCount(0)
+    await expect(
+      inspector.getByRole('heading', { name: target.title }),
+    ).toBeVisible()
+  })
+}
+
+for (const useInspector of [true, false]) {
+  test(`opening an ambiguous Spotify release ${useInspector ? 'in the Tracks inspector' : 'on its own page'} offers review`, async ({
+    page,
+  }) => {
+    await routeReviewAlbums(page, true)
+    const revision = 'open-release-review-revision'
+    const message =
+      'Multiple albums match this Spotify release. Choose which album to open.'
+    let opens = 0
+    let choices = 0
+    const unexpectedRequests: string[] = []
+    for (const blockedPath of [
+      '**/api/v1/catalog/media/*/add',
+      '**/api/v1/manual-add/add',
+      '**/api/v1/search/provider',
+    ]) {
+      await page.route(blockedPath, async (route) => {
+        unexpectedRequests.push(new URL(route.request().url()).pathname)
+        await route.abort()
+      })
+    }
+    await page.route('**/api/v1/catalog/spotify-album-reference', (route) => {
+      expect(route.request().method()).toBe('POST')
+      expect(route.request().postDataJSON()).toEqual({
+        trackId,
+        spotifyAlbumId,
+      })
+      opens += 1
+      return route.fulfill(
+        choices
+          ? success({ mediaItemId: chosen.id })
+          : {
+              status: 409,
+              json: {
+                statusCode: 409,
+                message,
+                data: { action: 'review-spotify-release', spotifyAlbumId },
+              },
+            },
+      )
+    })
+    await page.route(`**${path}/${spotifyAlbumId}**`, (route) => {
+      if (route.request().method() === 'GET')
+        return route.fulfill(
+          success({
+            spotifyAlbumId,
+            revision,
+            previousTargetId: null,
+            libraryTracks: 1,
+            outsideTracks: 0,
+            tracks: [{ id: trackId, title: track.title, inLibrary: true }],
+            candidates: [chosen, otherEdition].map((candidate) => ({
+              ...candidate,
+              inLibrary: true,
+            })),
+            blocked: null,
+          }),
+        )
+      expect(route.request().method()).toBe('POST')
+      expect(route.request().postDataJSON()).toMatchObject({
+        targetId: chosen.id,
+        revision,
+      })
+      choices += 1
+      return route.fulfill(success(change))
+    })
+
+    const inspect = JSON.stringify([
+      { kind: 'spotify-album-reference', id: trackId, spotifyAlbumId },
+    ])
+    await page.goto(
+      useInspector
+        ? `/tracks?${new URLSearchParams({ inspect })}`
+        : `/albums/from-track?${new URLSearchParams({ trackId, spotifyAlbumId })}`,
+    )
+    const details = useInspector
+      ? page.getByRole('complementary', { name: 'Album details' })
+      : page
+    await expect(
+      details.getByRole('status').filter({ hasText: message }),
+    ).toBeVisible()
+    await expect(
+      page.locator('[data-sonner-toast]').filter({ hasText: message }),
+    ).toHaveCount(0)
+    const initialUrl = page.url()
+    const review = details.getByRole('button', { name: 'Review matches' })
+    const dialog = page.getByRole('dialog', {
+      name: 'Review Spotify release matches',
+    })
+    await review.click()
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(review).toBeFocused()
+    await expect(page).toHaveURL(initialUrl)
+    expect(choices).toBe(0)
+    expect(opens).toBe(1)
+
+    await review.click()
+    await dialog.getByRole('radio', { name: /Catalog edition/ }).check()
+    await dialog.getByRole('button', { name: 'Use this album' }).click()
+    await expect(page).toHaveURL(
+      (url) =>
+        useInspector
+          ? url.pathname === '/tracks' &&
+            url.searchParams.get('inspect') ===
+              JSON.stringify([{ kind: 'album', id: chosen.id }])
+          : url.pathname === `/albums/${chosen.id}`,
+      { timeout: 60_000 },
+    )
+    await expect(
+      details.getByRole('heading', { name: chosen.title, exact: true }),
+    ).toBeVisible()
+    expect(choices).toBe(1)
+    expect(opens).toBe(2)
+    expect(unexpectedRequests).toEqual([])
+  })
+}

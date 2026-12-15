@@ -4,6 +4,7 @@ import {
 } from '@repo/schemas/catalog'
 import { ManualMediaAddResultSchema } from '@repo/schemas/manual-add'
 import { fetchApiData } from './api'
+import { spotifyReleaseConflict } from './spotify-release-review'
 
 export function addCatalogMedia(
   apiBaseUrl: string,
@@ -14,7 +15,7 @@ export function addCatalogMedia(
     apiBaseUrl,
     `/api/v1/catalog/${kind}/${encodeURIComponent(id)}/add`,
     ManualMediaAddResultSchema,
-    { method: 'POST' },
+    { method: 'POST', errorData: spotifyReleaseConflict },
   )
 }
 

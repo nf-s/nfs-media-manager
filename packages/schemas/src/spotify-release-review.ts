@@ -9,6 +9,17 @@ const trackId = SpotifyAlbumReferenceInputSchema.shape.trackId
 export const SpotifyReleaseParamsSchema = z.object({
   spotifyAlbumId: z.string().regex(spotifyIdPattern),
 })
+export const SpotifyReleaseConflictSchema = z.discriminatedUnion('action', [
+  SpotifyReleaseParamsSchema.extend({
+    action: z.literal('review-spotify-release'),
+  }),
+  z.object({
+    action: z.literal('open-chosen-album'),
+    targetId: z.string().min(1),
+    targetTitle: z.string(),
+    changeId: z.string().min(1),
+  }),
+])
 export const SpotifyReleaseQuerySchema = z.strictObject({
   trackId: trackId.optional(),
 })

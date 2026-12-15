@@ -6,6 +6,7 @@ import {
   type PluginNormalizedResult,
 } from '@repo/media-plugin-sdk'
 import { spotifyIdPattern } from '@repo/schemas/playback'
+import { SpotifyReleaseConflictSchema } from '@repo/schemas/spotify-release-review'
 import { DIRECT_PROVIDER_RESPONSE_SOURCE } from '@repo/schemas/provider-response'
 import {
   SPOTIFY_TRACK_ALBUM_LOOKUP_TASK,
@@ -389,6 +390,17 @@ function spotifyReleaseMedia(releaseId: string, title: string): CatalogMedia {
   }
 }
 
+function releaseConflict(spotifyAlbumId: string, message: string) {
+  return new ServerError({
+    statusCode: 409,
+    message,
+    data: SpotifyReleaseConflictSchema.parse({
+      action: 'review-spotify-release',
+      spotifyAlbumId,
+    }),
+  })
+}
+
 async function readExactParentOwners(tx: Transaction, releaseId: string) {
   const media = spotifyReleaseMedia(releaseId, 'Spotify release')
   const matches = await resolveCatalogReferences(tx, [media], {
@@ -437,10 +449,10 @@ async function readExactParentOwners(tx: Transaction, releaseId: string) {
     }
   }
   if (found.references.size > 1)
-    throw new ServerError({
-      statusCode: 409,
-      message: 'This Spotify release matches more than one saved album.',
-    })
+    throw releaseConflict(
+      releaseId,
+      'Multiple albums match this Spotify release. Choose which album to open.',
+    )
   const album = canonical.find(({ id }) => found.references.has(id))
   return { album, matches }
 }
@@ -1078,15 +1090,21 @@ async function requireSingleReleaseOwner(
   tx: Transaction,
   mediaItemId: string,
   releaseId: string,
+  phase: 'initial' | 'after-read',
 ) {
   const { rows } =
     await tx.execute(sql`select 1 from (${spotifyReleaseMembers([releaseId], true)}) owners
     where library_id=${mediaItemId} and not hidden`)
-  if (!rows.length)
-    throw new ServerError({
-      statusCode: 409,
-      message: 'The Spotify release matches changed. Review them again.',
-    })
+  if (rows.length) return
+  // The review service reads Browse, which also resolves album references.
+  const { isKeptSpotifyAlbum } = await import('./spotify-release-review')
+  if (await isKeptSpotifyAlbum(tx, releaseId, mediaItemId)) return
+  throw releaseConflict(
+    releaseId,
+    phase === 'initial'
+      ? 'Multiple albums match this Spotify release. Choose which album to use before adding it.'
+      : 'The Spotify release matches changed while the album was loading. Check the current matches before adding it.',
+  )
 }
 
 /** Add the chosen release and its complete track list in one library transaction. */
@@ -1102,7 +1120,12 @@ export async function addStoredSpotifyAlbum(
       const album = await readLinkedAlbum(writer, mediaItemId)
       if (!album?.spotifyIds.includes(releaseId)) throw releaseUnavailable()
       if (!album.inLibrary)
-        await requireSingleReleaseOwner(writer, mediaItemId, releaseId)
+        await requireSingleReleaseOwner(
+          writer,
+          mediaItemId,
+          releaseId,
+          'initial',
+        )
       const complete = await hasCompleteStoredSpotifyTrackList(
         writer,
         mediaItemId,
@@ -1126,7 +1149,7 @@ export async function addStoredSpotifyAlbum(
     })
     const current = await readLinkedAlbum(tx, mediaItemId)
     if (!current?.spotifyIds.includes(releaseId)) throw releaseUnavailable()
-    await requireSingleReleaseOwner(tx, mediaItemId, releaseId)
+    await requireSingleReleaseOwner(tx, mediaItemId, releaseId, 'after-read')
     const result = await promoteCatalogMediaInTransaction(
       tx,
       mediaItemId,
@@ -1146,11 +1169,17 @@ export async function addCatalogItem(mediaItemId: string, ownerId: string) {
   const album = await readLinkedAlbum(db, canonicalId)
   if (album && !album.inLibrary && !album.spotifyIds.length) {
     const displaced =
-      await db.execute(sql`select 1 from (${activeSpotifyReleaseDecisions()}) d
+      await db.execute(sql`select target_id as "targetId", target_title as "targetTitle",
+      change_id as "changeId" from (${activeSpotifyReleaseDecisions()}) d
       where ${canonicalId}=any(d.other_ids) limit 1`)
-    if (displaced.rows.length)
+    const [choice] = displaced.rows
+    if (choice)
       throw new ServerError({
         statusCode: 409,
+        data: SpotifyReleaseConflictSchema.parse({
+          action: 'open-chosen-album',
+          ...choice,
+        }),
         message:
           'Another album was chosen for this Spotify release. Review the choice in History.',
       })
