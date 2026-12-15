@@ -70,6 +70,7 @@ import {
   planMusicBrainzSeriesPassWindow,
 } from '@/services/musicbrainz-series-pass/plan'
 import { createMusicBrainzSeriesPassReport } from '@/services/musicbrainz-series-pass/report'
+import { refreshSeriesLinks } from '@/services/musicbrainz-series-pass/refresh'
 import { SeriesMemberListQuerySchema } from '@repo/schemas/musicbrainz-series-directory'
 import {
   readSeriesMembers,
@@ -1022,6 +1023,39 @@ describe('MusicBrainz series pass', () => {
     ])
   })
 
+  it('refreshes only new artist and track links and makes a repeat run a no-op', async () => {
+    const session = await openMusicBrainzSeriesPassSession(local.url)
+    const before = await dump()
+    try {
+      await pool.query(
+        `update typed_series_member set local_track_id=null,local_artist_id=null,
+          link_basis=null,link_run_id=null
+        where (series_id=$1 and local_track_id is not null)
+          or (series_id=$2 and local_artist_id is not null)`,
+        [ids.series.recording, ids.series.artist],
+      )
+      expect((await verify()).links.linkableUnlinked.groups).toEqual({
+        track: 1,
+        artist: 2,
+      })
+      const first = await refreshSeriesLinks(
+        databaseClient,
+        session,
+        'refresh-links',
+      )
+      expect(first.linked).toBe(3)
+      expect((await verify()).ok).toBe(true)
+      expect(
+        await refreshSeriesLinks(databaseClient, session, 'refresh-again'),
+      ).toEqual({ linked: 0, weights: 0 })
+      await pool.query(`update typed_series_member set link_run_id='run-1'
+        where link_run_id='refresh-links'`)
+      expect(await dump()).toEqual(before)
+    } finally {
+      await session.end()
+    }
+  })
+
   it('keeps an existing link and reports one that disagrees', async () => {
     await pool.query(
       `update typed_series_member set album_id = $1
@@ -1213,6 +1247,16 @@ describe('MusicBrainz series pass', () => {
   it('links an album that appears later in a later run', async () => {
     await addAlbum(albums.distant)
     await addReference(albums.distant, 'release-group', ids.group.distant)
+    const session = await openMusicBrainzSeriesPassSession(local.url)
+    try {
+      const before = await dump()
+      await expect(
+        refreshSeriesLinks(databaseClient, session, 'refresh-album'),
+      ).rejects.toThrow('Unexpected series differences')
+      expect(await dump()).toEqual(before)
+    } finally {
+      await session.end()
+    }
     const applied = await applyAll('run-3', 4)
     expect(applied.written).toEqual({
       ...emptyMusicBrainzSeriesPassWrites(),

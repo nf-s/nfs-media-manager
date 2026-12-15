@@ -26,6 +26,7 @@ import {
   summarizeMusicBrainzSeriesRelink,
 } from '@/services/musicbrainz-series-pass/relink'
 import { createMusicBrainzSeriesPassReport } from '@/services/musicbrainz-series-pass/report'
+import { refreshSeriesLinks } from '@/services/musicbrainz-series-pass/refresh'
 import { openMusicBrainzSeriesPassSession } from '@/services/musicbrainz-series-pass/task'
 import { verifyMusicBrainzSeriesPass } from '@/services/musicbrainz-series-pass/verify'
 
@@ -35,6 +36,7 @@ const usage = `Usage: pnpm --filter @repo/server musicbrainz-local:series-pass <
   status --run <id>               the run's jobs, rows, links, history and change log
   revert --run <id> [--confirm]   restores the state before the run; without --confirm, counts what it would change
   verify                          compares every series, relationship and member with the local database
+  refresh --run <id> --confirm    fill only missing track and artist links and refresh list weights
   relink plan                     dry run: links set before the pass that the item's own IDs contradict
   relink apply --run <id>         clears or moves those links under a new run; revert --run undoes it
 Options:
@@ -42,7 +44,15 @@ Options:
   --limit <n>                     stop after n series`
 
 const ArgsSchema = z.object({
-  command: z.enum(['plan', 'apply', 'status', 'revert', 'verify', 'relink']),
+  command: z.enum([
+    'plan',
+    'apply',
+    'status',
+    'revert',
+    'verify',
+    'relink',
+    'refresh',
+  ]),
   mode: z.enum(['plan', 'apply']).optional(),
   run: MusicBrainzSeriesPassWindowSchema.shape.runId
     .regex(/^[A-Za-z0-9._-]+$/)
@@ -76,6 +86,11 @@ function readArgs() {
   })
   if (args.command === 'relink' && !args.mode)
     throw new Error('relink needs plan or apply')
+  if (
+    args.command === 'refresh' &&
+    (!args.confirm || args.limit || args.window !== 1000)
+  )
+    throw new Error('refresh needs --confirm and must cover all windows')
   const needsRun =
     args.command === 'relink'
       ? args.mode === 'apply'
@@ -274,6 +289,23 @@ async function relinkApply(runId: string) {
 async function main() {
   const args = readArgs()
   try {
+    if (args.command === 'refresh' && args.run) {
+      const session = await openMusicBrainzSeriesPassSession(localDatabaseUrl())
+      try {
+        const result = await refreshSeriesLinks(db, session, args.run)
+        if (
+          result.linked &&
+          !(await verifyMusicBrainzSeriesPass(db, session)).ok
+        )
+          throw new Error(
+            'Series refresh committed but verification failed. Review this run.',
+          )
+        process.stdout.write(`${JSON.stringify(result)}\n`)
+      } finally {
+        await session.end()
+      }
+      return
+    }
     const result =
       args.command === 'plan'
         ? await plan(args)

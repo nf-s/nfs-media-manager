@@ -471,33 +471,7 @@ export async function persistMusicBrainzSeriesPassPlan(
   )
 
   // 7. Links, only where the row holds none.
-  for (const [target, { column, exists }] of Object.entries(linkTargets)) {
-    const writes = plan.links.writes.filter((write) => write.target === target)
-    for (const batch of chunks(writes)) {
-      const rows = z.array(z.object({ basis: z.string() })).parse(
-        (
-          await tx.execute(sql`
-            update typed_series_member m
-            set ${column} = v.id, link_basis = v.basis, link_run_id = ${runId}
-            from jsonb_to_recordset(${json(
-              batch.map((write) => ({
-                series_id: write.seriesId,
-                relation_id: write.relationId,
-                id: write.id,
-                basis: write.basis,
-              })),
-            )}) as v(series_id text, relation_id integer, id text, basis text)
-            where m.series_id = v.series_id and m.relation_id = v.relation_id
-              and m.${column} is null and ${exists(sql`v.id`)}
-            returning v.basis`)
-        ).rows,
-      )
-      for (const row of rows) {
-        const key = musicBrainzSeriesLinkKey(target, row.basis)
-        written.links[key] = (written.links[key] ?? 0) + 1
-      }
-    }
-  }
+  written.links = await persistSeriesLinks(tx, plan.links.writes, runId)
 
   // 8. Album collections.
   written.collectionsCreated = await inBatches(
@@ -545,6 +519,43 @@ export async function persistMusicBrainzSeriesPassPlan(
     (batch) => removeCollectionItems(tx, runId, batch),
   )
   return written
+}
+
+/** Set only empty member links and report the rows actually changed. */
+export async function persistSeriesLinks(
+  tx: Transaction,
+  links: MusicBrainzSeriesPassPlan['links']['writes'],
+  runId: string,
+) {
+  const counts: MusicBrainzSeriesPassWrites['links'] = {}
+  for (const [target, { column, exists }] of Object.entries(linkTargets)) {
+    const writes = links.filter((write) => write.target === target)
+    for (const batch of chunks(writes)) {
+      const rows = z.array(z.object({ basis: z.string() })).parse(
+        (
+          await tx.execute(sql`
+            update typed_series_member m
+            set ${column} = v.id, link_basis = v.basis, link_run_id = ${runId}
+            from jsonb_to_recordset(${json(
+              batch.map((write) => ({
+                series_id: write.seriesId,
+                relation_id: write.relationId,
+                id: write.id,
+                basis: write.basis,
+              })),
+            )}) as v(series_id text, relation_id integer, id text, basis text)
+            where m.series_id = v.series_id and m.relation_id = v.relation_id
+              and m.${column} is null and ${exists(sql`v.id`)}
+            returning v.basis`)
+        ).rows,
+      )
+      for (const row of rows) {
+        const key = musicBrainzSeriesLinkKey(target, row.basis)
+        counts[key] = (counts[key] ?? 0) + 1
+      }
+    }
+  }
+  return counts
 }
 
 /**

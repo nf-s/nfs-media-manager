@@ -114,6 +114,18 @@ An album series is one whose member type is `release` or `release_group`. For ea
 | Vetoes (read; written only by Undo)    | `musicbrainz_series_match_veto`                                         |
 | What each window wrote                 | The window's job, under `written`                                       |
 
+## Refreshing links after ID imports
+
+After imports identify new tracks and artists, a scheduler on the machine with the local database can run:
+
+```sh
+corepack pnpm --filter @repo/server musicbrainz-local:series-pass refresh --run <unique-run-id> --confirm
+```
+
+The refresh checks the source and existing memberships. If nothing is missing it exits without writing. Otherwise it checks every window before filling empty track and artist links. It recalculates list weights in the same transaction. An album link, a structural change, a conflicting link, a list removal or a mismatch between verification and the plan stops the refresh. Review the full `verify` and `plan` reports before deciding on a separate manual pass.
+
+The command verifies changed links again after commit. A failed post-commit check leaves the run available for inspection and reversal. The run ID marks the links directly. Recalculate list weights after reverting a run. Refresh sends no provider requests.
+
 ## Re-running after a newer export
 
 After the local database is rebuilt from a newer export, `apply` with a new run ID brings the app database in line with it. It updates the series, relationships and members whose source columns changed, inserts new ones, removes those the export no longer has, links members that have become linkable and adjusts the collections. Rows the library already holds, including those an earlier import left, are compared and updated the same way. The history and change log hold each row as it was before the run.
