@@ -645,6 +645,7 @@ for (const entry of ['More menu', 'single selection']) {
     }
     await openPicker()
     await match.addToSpotify()
+    await page.unrouteAll({ behavior: 'wait' })
   })
 }
 
