@@ -142,6 +142,7 @@ export function ItemMore({
   variant,
   addition,
   extraItems = [],
+  onMenuOpenChange,
   playlistEntryKey,
   spotifyItemId,
   spotifyTrackId,
@@ -156,6 +157,7 @@ export function ItemMore({
   /** Adds an item outside the library; leave it out for a library item. */
   addition?: LibraryAddition
   extraItems?: readonly DetailMenuItem[]
+  onMenuOpenChange?: (open: boolean) => void
   /** A playlist entry's key, through which its Spotify track is added. */
   playlistEntryKey?: string
   /**
@@ -271,6 +273,7 @@ export function ItemMore({
         expanded={pickerOpen}
         variant={variant}
         feedback={addition?.feedback}
+        onOpenChange={onMenuOpenChange}
       />
       {/* Keep the Queue popover open, outside its fixed-size row buttons. */}
       {review &&

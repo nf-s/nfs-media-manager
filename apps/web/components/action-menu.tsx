@@ -414,6 +414,7 @@ export function RowMoreMenu({
   expanded = false,
   variant,
   feedback,
+  onOpenChange,
 }: {
   /** The item's name, used in the button's and the menu's accessible names. */
   title: string
@@ -429,6 +430,7 @@ export function RowMoreMenu({
   variant?: 'ghost'
   /** The phase of an action chosen from the menu, shown on its button. */
   feedback?: ButtonFeedback
+  onOpenChange?: (open: boolean) => void
 }) {
   const row = useContext(RowActions)
   const menuItems =
@@ -440,6 +442,7 @@ export function RowMoreMenu({
       items={menuItems}
       label={`More actions for ${title}`}
       sheet
+      onOpenChange={onOpenChange}
       trigger={({ 'aria-expanded': open, ...props }) => (
         <MoreButton
           {...props}

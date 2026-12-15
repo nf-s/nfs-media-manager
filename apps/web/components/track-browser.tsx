@@ -2349,8 +2349,11 @@ function TrackBrowse({
               suggestedName={suggestedPlaylistName(filters, q)}
               records={
                 selectsEveryRow
-                  ? selectedSimilarRows.filter(({ detailId }) => detailId)
-                      .length
+                  ? new Set(
+                      selectedSimilarRows.flatMap(({ detailId }) =>
+                        detailId ? [detailId] : [],
+                      ),
+                    ).size
                   : undefined
               }
             >
