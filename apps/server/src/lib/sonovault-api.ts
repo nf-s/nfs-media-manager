@@ -98,20 +98,23 @@ export const SonovaultLinkSchema = z.object({
 })
 export type SonovaultLink = z.infer<typeof SonovaultLinkSchema>
 
-/**
- * The links of one response line. Sonovault adds services over time: a link
- * from a service not listed above is left out, and the stored response
- * keeps it.
- */
+// The retained response keeps the services Sonovault adds before the app
+// can use them. Only supported sources are projected onto library records.
+const responseSource = z.string().min(1).max(100)
+function knownSonovaultSources<
+  Entry extends { source: string },
+  Source extends string,
+>(entries: Entry[], sources: z.ZodType<Source>) {
+  return entries.flatMap((entry) => {
+    const source = sources.safeParse(entry.source)
+    return source.success ? [{ ...entry, source: source.data }] : []
+  })
+}
+
 const SonovaultResponseLinksSchema = z
-  .array(SonovaultLinkSchema.extend({ source: z.string().min(1).max(100) }))
+  .array(SonovaultLinkSchema.extend({ source: responseSource }))
   .max(50)
-  .transform((links) =>
-    links.flatMap((link) => {
-      const source = SonovaultLinkSourceSchema.safeParse(link.source)
-      return source.success ? [{ ...link, source: source.data }] : []
-    }),
-  )
+  .transform((links) => knownSonovaultSources(links, SonovaultLinkSourceSchema))
 
 export const SonovaultResolveStatusSchema = z.enum([
   'matched',
@@ -177,16 +180,18 @@ export const SonovaultStoredRecordSchema = z.discriminatedUnion('kind', [
 ])
 export type SonovaultStoredRecord = z.infer<typeof SonovaultStoredRecordSchema>
 
+const SonovaultEditionSourceSchema = z.enum([
+  'spotify',
+  'discogs',
+  'musicbrainz',
+  'beatport',
+  'applemusic',
+])
+
 /** One provider's listing of a release (OpenAPI `ReleaseEdition`). */
-export const SonovaultReleaseEditionSchema = z.object({
+const SonovaultReleaseEditionSchema = z.object({
   id: z.number().int(),
-  source: z.enum([
-    'spotify',
-    'discogs',
-    'musicbrainz',
-    'beatport',
-    'applemusic',
-  ]),
+  source: responseSource,
   external_id: z.string().min(1).max(500),
   group_external_id: z.string().max(500).nullable(),
   title: name.nullable(),
@@ -228,7 +233,12 @@ export const SonovaultReleaseSchema = z.object({
   musicbrainz_release_ids: z.array(z.string().max(100)).max(500),
   musicbrainz_release_group_ids: z.array(z.string().max(100)).max(100),
   tracks: z.array(SonovaultReleaseTrackSchema).max(2000),
-  editions: z.array(SonovaultReleaseEditionSchema).max(50),
+  editions: z
+    .array(SonovaultReleaseEditionSchema)
+    .max(50)
+    .transform((editions) =>
+      knownSonovaultSources(editions, SonovaultEditionSourceSchema),
+    ),
   edition: z.number().int().nullable(),
   digital_upc: z.string().max(40).nullable(),
 })

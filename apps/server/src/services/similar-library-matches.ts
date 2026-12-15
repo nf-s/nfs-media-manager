@@ -1015,8 +1015,8 @@ const nameKey = (name: { artist_key: string; track_key: string }) =>
 /**
  * The tracks that own each recorded scrobble name of any account, with
  * manual links and names kept separate as the owner left them; the tracks
- * scrobble linking counts each name towards by a rule other than its album
- * rule; and the tracks each name must not be matched to again.
+ * that have a scrobble link identifying the recording; and the tracks each
+ * name must not be matched to again.
  */
 async function lastfmScrobbleOwners(
   database: Reader,
@@ -1045,10 +1045,20 @@ async function lastfmScrobbleOwners(
     ${where}`
   const [sources, links, rejections] = await Promise.all([
     database.execute(named('lastfm_track_source')),
-    // The album rule links a name to the one listed track sharing its title
-    // without qualifiers, which can be another part or movement.
+    // An album link may tie a name to another part or movement. A normalized
+    // or version link may attribute plays on a shared artist name alone.
     database.execute(
-      named('lastfm_track_link', sql`where l.strategy <> 'album'`),
+      named(
+        'lastfm_track_link',
+        sql`where l.strategy <> 'album'
+          and (l.strategy not in ('normalized', 'version') or exists (
+            select 1 from media_credit c
+            join artist a on a.id = c.artist_id
+            where c.media_item_id = l.track_media_item_id and c.role = 'artist'
+              and ${albumSeriesCreditKey(sql`a.name`)}
+                = ${albumSeriesCreditKey(sql`l.artist_key`)}
+          ))`,
+      ),
     ),
     database.execute(sql`
       select distinct x.artist_key, x.track_key, x.record_id
@@ -1188,6 +1198,8 @@ function matcherOf(candidates: readonly LastfmCandidate[]) {
         albumId: null,
       }),
     ),
+    // A Last.fm credit may be a band name with a separator in it.
+    (artist) => [artistNameKey(artist)],
   )
 }
 
@@ -1205,10 +1217,9 @@ export type MappedLastfmItem = LastfmSuggestion &
 /**
  * Maps a page of Last.fm suggestions to library tracks without a provider
  * request (SIMILAR-08). First by the scrobble names recorded for library
- * tracks and the tracks scrobble linking counts them towards as the same
- * title (not by its album rule), honouring
- * manual links and names kept separate, a track that can play before a
- * Last.fm-only one; then by the scrobble matcher's artist and title keys,
+ * tracks and their links supported by the title and whole artist credit,
+ * honouring manual links and names kept separate, a track that can play before a
+ * Last.fm-only one; then by the scrobble matcher's title and full artist keys,
  * leaving out Last.fm-only tracks as scrobble linking does, library tracks before
  * catalog tracks, leaving out matches the owner undid. A tie between library
  * editions can be reviewed when neither a manual owner nor duration settles it.

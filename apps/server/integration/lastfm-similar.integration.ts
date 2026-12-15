@@ -398,6 +398,67 @@ it('settles several matches by duration and leaves a standing tie unmapped', asy
   ])
 })
 
+it('requires the full normalized artist credit for a title match', async () => {
+  await track('solo', 'Blue Hour', 'Echo', {
+    spotifyTrackId: '4uLU6hMCjMI75M1A2tKUQC',
+  })
+  await track('band', 'Silver Hour', 'Echo & The Fixtures')
+  answers.set('Seed Band|Seed Song', [
+    { name: 'Blue Hour', artist: 'Echo & The Fixtures' },
+    { name: 'Silver Hour - Remastered', artist: 'Echo & The Fixtures' },
+  ])
+  const result = await refreshLastfmSimilar({ id: seed }, userId)
+  expect(
+    result.items.map((item) => [
+      item.state,
+      item.libraryMatch?.basis ?? null,
+      item.track?.id ?? null,
+    ]),
+  ).toEqual([
+    ['unsearched', null, null],
+    ['library', 'track-name', 'band'],
+  ])
+  const saved = await getLastfmSimilar({ id: seed })
+  expect(saved.items.map((item) => item.track?.id ?? null)).toEqual([
+    null,
+    'band',
+  ])
+  expect(asked).toHaveLength(1)
+})
+
+it('keeps a recorded name on its own track when a listening link only shares part of the artist credit', async () => {
+  await track('solo', 'Blue Hour', 'Echo', {
+    spotifyTrackId: '4uLU6hMCjMI75M1A2tKUQC',
+  })
+  await scrobbleAndSync('Echo & The Fixtures', 'Blue Hour')
+  const [owner] = await fixture
+    .select({ trackId: schema.lastfmTrackSource.trackMediaItemId })
+    .from(schema.lastfmTrackSource)
+  expect(owner?.trackId).toEqual(expect.any(String))
+  expect(owner?.trackId).not.toBe('solo')
+  expect(await fixture.select().from(schema.lastfmTrackLink)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        strategy: 'normalized',
+        trackMediaItemId: 'solo',
+      }),
+    ]),
+  )
+  answers.set('Seed Band|Seed Song', [
+    { name: 'Blue Hour', artist: 'Echo & The Fixtures' },
+  ])
+  const result = await refreshLastfmSimilar({ id: seed }, userId)
+  expect(result.items[0]?.libraryMatch?.basis).toBe('lastfm-scrobble')
+  expect(result.items[0]?.track?.id).toBe(owner?.trackId)
+
+  await fixture
+    .update(schema.lastfmTrackSource)
+    .set({ trackMediaItemId: 'solo', manuallyMatched: true })
+  const saved = await getLastfmSimilar({ id: seed })
+  expect(saved.items[0]?.track?.id).toBe('solo')
+  expect(asked).toHaveLength(1)
+})
+
 it('honours names kept separate and matches the owner undid', async () => {
   await track('spotify-copy', 'Paper Plane', 'Kite Club')
   const standalone = standaloneLastfmTrackId(account, {

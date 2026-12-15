@@ -97,7 +97,22 @@ vi.mock('@/services/musicbrainz-local/lookup', () => ({
   lookupMusicBrainzLocalRecordings: musicbrainz,
 }))
 
-import { processQueuedJobs } from '@/services/jobs'
+import {
+  getJob,
+  processQueuedJobs,
+  recoverInterruptedSimilarReads,
+} from '@/services/jobs'
+import {
+  CLOUD_JOB_LEASE_MS,
+  CloudJobCoordinator,
+  type CloudJobCoordinatorState,
+} from '@/services/cloud-job-coordinator'
+import type { CloudJobMessage } from '@/services/cloud-job-contract'
+import { consumeCloudJobMessage } from '@/services/cloud-job-queue'
+import {
+  listCloudQueuedJobIds,
+  recoverCloudJobById,
+} from '@/services/cloud-job-store'
 import {
   getLastfmSimilar,
   refreshLastfmSimilar,
@@ -173,6 +188,7 @@ let sonovaultLines = new Map<string, ReturnType<typeof sonovaultMissLine>>()
 let isrcSearches = new Map<string, unknown[]>()
 let textSearches = new Map<string, unknown[]>()
 let spotifySearchFails = false
+let holdSpotifySearch: Promise<void> | null = null
 
 const sonovaultHit = (
   code: string,
@@ -240,6 +256,7 @@ function mockProviders() {
     if (url.hostname === 'accounts.spotify.com')
       return Response.json(spotifyTokenFixture)
     if (url.href.startsWith('https://api.spotify.com/v1/search')) {
+      if (holdSpotifySearch) await holdSpotifySearch
       if (spotifySearchFails) throw new Error('Spotify search cut short')
       const q = url.searchParams.get('q') ?? ''
       const items = q.startsWith('isrc:')
@@ -387,6 +404,7 @@ beforeEach(async () => {
   isrcSearches = new Map()
   textSearches = new Map()
   spotifySearchFails = false
+  holdSpotifySearch = null
   request.mockReset()
   mockProviders()
   musicbrainz.mockReset()
@@ -999,6 +1017,95 @@ describe('SIMILAR-14 to SIMILAR-17: Last.fm suggestions identified for playback'
       ['Halogen', 'spotify', 'musicbrainz', spotifyId(40)],
       ['Lantern Code', 'unsearched', null, null],
     ])
+  }, 30000)
+
+  it('recovers a lost queued Spotify lookup at the hosted lease deadline without searching again', async () => {
+    unavailable = 'timeout'
+    similar = [
+      { name: 'Halogen', artist: 'Halcyon Grid' },
+      { name: 'Lantern Code', artist: 'Halcyon Grid' },
+    ]
+    const read = await refreshLastfmSimilar({ id: seed }, userId)
+    unavailable = null
+    byName.set(
+      'Halcyon Grid|Halogen',
+      matched(recording(40, { spotifyTrackIds: [spotifyId(40)] })),
+    )
+    byName.set(
+      'Halcyon Grid|Lantern Code',
+      matched(recording(41, { isrcs: [isrc(41)] })),
+    )
+
+    const [queued] = await jobsByTask(SPOTIFY_SIMILAR_LOOKUP_TASK)
+    if (!queued) throw new Error('Expected a queued Spotify search')
+    let state: CloudJobCoordinatorState | undefined
+    let now = Date.now()
+    const messages: CloudJobMessage[] = []
+    const coordinator = new CloudJobCoordinator({
+      storage: {
+        load: async () => structuredClone(state),
+        save: async (next) => {
+          state = structuredClone(next)
+        },
+      },
+      send: async (message) => {
+        messages.push(message)
+      },
+      policy: async () => ({ maxConcurrent: 1, blocked: false, wakeAt: null }),
+      queued: listCloudQueuedJobIds,
+      recover: recoverCloudJobById,
+      now: () => now,
+    })
+    await coordinator.setPaused('spotify', false, [queued.id])
+    await coordinator.alarm()
+    const [body] = messages
+    if (!body) throw new Error('Expected a Spotify queue delivery')
+    let releaseSpotifySearch = () => {}
+    holdSpotifySearch = new Promise<void>((resolve) => {
+      releaseSpotifySearch = resolve
+    })
+    const delivery = { body, ack: vi.fn(), retry: vi.fn() }
+    const work = consumeCloudJobMessage(delivery, {
+      getByName: () => coordinator,
+    })
+    try {
+      const expectedRequests = ['lastfm', `spotify isrc:${isrc(41)}`]
+      await vi.waitFor(() => expect(requested()).toEqual(expectedRequests))
+      await fixture
+        .update(schema.scrapeJob)
+        .set({ updatedAt: new Date(Date.now() - 15 * 60_000 - 1) })
+        .where(eq(schema.scrapeJob.id, queued.id))
+      await recoverInterruptedSimilarReads()
+      expect((await getJob(queued.id))?.status).toBe('running')
+
+      now += CLOUD_JOB_LEASE_MS
+      await coordinator.alarm()
+      expect(await getJob(queued.id)).toMatchObject({
+        status: 'failed',
+        logs: expect.arrayContaining([
+          expect.objectContaining({
+            metadata: expect.objectContaining({ reason: 'worker_interrupted' }),
+          }),
+        ]),
+      })
+      releaseSpotifySearch()
+      await work
+      await coordinator.alarm()
+      expect(delivery.ack).toHaveBeenCalledOnce()
+      expect(delivery.retry).not.toHaveBeenCalled()
+      expect(messages).toEqual([body])
+      expect(requested()).toEqual(expectedRequests)
+      expect((await getJob(queued.id))?.status).toBe('failed')
+      const recovered = await getLastfmSimilar({ id: seed })
+      expect(recovered.job?.jobId).toBe(read.job?.jobId)
+      expect(plays(recovered.items)).toEqual([
+        ['Halogen', 'spotify', 'musicbrainz', spotifyId(40)],
+        ['Lantern Code', 'unsearched', null, null],
+      ])
+    } finally {
+      releaseSpotifySearch()
+      await work
+    }
   }, 30000)
 
   it.each(notRetried)(

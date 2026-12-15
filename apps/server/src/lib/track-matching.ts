@@ -134,7 +134,10 @@ export type ScrobbleTrackMatch = {
  * counts towards every track the first fitting rule finds, so two Spotify
  * listings of one recording share its scrobbles.
  */
-export function createScrobbleTrackMatcher(tracks: MatchLibraryTrack[]) {
+export function createScrobbleTrackMatcher(
+  tracks: MatchLibraryTrack[],
+  normalizedArtistKeys = artistKeys,
+) {
   const exact = new Map<string, Set<string>>()
   const normalized = new Map<string, Set<string>>()
   const version = new Map<string, Set<string>>()
@@ -148,7 +151,7 @@ export function createScrobbleTrackMatcher(tracks: MatchLibraryTrack[]) {
         pair(albumNameKey(artist), albumNameKey(track.title)),
         track.id,
       )
-      for (const key of artistKeys(artist)) {
+      for (const key of normalizedArtistKeys(artist)) {
         add(normalized, pair(key, plainTitle), track.id)
         add(version, pair(key, versionTitle), track.id)
       }
@@ -165,7 +168,7 @@ export function createScrobbleTrackMatcher(tracks: MatchLibraryTrack[]) {
       const trackIds = [...new Set(ids)].sort()
       return trackIds.length ? { trackIds, strategy } : null
     }
-    const artists = artistKeys(scrobbled.artistName)
+    const artists = normalizedArtistKeys(scrobbled.artistName)
     const byArtist = (map: Map<string, Set<string>>, title: string) =>
       artists.flatMap((key) => [...(map.get(pair(key, title)) ?? [])])
     const baseTitle = trackBaseKey(scrobbled.trackName)

@@ -7,6 +7,7 @@ import {
   SonovaultLinkSchema,
   SonovaultResolveResultSchema,
   SonovaultTrackSchema,
+  getSonovaultRelease,
   resolveSonovaultTracks,
   sonovaultGatedPlugin,
   sonovaultLinkReferenceTypes,
@@ -25,6 +26,7 @@ import {
   sonovaultMissLine,
   sonovaultTrackFixture,
 } from './fixtures/sonovault'
+import { sonovaultReleaseFixture } from './fixtures/sonovault/releases'
 
 const spotifyId = 'FixtureSpotifyTrack001'
 const isrc = 'QZSV00000001'
@@ -104,6 +106,30 @@ describe('Sonovault payload schemas', () => {
         results: [line],
       }).results[0]?.links,
     ).toEqual(known)
+  })
+
+  it('retains known editions when the provider returns a new release source', async () => {
+    const release = sonovaultReleaseFixture({
+      id: 101,
+      tracks: [{ id: 10, title: 'Fixture Track', duration: 210 }],
+      editions: [
+        { id: 1, source: 'spotify', externalId: 'fixture-spotify-release' },
+        { id: 2, source: 'musicbrainz', externalId: 'fixture-mb-release' },
+      ],
+    })
+    const unknown = {
+      ...release.editions[0],
+      id: 3,
+      source: 'fixturestream',
+      external_id: 'fixture-new-release',
+    }
+    const request = mockRequest({
+      ...release,
+      editions: [unknown, ...release.editions],
+    })
+    await expect(
+      getSonovaultRelease(request, 'fixture-key', 101),
+    ).resolves.toEqual(release)
   })
 
   it('rejects a bulk response without its credit counts', () => {
