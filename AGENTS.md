@@ -39,12 +39,14 @@ The prototype governs the screen and its behaviour. Use shared [design-system co
   4. Continue the feature using the new component.
 - Before building a new list, table or Browse page, name the shared components it will use.
 - Before rebuilding or moving a screen, list the old screen's controls and links. Check each one in a browser afterwards.
+- Wherever a match blocks an action, offer the shared review control there. Open the exact candidates and their evidence. Preserve the inspector stack, filters and selection. Keep choosing a match separate from adding an item to the library.
 - Check interface changes in a browser at desktop and phone widths against the design library page for that screen, on a disposable database with synthetic data.
 - Before release, have the implementer and independent reviewer perform the same tasks in the original prototype and the app at desktop and phone widths. Record approved differences and any flows deferred to an agreed later stage.
 
 ## Done and reporting
 
-- A change is done when the changed action has been checked in the flow where it is used. Where it depends on real devices, a signed-in session or data volume, check on production, or report that it was not checked.
+- A change is done when the action has been checked from each affected entry point. Where it depends on real devices, a signed-in session or data volume, check on production, or report that it was not checked.
+- For match conflicts, test a first attempt with competing records separately from a choice that becomes outdated. Start at the original control, resolve the conflict and finish the task through the interface. Also check cancellation. Calling the review service directly skips the recovery step.
 - Say "all" or "every" only after running the check across the full list.
 - When one provider, table or query has a fault, check the others for the same fault before reporting.
 - Do not leave jobs you started queued or paused.
