@@ -48,15 +48,15 @@
                   ],
                   [
                     to('components.html', 'Components'),
-                    'Seventeen components with their rules: button, play control, pill, status, tabs, inputs and toolbar, table, card, list row, rating, trend chart, histogram and conditions, facts, source row, notices and states, detail header, rail and dock.',
+                    'Button and feedback, play group and its touch size, pill, count and provider logo, status, job indicator, tabs and segmented control, tab strip edge controls, workspace tabs, inputs and toolbar, sort picker, filters, table, a row that needs attention, track artwork in an album tracklist, card, list row, Recently played from, rating and score button, ratings explorer, trend chart, histogram and conditions, facts, source row, notices and states, pickers, detail header, rail and dock with the phone Activity button, side pane.',
                   ],
                   [
                     to('screens-browse.html', 'Browse screens'),
-                    'The album card redesign, Grid, List and Table for albums, default columns for every resource, tracks, artists, films, subscriptions, playlists and phone.',
+                    'The album card redesign, Grid, List and Table for albums, default columns for every resource, tracks, artists, films, subscriptions, playlists, search with Recently played from, the tags panel, the phone top area and Tracks on a phone.',
                   ],
                   [
                     to('screens-detail.html', 'Detail screens'),
-                    'One header and one tab order for every resource, the album overview redesign, the standalone page, and track, artist and film drawers.',
+                    'One header and one tab order for every resource, the tab strip on a phone sheet, the album overview redesign, the standalone page, track artwork states, and track, artist and film drawers.',
                   ],
                   [
                     to('screens-data.html', 'Sources and listening'),
@@ -64,7 +64,7 @@
                   ],
                   [
                     to('screens-ops.html', 'Jobs and providers'),
-                    'Jobs, job details, the activity popover, Metadata, a providers overview, the provider page and account connections.',
+                    'Jobs, job details, the activity popover, Metadata, a providers overview with its Needs attention filter, the provider page, account connections and the User page.',
                   ],
                   [
                     '<code>audit.md</code>',
@@ -76,6 +76,26 @@
                   ],
                 ],
               ) +
+              g.sub('Accepted, not yet applied') +
+              g.doc(
+                ['Page', 'What it holds'],
+                [
+                  [
+                    to(
+                      'accepted-focus-selection-text.html',
+                      'Focus, selection and text',
+                    ),
+                    'The light focus ring in the selection bar, the stronger ink for meaningful grey text, the marks on selected, pressed, current and excluded states, and 12px for action labels and values.',
+                  ],
+                  [
+                    to('accepted-touch-density.html', 'Touch density'),
+                    '40px sort sheet rows on a phone, and phones starting at the Standard grid size.',
+                  ],
+                ],
+              ) +
+              g.rules([
+                'These pages show an accepted change beside the current look. The other pages and the app change when it is applied, and the page is then deleted.',
+              ]) +
               g.rules([
                 '<b>Reading the mockups.</b> A frame labelled Before recreates the interface the system replaced and is never a reference. Everything else is the specification.',
                 `<b>Scope marks.</b> ${ui} was built from data the app already served. ${api} came with a new or changed endpoint.`,

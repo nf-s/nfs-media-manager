@@ -1,5 +1,5 @@
-/* Shared by the concept-*.html pages and the accepted-*.html pages (accepted
-   designs not yet applied). Deleted with the last of them.
+/* Shared by the accepted-*.html pages (accepted designs not yet applied).
+   Deleted with the last of them.
 
    CK.frame(id, kind, html, caption) registers one screen and returns a figure
    holding an iframe of this same page with ?frame=<id>. The iframe has a real
@@ -127,11 +127,7 @@ window.CK = (() => {
   function start(options) {
     const id = new URLSearchParams(location.search).get('frame')
     if (id === null) {
-      /* Only a concept page links back to the list of concepts */
-      const back = file.startsWith('concept-')
-        ? ' <a href="concept-index.html">All concepts</a>'
-        : ''
-      D.page({ ...options, lede: `${options.lede}${back}` })
+      D.page(options)
       fit()
       window.addEventListener('resize', fit)
       return
