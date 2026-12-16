@@ -5,7 +5,8 @@ import {
   ExplainSchema,
 } from './fixtures/track-performance'
 
-const { pool, database, logQuery } = createTrackPerformanceFixture()
+const { pool, database, logQuery, checkBudget } =
+  createTrackPerformanceFixture()
 
 vi.mock('@/lib/db', () => ({
   get db() {
@@ -26,6 +27,43 @@ beforeAll(async () => {
     from generate_series(1, 1000) n;
   `)
   await pool.query('vacuum analyze scrape_job, scrape_job_item, library_import')
+})
+
+it('bounds sorting a late page by the failure headline shown in Jobs', async () => {
+  const { listJobs } = await import('@/services/jobs')
+  await pool.query(`
+    insert into scrape_job_log (id, job_id, level, message, metadata)
+    select 'log-' || n, 'failed-' || n, 'error', 'Request failed',
+      jsonb_build_object('error', jsonb_build_object(
+        'name', 'ProviderRequestError', 'message', 'Request failed',
+        'code', case when n <= 500 then 'access-denied' else 'rate-limit' end,
+        'causes', '[]'::jsonb, 'stack', null
+      ))
+    from generate_series(1, 1000) n
+  `)
+  await pool.query('vacuum analyze scrape_job_log')
+  // The page, including the provider state shared by all 25 jobs, used
+  // five statements and at most 3,254 shared blocks in either direction.
+  const directions: Array<'asc' | 'desc'> = ['asc', 'desc']
+  for (const direction of directions) {
+    const page = await checkBudget(
+      `Jobs by Result, ${direction}`,
+      6_500,
+      5,
+      () =>
+        listJobs({
+          statuses: ['failed'],
+          sortBy: 'result',
+          direction,
+          page: 30,
+          size: 25,
+        }),
+    )
+    expect(page.totalCount).toBe(1000)
+    expect(page.items).toHaveLength(25)
+    const code = direction === 'asc' ? 'rate-limit' : 'access-denied'
+    expect(page.items.every((item) => item.summary?.code === code)).toBe(true)
+  }
 })
 
 it('bounds the job-activity poll and sees queue and import changes on the next request', async () => {

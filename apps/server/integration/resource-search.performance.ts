@@ -79,6 +79,32 @@ async function read(q: string, libraryScope: ResourceSearchScope) {
   )
 }
 
+it('checks a full start-page history in one read and keeps the surviving order', async () => {
+  const { RecentSourceListSchema, resolveRecentSources } =
+    await import('@/services/recent-sources')
+  const sources = RecentSourceListSchema.parse([
+    { kind: 'explore', itemId: 'track-20000' },
+    { kind: 'artist', itemId: 'artist-999' },
+    { kind: 'album', itemId: 'album-1000' },
+    { kind: 'playlist', itemId: 'missing' },
+    { kind: 'similar', itemId: 'track-1' },
+    { kind: 'album', itemId: 'album-1' },
+    { kind: 'mix', itemId: 'nts.missing' },
+    { kind: 'library-playlist', itemId: 'missing' },
+  ])
+  const expected = sources.filter(({ itemId }) => !itemId.endsWith('missing'))
+  // Measured 28 shared blocks for the entire batch on both visits.
+  for (const visit of ['first', 'repeat']) {
+    const answer = await checkBudget(
+      `Recent sources, ${visit} visit`,
+      64,
+      1,
+      () => resolveRecentSources(sources),
+    )
+    expect(answer.sources).toEqual(expected)
+  }
+})
+
 // Measured 119, 133, 55, 788, 117 and 1,801 blocks in the library scope on
 // PostgreSQL 17, and at most one block more across everything known.
 const budgets: [label: string, q: string, sharedBlocks: number][] = [
