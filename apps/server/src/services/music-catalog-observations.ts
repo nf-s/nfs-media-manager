@@ -22,9 +22,9 @@ import {
 import {
   observeCatalogMedia,
   observeCatalogOccurrences,
-  observeTidalCatalogBatch,
+  observeResolvedCatalogBatch,
+  resolveCatalogObservation,
   resolveDiscoveryReferences,
-  resolveTidalCatalogObservation,
   type CatalogMedia,
   type CatalogOrigin,
 } from './catalog-discoveries'
@@ -315,7 +315,7 @@ export async function observeTidalSuggestions(
   const albumMatches = await resolveDiscoveryReferences(tx, [
     ...albums.values(),
   ])
-  const batch: ReturnType<typeof resolveTidalCatalogObservation>[] | undefined =
+  const batch: ReturnType<typeof resolveCatalogObservation>[] | undefined =
     kind === 'track' &&
     !requireCoreDecision &&
     entries.length > 1 &&
@@ -335,7 +335,7 @@ export async function observeTidalSuggestions(
   ) => {
     if (!batch)
       return observeCatalogMedia(tx, media, origin, undefined, matches)
-    const entry = resolveTidalCatalogObservation(media, origin, matches)
+    const entry = resolveCatalogObservation(media, origin, matches)
     batch.push(entry)
     return entry.id
   }
@@ -394,7 +394,7 @@ export async function observeTidalSuggestions(
         albumMatches,
       )
   }
-  if (batch) await observeTidalCatalogBatch(tx, batch)
+  if (batch) await observeResolvedCatalogBatch(tx, batch)
   return ids
 }
 

@@ -1238,6 +1238,64 @@ it('retains Spotify verification recordings and reuses a musician verified by mu
   ).toBe(1)
 })
 
+it('rolls back a failed CSV batch and retries with the same exact release for duplicate rows', async () => {
+  const externalId = 'previewRollbackRelease'.padEnd(22, '0')
+  const preview = () =>
+    prepareAlbumCsv(
+      {
+        format: 'album-csv',
+        fileName: 'fixture.csv',
+        content: [
+          'title,artist,spotify',
+          `Rollback release,Preview credit,${externalId}`,
+          'Rollback provisional,Preview credit,',
+          `Rollback duplicate,Preview credit,${externalId}`,
+        ].join('\n'),
+      },
+      ownerId,
+    )
+  await fixture.execute(sql`
+    alter table catalog_observation add constraint reject_preview_row
+    check (not (operation = 'album-import-preview' and target_kind = 'album' and position = 3)) not valid
+  `)
+  try {
+    await expect(preview()).rejects.toThrow()
+  } finally {
+    await fixture.execute(
+      sql`alter table catalog_observation drop constraint reject_preview_row`,
+    )
+  }
+  const references = () =>
+    fixture
+      .select({ id: schema.providerReference.mediaItemId })
+      .from(schema.providerReference)
+      .where(eq(schema.providerReference.externalId, externalId))
+  expect(await references()).toEqual([])
+  expect(
+    await fixture.$count(
+      schema.mediaItem,
+      sql`${schema.mediaItem.title} like 'Rollback %'`,
+    ),
+  ).toBe(0)
+  const result = await preview()
+  expect(result.skipped).toBe(1)
+  const ids = result.items.map(({ catalogMediaItemId }) => catalogMediaItemId)
+  expect(ids).toHaveLength(2)
+  expect(await references()).toEqual([{ id: ids[0] }])
+  const saved = await fixture
+    .select({ id: schema.catalogObservation.targetId })
+    .from(schema.catalogObservation)
+    .where(
+      and(
+        eq(schema.catalogObservation.importId, result.id),
+        eq(schema.catalogObservation.targetKind, 'album'),
+      ),
+    )
+    .orderBy(schema.catalogObservation.position)
+  expect(saved.map(({ id }) => id)).toEqual([ids[0], ids[1], ids[0]])
+  expect((await preview()).items).toEqual(result.items)
+})
+
 it('keeps filtered CSV rows and promotes the stable UPC preview with its saved date', async () => {
   await fixture.insert(schema.mediaItem).values([
     {

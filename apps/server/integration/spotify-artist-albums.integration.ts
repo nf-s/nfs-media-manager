@@ -7,6 +7,7 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import type { JsonValue } from '@repo/media-plugin-sdk'
 import { ALBUM_ADMISSION_METADATA_TASK } from '@repo/schemas/album-admission'
+import { AlbumImportPreviewSchema } from '@repo/schemas/album-imports'
 import { LIBRARY_JOB_PROVIDER } from '@repo/schemas/job'
 import {
   DIRECT_PROVIDER_RESPONSE_SOURCE,
@@ -41,10 +42,12 @@ const probeCatalogLock = vi.fn((statement: string, values: number[]) =>
   pool.query(statement, values),
 )
 let statements: number | undefined
+let catalogLocks = 0
 const fixture = drizzle(pool, {
   schema,
   logger: {
     logQuery(query: string, params: unknown[]) {
+      if (query.includes('pg_advisory_xact_lock(614106)')) catalogLocks++
       requestQueryLogger.logQuery(query, params)
       if (statements !== undefined) statements++
     },
@@ -977,6 +980,107 @@ it('returns a bounded busy response behind a catalog writer and retries both req
     info.mockRestore()
   }
 }, 60_000)
+
+it('acquires the catalog lock once per album CSV preview transaction while playback waits', async () => {
+  const { default: app } = await import('@/app')
+  const [origin] = env.TRUSTED_ORIGINS
+  if (!origin) throw new Error('The fixture requires a trusted origin.')
+  const send = (path: string, body: unknown) => {
+    const input = new Request(`http://localhost:4000/api/v1/${path}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: 'session=fixture',
+        origin,
+      },
+      body: JSON.stringify(body),
+    })
+    return logApiRequest(input, () => app.fetch(input))
+  }
+  const titles = Array.from({ length: 101 }, (_, i) => `Catalog preview ${i}`)
+  const preview = () =>
+    send('album-imports/preview', {
+      format: 'album-csv',
+      fileName: 'fixture.csv',
+      content: [
+        'title,artist',
+        ...titles.map((title) => `${title},Preview artist`),
+      ].join('\n'),
+    })
+  const playback = () =>
+    send('playback/catalog', {
+      operation: 'playback',
+      items: [
+        {
+          kind: 'album',
+          spotifyId: 'catalogpreviewplayback',
+          title: 'Playback during preview',
+          artists: [],
+        },
+      ],
+    })
+  const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+  const requests: Promise<Response>[] = []
+  try {
+    const control = await playback()
+    expect(control.status).toBe(200)
+    await fixture.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+      catalogLocks = 0
+      for (const sendRequest of [preview, playback]) {
+        requests.push(sendRequest())
+        await vi.waitFor(async () => {
+          const { rows } = await tx.execute(sql`
+            select count(*)::int as waiting from pg_locks
+            where locktype = 'advisory' and classid = 0 and objid = 614106
+              and not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
+          `)
+          expect(rows).toEqual([{ waiting: requests.length }])
+        })
+      }
+    })
+    const [checked, playing] = await Promise.all(requests)
+    if (!checked || !playing) throw new Error('Both requests must complete.')
+    expect([checked.status, playing.status]).toEqual([200, 200])
+    expect(await playing.json()).toEqual(await control.json())
+    const result = AlbumImportPreviewSchema.parse((await checked.json()).data)
+    expect(result.items.map((item) => item.title)).toEqual(titles)
+    const saved = await fixture
+      .select({ id: schema.catalogObservation.targetId })
+      .from(schema.catalogObservation)
+      .where(
+        and(
+          eq(schema.catalogObservation.importId, result.id),
+          eq(schema.catalogObservation.targetKind, 'album'),
+        ),
+      )
+      .orderBy(schema.catalogObservation.position)
+    expect(saved.map((row) => row.id)).toEqual(
+      result.items.map((item) => item.catalogMediaItemId),
+    )
+    // Two preview batches (100 + 1) and the waiting playback request.
+    expect(catalogLocks).toBe(3)
+    const previewLog = info.mock.calls
+      .map(([line]) => JSON.parse(line))
+      .find(
+        ({ event, route }) =>
+          event === 'api.request' && route === '/api/v1/album-imports/preview',
+      )
+    expect(previewLog?.drizzleStatementCount).toBeLessThan(250)
+    expect(
+      await fixture.$count(
+        schema.catalogObservation,
+        and(
+          eq(schema.catalogObservation.importId, result.id),
+          eq(schema.catalogObservation.targetKind, 'artist'),
+        ),
+      ),
+    ).toBe(titles.length)
+  } finally {
+    await Promise.allSettled(requests)
+    info.mockRestore()
+  }
+}, 25_000)
 
 it('saves a full playback queue and an overlapping observation with one lock acquisition each', async () => {
   const { default: app } = await import('@/app')

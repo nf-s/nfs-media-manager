@@ -68,7 +68,6 @@ export async function observeSpotifyCatalogEntriesIndividually(
       recording.origin,
       pendingSpotifyCredits,
       undefined,
-      undefined,
       { preserveNativeRecording },
     )
     if (recording.media.externalId) ids.set(recording.media.externalId, trackId)

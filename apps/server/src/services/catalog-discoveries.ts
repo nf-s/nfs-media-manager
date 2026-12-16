@@ -184,15 +184,12 @@ async function existingMedia(
   media: CatalogMedia,
   coreEnabled: boolean,
   preloaded?: Awaited<ReturnType<typeof resolveDiscoveryReferences>>,
-  preloadedWithoutNative?: { id?: string },
 ): Promise<
   | string
   | { id?: string; blocked: Set<string>; blockedSpotifyTrack?: boolean }
   | undefined
 > {
   if (!media.externalId) {
-    if (preloadedWithoutNative)
-      return { id: preloadedWithoutNative.id, blocked: new Set<string>() }
     if (!coreEnabled) return
     const match = (await resolveCoreDiscoveries(tx, [media])).get(media)
     return match && { id: match.id, blocked: new Set<string>() }
@@ -1040,7 +1037,6 @@ export async function observeCatalogMedia(
   origin: CatalogOrigin,
   pendingSpotifyCredits?: SpotifyRecordingCredit[],
   preloaded?: Awaited<ReturnType<typeof resolveDiscoveryReferences>>,
-  preloadedWithoutNative?: { id?: string },
   { preserveNativeRecording = false } = {},
 ): Promise<string> {
   // Share the lock used by existing Spotify recording, merge and track writers.
@@ -1050,7 +1046,6 @@ export async function observeCatalogMedia(
     media,
     !listeningDiscoveryOperations.includes(origin.operation),
     preloaded,
-    preloadedWithoutNative,
   )
   const existingId = typeof resolved === 'string' ? resolved : resolved?.id
   const spotifyTrack = media.provider === 'spotify' && media.kind === 'track'
@@ -1127,16 +1122,19 @@ export async function observeCatalogMedia(
   return id
 }
 
-export function resolveTidalCatalogObservation(
+export function resolveCatalogObservation(
   media: CatalogMedia,
   origin: CatalogOrigin,
   matches: Awaited<ReturnType<typeof resolveDiscoveryReferences>>,
+  withoutNativeId?: string,
 ) {
   const match = media.externalId ? matches.get(media.externalId) : undefined
   const existingId =
     match?.references.size === 1
       ? match.references.values().next().value
-      : undefined
+      : media.externalId
+        ? undefined
+        : withoutNativeId
   return {
     id: existingId ?? newCatalogMediaId(media, origin, match?.blocked),
     existingId,
@@ -1145,10 +1143,10 @@ export function resolveTidalCatalogObservation(
   }
 }
 
-/** Store a Similar Tracks batch after its TIDAL identities were resolved under the catalogue lock. */
-export async function observeTidalCatalogBatch(
+/** Store TIDAL suggestions or CSV albums after resolving identities under the catalogue lock. */
+export async function observeResolvedCatalogBatch(
   tx: Transaction,
-  entries: ReturnType<typeof resolveTidalCatalogObservation>[],
+  entries: ReturnType<typeof resolveCatalogObservation>[],
 ) {
   const existingIds = [
     ...new Set(
@@ -1175,12 +1173,13 @@ export async function observeTidalCatalogBatch(
     if (existingId && !existingOutside.has(id)) continue
     const first = outside.get(id)
     // Single-row upserts fill empty fields in this order. A release can occur
-    // on several recommendations, and several IDs can identify the same item.
+    // on several rows, and several IDs can identify the same item.
     outside.set(
       id,
       first
         ? {
             ...first,
+            spotifyUrl: first.spotifyUrl ?? media.spotifyUrl,
             releaseDate: first.releaseDate ?? media.releaseDate,
             durationSec: first.durationSec ?? media.durationSec,
           }

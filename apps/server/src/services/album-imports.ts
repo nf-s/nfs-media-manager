@@ -52,6 +52,7 @@ import {
 import { lockLibraryTrackWrites } from './album-library-tracks'
 import {
   catalogReferenceValues,
+  observeResolvedCatalogBatch,
   promoteCatalogMediaInTransaction,
   resolveDiscoveryReferences,
 } from './catalog-discoveries'
@@ -330,6 +331,8 @@ export async function prepareAlbumCandidates(
           batch.flatMap(({ media }) => (media.externalId ? [] : [media])),
         )
         const reused = new Set<string>()
+        const observations: Parameters<typeof observeResolvedCatalogBatch>[1] =
+          []
         for (const [index, { record, media }] of batch.entries()) {
           const catalogId = await observeAlbumImportCandidate(
             tx,
@@ -342,9 +345,10 @@ export async function prepareAlbumCandidates(
             },
             record.sourcePosition ?? start + index + 1,
             previewScope,
+            observations,
             media,
             native,
-            media.externalId ? undefined : { id: withoutNative.get(media)?.id },
+            withoutNative.get(media)?.id,
           )
           catalogIds.set(start + index, catalogId)
           if (discoveryCoreBasis(media, catalogId)) {
@@ -352,6 +356,7 @@ export async function prepareAlbumCandidates(
             reused.add(catalogId)
           }
         }
+        await observeResolvedCatalogBatch(tx, observations)
         if (reused.size) {
           const members = await tx
             .select({ id: mediaItem.id })

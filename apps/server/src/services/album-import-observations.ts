@@ -9,8 +9,8 @@ import type { SpotifySavedPageSchema } from '@/lib/spotify-api'
 import { parseOptionalDate } from '@/lib/media-utils'
 import { spotifyReleaseObservation } from '@/lib/music-provider-discoveries'
 import {
-  observeCatalogMedia,
   observeCatalogOccurrence,
+  resolveCatalogObservation,
   type CatalogMedia,
   type CatalogOrigin,
   type resolveDiscoveryReferences,
@@ -66,9 +66,10 @@ export async function observeAlbumImportCandidate(
   origin: CatalogOrigin,
   ordinal: number,
   previewScope: string,
-  media = albumImportDiscovery(candidate),
-  preloaded?: Awaited<ReturnType<typeof resolveDiscoveryReferences>>,
-  preloadedWithoutNative?: { id?: string },
+  observations: ReturnType<typeof resolveCatalogObservation>[],
+  media: CatalogMedia,
+  preloaded: Awaited<ReturnType<typeof resolveDiscoveryReferences>>,
+  withoutNativeId?: string,
 ) {
   const code = media.referenceMetadata?.code
   const barcodes = candidate.result.normalized.references.filter(
@@ -102,11 +103,13 @@ export async function observeAlbumImportCandidate(
     albumCandidateNameKey(candidate),
     code,
   ])
-  const refs = media.externalId
-    ? preloaded?.get(media.externalId)?.references
-    : undefined
-  const reusedId =
-    refs?.size === 1 ? refs.values().next().value : preloadedWithoutNative?.id
+  const entry = resolveCatalogObservation(
+    media,
+    observation,
+    preloaded,
+    withoutNativeId,
+  )
+  const reusedId = entry.existingId
   const core = reusedId && discoveryCoreBasis(media, reusedId)
   if (reusedId && core) {
     // A preview can show an existing candidate without accepting its new identity.
@@ -120,14 +123,8 @@ export async function observeAlbumImportCandidate(
     )
     return reusedId
   }
-  return observeCatalogMedia(
-    tx,
-    media,
-    observation,
-    undefined,
-    preloaded,
-    preloadedWithoutNative,
-  )
+  observations.push(entry)
+  return entry.id
 }
 
 /** The legacy API still produces an expiring preview. */
