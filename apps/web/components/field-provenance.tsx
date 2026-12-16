@@ -177,10 +177,21 @@ export function FieldProvenance({
   const label: Label = (provider) => providerLabel(provider, catalog.data)
   const widths = useTableWidths('field-provenance', fieldColumns)
   const data = provenance.data
+  // Header and calculation shortcuts use the rating key without its Browse namespace.
+  const selectedKey = focusedField?.startsWith('rating')
+    ? 'browse.' + focusedField
+    : focusedField
   const focusedRow = useRef<HTMLTableRowElement>(null)
   useEffect(() => {
-    focusedRow.current?.scrollIntoView({ block: 'nearest' })
-  }, [data, focusedField])
+    const row = focusedRow.current
+    if (!row) return
+    // On a return to this item the inspector restores its saved scroll in
+    // the first frame. The requested field takes precedence over that position.
+    const frame = requestAnimationFrame(() => {
+      row.scrollIntoView({ block: 'center', inline: 'nearest' })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [data, selectedKey])
   function providerHref(provider: string) {
     const params = new URLSearchParams(view.params)
     params.set('tab', 'sources')
@@ -230,10 +241,12 @@ export function FieldProvenance({
       <TableBody>
         {data.fields.map((field) => {
           const updated = fieldUpdatedAt(field)
+          const selected = field.key === selectedKey
           return (
             <TableRow
               key={field.key}
-              ref={field.key === focusedField ? focusedRow : undefined}
+              selected={selected}
+              ref={selected ? focusedRow : undefined}
             >
               <TableCell sticky={0} stickyEdge className="ds-muted">
                 <span title={field.label}>{field.label}</span>

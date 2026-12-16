@@ -25,6 +25,7 @@ import { detailPageHref, tagDetailId } from '@/utils/detail-inspector'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import { useVirtualTable } from '@/hooks/useVirtualTable'
 import { Notice } from '@repo/ui/components/ds/feedback'
+import { Pill, PillLabel } from '@repo/ui/components/ds/pill'
 import { Button } from '@repo/ui/components/ui/button'
 import { formatDate } from '@repo/ui/lib/format'
 import { DetailLink } from './detail-link'
@@ -175,6 +176,8 @@ function TagSources({
 export function SourcePopover({
   name,
   inPill = false,
+  pillLabel,
+  menuAnchor,
   workspaceHref,
   initiallyOpen,
   onClose,
@@ -183,6 +186,10 @@ export function SourcePopover({
   name: string
   /** The trigger is an action inside a pill, not a button beside a value. */
   inPill?: boolean
+  /** The whole pill opens its sources, including the label. */
+  pillLabel?: string
+  /** When opened from More, use its button instead of drawing a trigger. */
+  menuAnchor?: HTMLElement
   workspaceHref?: string
   initiallyOpen?: boolean
   onClose?: () => void
@@ -201,8 +208,9 @@ export function SourcePopover({
     if (!open) return
     panel.current?.focus({ preventScroll: true })
     function position() {
-      if (!trigger.current || !panel.current) return
-      const rect = trigger.current.getBoundingClientRect()
+      const anchor = menuAnchor ?? trigger.current
+      if (!anchor || !panel.current) return
+      const rect = anchor.getBoundingClientRect()
       const box = panel.current.getBoundingClientRect()
       panel.current.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - box.width - 8))}px`
       panel.current.style.top = `${Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - box.height - 8))}px`
@@ -217,7 +225,12 @@ export function SourcePopover({
       window.removeEventListener('resize', position)
       window.removeEventListener('scroll', position, true)
     }
-  }, [open])
+  }, [open, menuAnchor])
+  function close() {
+    panel.current?.hidePopover()
+    const anchor = menuAnchor ?? trigger.current
+    anchor?.focus()
+  }
   const triggerProps = {
     type: 'button',
     ...(workspaceHref
@@ -242,7 +255,14 @@ export function SourcePopover({
   } satisfies ComponentProps<'button'>
   return (
     <>
-      {inPill ? (
+      {menuAnchor ? null : pillLabel ? (
+        <Pill asChild hit="touch">
+          <button {...triggerProps}>
+            <PillLabel>{pillLabel}</PillLabel>
+            <Layers3 className="ds-i" aria-hidden="true" />
+          </button>
+        </Pill>
+      ) : inPill ? (
         <button {...triggerProps} className="browse-pill-action">
           <Layers3 className="ds-i" aria-hidden="true" />
         </button>
@@ -250,9 +270,10 @@ export function SourcePopover({
         <Button
           {...triggerProps}
           size="xs"
+          hit="touch"
           variant="ghost"
           icon
-          className={styles.control}
+          className={`${styles.control} shrink-0`}
         >
           <Layers3 className="ds-i" data-size="sm" aria-hidden="true" />
         </Button>
@@ -281,8 +302,7 @@ export function SourcePopover({
             !event.currentTarget.querySelector(':popover-open')
           ) {
             event.preventDefault()
-            panel.current?.hidePopover()
-            trigger.current?.focus()
+            close()
           }
         }}
       >
@@ -293,22 +313,13 @@ export function SourcePopover({
               size="xs"
               variant="ghost"
               aria-label={`Close sources for ${name}`}
-              onClick={() => {
-                panel.current?.hidePopover()
-                trigger.current?.focus()
-              }}
+              onClick={close}
             >
               Close
             </Button>
           </span>
         </div>
-        {open &&
-          (typeof children === 'function'
-            ? children(() => {
-                panel.current?.hidePopover()
-                trigger.current?.focus()
-              })
-            : children)}
+        {open && (typeof children === 'function' ? children(close) : children)}
       </div>
     </>
   )

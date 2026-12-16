@@ -190,7 +190,8 @@ export function preserveGridScroll(
  * reserves exactly what the cards draw: `.ds-grid` gaps (--ds-7 rows,
  * --ds-6 columns), its padding (--ds-2 top, --ds-gutter sides, --ds-8
  * bottom), and the card's lines (artwork margin --ds-3, 2px between lines,
- * 18px title, 16px creator, 18px meta line, 20px tags line).
+ * 18px title, 16px creator, 18px meta line (26px with a score button),
+ * 20px tags line).
  */
 export const cardGrid = {
   rowGap: 20,
@@ -200,7 +201,15 @@ export const cardGrid = {
   paddingBottom: 24,
 }
 
-const cardLines = { art: 6, line: 2, title: 18, by: 16, meta: 18, tags: 20 }
+const cardLines = {
+  art: 6,
+  line: 2,
+  title: 18,
+  by: 16,
+  meta: 18,
+  scoreMeta: 26,
+  tags: 20,
+}
 
 export type GridKind =
   | 'album'
@@ -243,6 +252,7 @@ export function mediaGridGeometry({
   mediaType,
   density,
   extraRow = true,
+  scoreButton = false,
   tagsBelowArtwork = false,
 }: {
   width: number
@@ -250,6 +260,8 @@ export function mediaGridGeometry({
   density: GridDensity
   /** Whether cards show the meta line (year and one value). */
   extraRow?: boolean
+  /** Reserve the taller rating line even for cards missing their score. */
+  scoreButton?: boolean
   /** Whether cards show the tags line. */
   tagsBelowArtwork?: boolean
 }) {
@@ -271,7 +283,9 @@ export function mediaGridGeometry({
     cardLines.title +
     cardLines.line +
     cardLines.by +
-    (extraRow ? cardLines.line + cardLines.meta : 0) +
+    (extraRow
+      ? cardLines.line + (scoreButton ? cardLines.scoreMeta : cardLines.meta)
+      : 0) +
     (tagsBelowArtwork ? cardLines.line + cardLines.tags : 0)
   const cardHeight = artworkHeight + lines
   return {

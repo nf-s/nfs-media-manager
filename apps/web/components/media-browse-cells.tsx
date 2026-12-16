@@ -11,25 +11,30 @@ import {
   type BrowseValues,
 } from '@repo/schemas/browse'
 import type { AlbumListItem, FilmListItem } from '@repo/schemas/media'
+import type { ReactNode } from 'react'
 import {
   EmptyValue,
   Pill,
   PillLabel,
   Pills,
   Rating,
+  RatingButton,
 } from '@repo/ui/components/ds/pill'
 import { formatPartialDate, formatRuntime } from '@repo/ui/lib/format'
 import { browseFilterTitle, type BrowseFilterHref } from '@/utils/browse-items'
 import {
   getProviderRating,
+  ratingDescription,
   ratingScore,
   ratingSource,
+  type ProviderRating,
 } from '@/utils/provider-ratings'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import { useProviderDisplayName } from '@/hooks/useProviderDisplayName'
 import { BrowseTagBadges } from './browse-controls'
 import { CollectionLinks } from './collection-links'
 import { CreatorLinks } from './creator-links'
+import { DetailLink } from './detail-link'
 
 /**
  * The table values and card and row meta of Albums and Films Browse. Every
@@ -130,25 +135,69 @@ export function MediaCreatorLinks({
   ) : null
 }
 
+function RatingEvidence({
+  item,
+  rating,
+  children,
+}: {
+  item: MediaBrowseItem
+  rating: ProviderRating
+  children: ReactNode
+}) {
+  const description = ratingDescription(rating)
+  return (
+    <RatingButton
+      asChild
+      title={description}
+      aria-label={description + ' Opens its field evidence.'}
+    >
+      <DetailLink
+        kind={item.mediaType}
+        id={item.id}
+        view={{
+          fieldsExpanded: 'true',
+          provenanceField: 'browse.' + rating.key,
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== ' ') return
+          event.preventDefault()
+          if (!event.repeat) event.currentTarget.click()
+        }}
+      >
+        {children}
+      </DetailLink>
+    </RatingButton>
+  )
+}
+
 /** A rating as a card or row shows it: the source and its score. */
 export function MediaRating({
   item,
   field,
   sorted = false,
+  openEvidence = false,
 }: {
   item: MediaBrowseItem
   field: BrowseField
   sorted?: boolean
+  openEvidence?: boolean
 }) {
   if (!field.rating) return null
   const rating = getProviderRating(field, getBrowseValues(item))
-  return (
+  const score = (
     <Rating
       source={ratingSource(field.rating, field.label)}
       value={rating ? ratingScore(rating) : null}
       sorted={sorted}
-      title={field.label}
+      title={openEvidence ? undefined : field.label}
     />
+  )
+  return openEvidence && rating ? (
+    <RatingEvidence item={item} rating={rating}>
+      {score}
+    </RatingEvidence>
+  ) : (
+    score
   )
 }
 
@@ -217,11 +266,13 @@ function MediaFilterValues({
 export function MediaBrowseValue({
   item,
   field,
+  openEvidence = false,
   onFilter,
   filterHref,
 }: {
   item: MediaBrowseItem
   field: BrowseField
+  openEvidence?: boolean
   onFilter: (filter: BrowseFilter) => void
   filterHref?: BrowseFilterHref
 }) {
@@ -270,10 +321,14 @@ export function MediaBrowseValue({
   if (value === undefined || isMissingBrowseValue(value)) return <EmptyValue />
   if (field.rating && typeof value === 'number') {
     const rating = getProviderRating(field, values)
-    return rating ? (
-      <span className="ds-mono">{ratingScore(rating)}</span>
+    if (!rating) return <EmptyValue />
+    const score = <span className="ds-mono">{ratingScore(rating)}</span>
+    return openEvidence ? (
+      <RatingEvidence item={item} rating={rating}>
+        {score}
+      </RatingEvidence>
     ) : (
-      <EmptyValue />
+      score
     )
   }
   if (field.type === 'text' && field.filterable && field.key !== 'title')

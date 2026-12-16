@@ -89,7 +89,7 @@ const provenance = MediaProvenanceSchema.parse({
   ],
 })
 
-function render(data?: unknown, failed = false) {
+function render(data?: unknown, failed = false, focusedField?: string) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, retryOnMount: false } },
   })
@@ -112,7 +112,7 @@ function render(data?: unknown, failed = false) {
             apiBaseUrl: 'https://api.example.test',
           }}
         >
-          <FieldProvenance mediaItemId="album-1" />
+          <FieldProvenance mediaItemId="album-1" focusedField={focusedField} />
         </ConfigContext.Provider>
       </QueryClientProvider>,
     )
@@ -121,6 +121,18 @@ function render(data?: unknown, failed = false) {
     assert.equal(network.mock.callCount(), 0)
   }
 }
+
+test('a score shortcut selects only its stored field, including for bare rating keys', () => {
+  for (const key of ['ratingDiscogsValue', 'browse.ratingDiscogsValue']) {
+    const html = render(provenance, false, key)
+    assert.equal(html.match(/aria-selected="true"/g)?.length, 1)
+    assert.match(
+      html,
+      /<tr[^>]*aria-selected="true"[^>]*><td[^>]*><span title="Discogs rating"/,
+    )
+  }
+  assert.doesNotMatch(render(provenance), /aria-selected="true"/)
+})
 
 test('All fields lists each value with the providers that supply it and marks edits', () => {
   const html = render(provenance)

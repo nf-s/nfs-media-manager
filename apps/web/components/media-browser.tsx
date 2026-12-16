@@ -752,11 +752,25 @@ function MediaBrowse({
   // A compact card is too narrow for tags or a value beside the year.
   const compactCards = density === 'compact'
   const showTags = details.includes('tags') && !compactCards
+  const sortedValueField =
+    sortField &&
+    !sortField.rating &&
+    sortBy !== 'score' &&
+    !sortsShownOnCard.has(sortBy)
+      ? sortField
+      : undefined
+  const showSort = details.includes('sort')
+  const showCardRating =
+    !ratings &&
+    !compactCards &&
+    !(showSort && sortedValueField) &&
+    (details.includes('ratings') || (showSort && Boolean(sortField?.rating)))
   const grid = mediaGridGeometry({
     width: viewport.width,
     mediaType,
     density,
     tagsBelowArtwork: showTags,
+    scoreButton: showCardRating,
   })
   const scrollIdentity = `${collection}:${queryKey}:${view}:${ratings?.report ?? ''}`
   const previousScrollTop = scroll.identity === scrollIdentity ? scroll.top : 0
@@ -1239,6 +1253,7 @@ function MediaBrowse({
       <MediaBrowseValue
         item={item}
         field={field}
+        openEvidence={!ratings}
         onFilter={addFilter}
         filterHref={(filter) => itemFilterHref(item, filter)}
       />
@@ -1251,25 +1266,26 @@ function MediaBrowse({
     if (ratings && field) return renderValue(item, field)
     if (!field?.rating) return null
     return (
-      <MediaRating item={item} field={field} sorted={field.key === sortBy} />
+      <MediaRating
+        item={item}
+        field={field}
+        sorted={field.key === sortBy}
+        openEvidence
+      />
     )
   }
 
   /** The sorted value, when the card does not already show it. */
   function sortedValue(item: MediaItem) {
-    if (
-      !sortField ||
-      sortField.rating ||
-      sortBy === 'score' ||
-      sortsShownOnCard.has(sortBy)
-    )
-      return null
+    if (!sortedValueField) return null
     const rating = ratingValue(item, sortBy)
     if (rating !== undefined) return rating
     const value = getBrowseValues(item)[sortBy]
     return (
       <span
-        title={sortBy === 'dateAdded' ? item.dateAddedSource : sortField.label}
+        title={
+          sortBy === 'dateAdded' ? item.dateAddedSource : sortedValueField.label
+        }
       >
         {sortBy === 'dateAdded' ? 'Added ' : ''}
         {sortBy === 'collection' ? (
@@ -1277,7 +1293,7 @@ function MediaBrowse({
         ) : value === undefined || isMissingBrowseValue(value) ? (
           <EmptyValue />
         ) : (
-          formatBrowseValue(sortField, value)
+          formatBrowseValue(sortedValueField, value)
         )}
       </span>
     )
@@ -1291,17 +1307,13 @@ function MediaBrowse({
           <span>{year ?? <EmptyValue />}</span>
           {details.includes('ratings') && ratingValue(item, 'score')}
           {!compactCards &&
-            details.includes('sort') &&
+            showSort &&
             (sortField?.rating ? shownRating(item) : sortedValue(item))}
         </>
       )
-    const value =
-      !compactCards &&
-      ((details.includes('sort') && sortedValue(item)) ||
-        (details.includes('ratings') ||
-        (details.includes('sort') && sortField?.rating)
-          ? shownRating(item)
-          : null))
+    const value = showCardRating
+      ? shownRating(item)
+      : !compactCards && showSort && sortedValue(item)
     return (
       <>
         <span>{year ?? <EmptyValue />}</span>

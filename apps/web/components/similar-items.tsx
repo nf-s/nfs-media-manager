@@ -63,7 +63,7 @@ import {
   type LibraryAddition,
 } from '@/hooks/use-library-addition'
 import { List } from '@repo/ui/components/ds/list-row'
-import { EmptyValue, Pill, PillLabel, Pills } from '@repo/ui/components/ds/pill'
+import { EmptyValue, Pill, Pills } from '@repo/ui/components/ds/pill'
 import { BrowseActions } from '@repo/ui/components/ds/play'
 import { Segmented } from '@repo/ui/components/ds/segmented'
 import {
@@ -3140,14 +3140,12 @@ function SharedLists({
 }) {
   return (
     <Pills>
-      <Pill asChild>
-        <span className="browse-filter-pill">
-          <PillLabel>{formatItemCount(item.listCount, SHARED_LISTS)}</PillLabel>
-          <SourcePopover name={title} inPill>
-            <SharedListsEvidence item={item} />
-          </SourcePopover>
-        </span>
-      </Pill>
+      <SourcePopover
+        name={title}
+        pillLabel={formatItemCount(item.listCount, SHARED_LISTS)}
+      >
+        <SharedListsEvidence item={item} />
+      </SourcePopover>
     </Pills>
   )
 }
@@ -3174,28 +3172,42 @@ function collectionAlbumPlayable(
 function ListSimilarPlay({
   item,
   place,
+  whyInMenu,
 }: {
   item: CollectionSimilarItem
   place: 'row' | 'tile'
+  whyInMenu?: boolean
 }) {
   const { id, title, inLibrary, spotifyId } = item
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null)
+  const extraItems: DetailMenuItem[] = []
+  if (whyInMenu)
+    extraItems.push({ label: 'Why this album', onSelect: setAnchor })
+  if (!inLibrary && spotifyId)
+    extraItems.push({
+      label: 'Open on Spotify',
+      href: `https://open.spotify.com/album/${spotifyId}`,
+      external: true,
+    })
   const more = (
-    <CatalogItemMore
-      library="albums"
-      kind="album"
-      item={{ id, title, inLibrary }}
-      extraItems={
-        !inLibrary && spotifyId
-          ? [
-              {
-                label: 'Open on Spotify',
-                href: `https://open.spotify.com/album/${spotifyId}`,
-                external: true,
-              },
-            ]
-          : []
-      }
-    />
+    <>
+      <CatalogItemMore
+        library="albums"
+        kind="album"
+        item={{ id, title, inLibrary }}
+        extraItems={extraItems}
+      />
+      {anchor && (
+        <SourcePopover
+          name={title}
+          menuAnchor={anchor}
+          initiallyOpen
+          onClose={() => setAnchor(null)}
+        >
+          <SharedListsEvidence item={item} />
+        </SourcePopover>
+      )}
+    </>
   )
   if (inLibrary)
     return (
@@ -3234,7 +3246,9 @@ export function listAlbumEntry(item: CollectionSimilarItem): SimilarAlbumEntry {
     tags: () => null,
     sharedLists: item.listCount,
     shared: <SharedLists item={item} title={title} />,
-    play: (place) => <ListSimilarPlay item={item} place={place} />,
+    play: (place, whyInMenu) => (
+      <ListSimilarPlay item={item} place={place} whyInMenu={whyInMenu} />
+    ),
   }
 }
 

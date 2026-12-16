@@ -48,6 +48,21 @@ test('cards reserve the meta line and the tags line under the creator', () => {
   assert.ok(Math.abs(card(true, true) - card(true, false) - 22) < 1e-9)
 })
 
+test('a grid with score buttons reserves a 24px meta line across the row', () => {
+  for (const density of ['standard', 'roomy'] satisfies GridDensity[]) {
+    for (const mediaType of ['album', 'film'] satisfies Array<
+      'album' | 'film'
+    >) {
+      const options = { width: 375, density, mediaType, tagsBelowArtwork: true }
+      const passive = mediaGridGeometry(options)
+      const active = mediaGridGeometry({ ...options, scoreButton: true })
+      assert.equal(active.cardHeight, passive.cardHeight + 8)
+      assert.equal(active.rowHeight, passive.rowHeight + 8)
+      assert.equal(active.columns, passive.columns)
+    }
+  }
+})
+
 test('density accepts only known URL or persisted preference values', () => {
   for (const density of ['compact', 'standard', 'roomy']) {
     const saved = new URLSearchParams({ density, view: 'grid' }).toString()

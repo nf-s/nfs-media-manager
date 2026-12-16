@@ -52,7 +52,7 @@ export type SimilarAlbumEntry = {
   /** Lists source: the shared lists pill, which opens their evidence. */
   shared?: ReactNode
   /** The play group: Play, Add to queue and More, or More alone. */
-  play: (place: 'row' | 'tile') => ReactNode
+  play: (place: 'row' | 'tile', whyInMenu?: boolean) => ReactNode
 }
 
 type SortKey =
@@ -236,7 +236,7 @@ export function SimilarAlbumBrowser({
         return (
           <MediaTableTitle
             item={{ kind: 'album', ...entry }}
-            play={entry.play('row')}
+            play={entry.play('row', !shownKeys.includes('sharedLists'))}
           />
         )
       case 'artist':
@@ -333,7 +333,7 @@ export function SimilarAlbumBrowser({
                   key={entry.key}
                   index={index}
                   item={{ kind: 'album', ...entry }}
-                  play={entry.play('tile')}
+                  play={entry.play('tile', compactCards)}
                   by={entry.artists.join(', ') || <EmptyValue />}
                   meta={
                     <>
@@ -368,7 +368,7 @@ export function SimilarAlbumBrowser({
                   key={entry.key}
                   index={index}
                   item={{ kind: 'album', ...entry }}
-                  play={entry.play('row')}
+                  play={entry.play('row', mobile)}
                   by={
                     <>
                       {[entry.artists.join(', '), year(entry)]

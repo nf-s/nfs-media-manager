@@ -4,7 +4,11 @@ import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { albumBrowseFields, type BrowseField } from '@repo/schemas/browse'
 import { AlbumListItemSchema } from '@repo/schemas/media'
-import { MediaBrowseValue, MediaHeadlineRating } from './media-browse-cells'
+import {
+  MediaBrowseValue,
+  MediaHeadlineRating,
+  MediaRating,
+} from './media-browse-cells'
 
 const timestamp = '2026-01-01T00:00:00.000Z'
 const album = AlbumListItemSchema.parse({
@@ -68,4 +72,36 @@ test('a rating cell shows the score; the headline rating names its source', () =
   const headline = renderToStaticMarkup(<MediaHeadlineRating item={album} />)
   assert.match(headline, /RYM/)
   assert.match(headline, /3\.85/)
+  assert.doesNotMatch(headline, /ds-rating-button/)
+})
+
+test('Browse table, list and card scores open the exact field, never a missing value', () => {
+  for (const key of ['ratingRymValue', 'ratingDiscogsValue']) {
+    const rating = field(key)
+    for (const element of [
+      <MediaBrowseValue
+        item={album}
+        field={rating}
+        onFilter={() => undefined}
+        openEvidence
+      />,
+      <MediaRating item={album} field={rating} openEvidence />,
+    ]) {
+      const html = renderToStaticMarkup(element)
+      if (key === 'ratingDiscogsValue') {
+        assert.doesNotMatch(html, /<a |<button /)
+        assert.match(html, /ds-empty-value/)
+        continue
+      }
+      assert.match(html, /class="ds-rating-button"/)
+      assert.match(
+        html,
+        /href="\/albums\/album-1\?fieldsExpanded=true&amp;provenanceField=browse\.ratingRymValue"/,
+      )
+      assert.match(
+        html,
+        /aria-label="RYM rating: 3\.85 out of 5\. Vote count unavailable\. Opens its field evidence\."/,
+      )
+    }
+  }
 })

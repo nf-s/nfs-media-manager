@@ -1591,7 +1591,11 @@ test('a Lists row counts its shared lists and opens their evidence', () => {
   const row = render(albumViews([components.listAlbumEntry(item)]))
   assert.match(row, /Example artist · 2021 · In library</)
   assert.match(row, />3 shared lists</)
-  assert.match(row, /aria-label="Sources for Owned album"/)
+  assert.match(
+    row,
+    /<button[^>]*aria-label="Sources for Owned album"[^>]*><span class="ds-pill-label">3 shared lists<\/span>/,
+  )
+  assert.match(row, /data-hit="touch"/)
   assert.match(row, /href="[^"]*example-owned[^"]*"[^>]*>Owned album</)
   assert.match(row, /aria-label="Play Owned album/)
   assert.doesNotMatch(row, /Outside library|Add to library/)
@@ -1613,6 +1617,17 @@ test('a Lists row counts its shared lists and opens their evidence', () => {
   )
   assert.equal(evidence.match(/counted once/g)?.length, 1)
   assert.doesNotMatch(evidence, /not shown/)
+})
+
+test('More explains a Lists suggestion when the view omits its pill', () => {
+  for (const item of listSimilar().items) {
+    const entry = components.listAlbumEntry(item)
+    const compact = render(<>{entry.play('tile', true)}</>)
+    assert.match(compact, /role="menuitem"[^>]*>Why this album</)
+    assert.doesNotMatch(render(<>{entry.play('tile')}</>), /Why this album/)
+    if (item.spotifyId) assert.match(compact, /Open on Spotify/)
+    if (!item.inLibrary) assert.match(compact, /Add to library/)
+  }
 })
 
 test('a Lists row with more shared lists than kept counts them all', () => {
@@ -2060,6 +2075,7 @@ test('an Explore track’s evidence names each list’s position and match', () 
   assert.match(pills, />TIDAL 39</)
   assert.match(pills, />Last\.fm 97\.5%</)
   assert.match(pills, /aria-label="Sources for Do it"/)
+  assert.match(pills, /data-hit="touch"/)
 })
 
 test('Explore rows show their evidence pills in List and Grid', () => {
