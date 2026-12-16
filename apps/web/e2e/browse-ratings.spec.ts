@@ -739,6 +739,45 @@ test('the results start right under the header', async ({ page }, info) => {
   expect(failures).toEqual([])
 })
 
+test('the album count stays beside the controls above the first phone cover', async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(!isMobile, 'Phone grid layout')
+  const failures = watchFailures(page)
+  await page.goto('/albums')
+  const dismiss = page
+    .locator('.player-dock')
+    .getByRole('button', { name: 'Dismiss', exact: true })
+  await expect(dismiss).toBeVisible()
+  const cover = page.locator('.ds-card .ds-art').first()
+  await expect(cover).toBeVisible()
+  await expect(page.locator('.ds-toolbar-count').first()).toBeVisible()
+  await page.evaluate(() => document.fonts.ready.then(() => undefined))
+  for (const prompt of [true, false]) {
+    if (!prompt) {
+      await dismiss.tap()
+      await expect(
+        page.getByRole('button', { name: 'Show player' }),
+      ).toBeVisible()
+    }
+    for (const width of [360, 375, 390]) {
+      await page.setViewportSize({ width, height: 812 })
+      await expect
+        .poll(
+          () =>
+            cover.evaluate((element) => {
+              const box = element.getBoundingClientRect()
+              return [box.top, Math.round(box.width)]
+            }),
+          { message: `First cover at ${width}px, prompt ${prompt}` },
+        )
+        .toEqual([166, Math.round((width - 40) / 2)])
+    }
+  }
+  expect(failures).toEqual([])
+})
+
 test('the carried selection is intersected with the arriving results in both directions', async ({
   page,
 }) => {

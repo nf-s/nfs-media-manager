@@ -543,3 +543,10 @@
     max-width: none;
   }
 }
+
+/* Use the Ratings spacing so the count fits beside the phone grid controls. */
+@media (max-width: 374px) {
+  .browse-column > .ds-toolbar {
+    column-gap: var(--ds-1);
+  }
+}
