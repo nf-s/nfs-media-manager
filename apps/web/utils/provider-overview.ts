@@ -226,7 +226,9 @@ function attentionKind(item: ProviderOverviewItem) {
 
 /** Jobs also counts unresolved cancellations, which are not failures. */
 function hasNonFailedJobs({ jobs }: ProviderOverviewItem) {
-  return jobs.attention > jobs.failed
+  return jobs.unresolvedCancellations === undefined
+    ? jobs.attention > jobs.failed
+    : jobs.unresolvedCancellations > 0
 }
 
 export function providerAttentionSummary(

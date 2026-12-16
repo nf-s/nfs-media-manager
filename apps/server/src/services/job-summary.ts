@@ -194,6 +194,28 @@ export function summarizeJob(
   return { headline: stored, code, retryAt, actions: retry }
 }
 
+/** Listed jobs share one provider-state read for waits and failure summaries. */
+export async function describeListedJobs(jobs: Job[]): Promise<Job[]> {
+  const needsSummary = (job: Job) =>
+    job.status === 'failed' || job.status === 'cancelled'
+  const states = await loadProviderWaitStates(
+    jobs
+      .filter((job) => job.status === 'queued' || needsSummary(job))
+      .map((job) => job.provider),
+  )
+  return jobs.map((job) => {
+    const state = states.get(job.provider)
+    return {
+      ...job,
+      ...(needsSummary(job)
+        ? { summary: summarizeJob(job, state ?? null) }
+        : {}),
+      waiting:
+        job.status === 'queued' && state ? jobWaiting(state, job.id) : null,
+    }
+  })
+}
+
 /** A job's details with why it waits and the summary it leads with. */
 export async function describeJob(job: Job): Promise<Job> {
   const state =

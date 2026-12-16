@@ -184,6 +184,7 @@ export async function getProvidersOverview(
       requestsFrom: new Date(from).toISOString(),
       providers: [],
     }
+  const needsAttention = jobsNeedingAttention() ?? sql`false`
   const jobCounts = Promise.resolve(
     db
       .select({
@@ -191,7 +192,8 @@ export async function getProvidersOverview(
         queued: sql<number>`count(*) filter (where ${scrapeJob.status} = 'queued')::integer`,
         running: sql<number>`count(*) filter (where ${scrapeJob.status} = 'running')::integer`,
         failed: sql<number>`count(*) filter (where ${scrapeJob.status} = 'failed')::integer`,
-        attention: sql<number>`count(*) filter (where ${jobsNeedingAttention() ?? sql`false`})::integer`,
+        unresolvedFailures: sql<number>`count(*) filter (where ${scrapeJob.status} = 'failed' and ${needsAttention})::integer`,
+        unresolvedCancellations: sql<number>`count(*) filter (where ${scrapeJob.status} = 'cancelled' and ${needsAttention})::integer`,
         lastSuccessAt: sql<
           number | null
         >`(extract(epoch from max(${scrapeJob.finishedAt}) filter (where ${scrapeJob.status} = 'succeeded')) * 1000)::float8`,
@@ -271,7 +273,10 @@ export async function getProvidersOverview(
           queued: counts?.queued ?? 0,
           running: counts?.running ?? 0,
           failed: counts?.failed ?? 0,
-          attention: counts?.attention ?? 0,
+          attention: counts
+            ? counts.unresolvedFailures + counts.unresolvedCancellations
+            : 0,
+          unresolvedCancellations: counts?.unresolvedCancellations ?? 0,
         },
         lastSuccessAt:
           counts?.lastSuccessAt === null || counts?.lastSuccessAt === undefined

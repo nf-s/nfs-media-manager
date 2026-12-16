@@ -21,11 +21,8 @@ import {
   listedWaitingQueue,
   loadListedJobs,
 } from '@/services/jobs'
-import {
-  firstWaiting,
-  loadProviderWaitStates,
-  withJobWaiting,
-} from '@/services/job-waiting'
+import { describeListedJobs } from '@/services/job-summary'
+import { firstWaiting, loadProviderWaitStates } from '@/services/job-waiting'
 
 const batchKey = sql`${scrapeJob.options}->>'batchId'`
 const EntryRowSchema = z.object({
@@ -236,7 +233,7 @@ export async function listJobEntries(
   const [jobs, batches] = await Promise.all([
     loadListedJobs(
       page.flatMap((row) => (row.kind === 'job' ? [row.key] : [])),
-    ).then(withJobWaiting),
+    ).then(describeListedJobs),
     loadBatches(batchIds, now),
   ])
   const jobsById = new Map(jobs.map((job) => [job.id, job]))

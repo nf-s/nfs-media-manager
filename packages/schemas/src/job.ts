@@ -336,7 +336,7 @@ export const JobSchema = z.object({
   progress: JobProgressCountSchema.nullable().optional(),
   /** Set for task jobs whose options name a library item that still exists. */
   subject: JobSubjectSchema.nullable().optional(),
-  /** Returned by job detail only. */
+  /** Returned in job detail and for failed or cancelled jobs in lists. */
   summary: JobSummarySchema.nullable().optional(),
 })
 

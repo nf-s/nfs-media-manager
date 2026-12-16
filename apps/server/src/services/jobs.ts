@@ -246,11 +246,7 @@ import {
   wakeJobProvider,
 } from '@/services/job-dispatch-context'
 import type { CloudJobOutcome } from '@/services/cloud-job-contract'
-import {
-  waitingQueue,
-  withJobWaiting,
-  type WaitingQueue,
-} from '@/services/job-waiting'
+import { waitingQueue, type WaitingQueue } from '@/services/job-waiting'
 import {
   retryResponseLogData,
   usedOnlySavedResponses,
@@ -260,6 +256,7 @@ import {
   classificationHeadlines,
   codeHeadlines,
   describeJob,
+  describeListedJobs,
   quotaHeadline,
 } from '@/services/job-summary'
 import { withJobSubjects } from '@/services/job-subjects'
@@ -4633,7 +4630,7 @@ export async function listJobs(
     .offset((query.page - 1) * query.size)
 
   return {
-    items: await withJobWaiting(
+    items: await describeListedJobs(
       await loadListedJobs(page.map((row) => row.id)),
     ),
     totalCount,

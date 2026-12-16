@@ -891,6 +891,33 @@ describe('job entries', () => {
 })
 
 describe('providers overview', () => {
+  it('distinguishes unresolved cancellations from historical failures', async () => {
+    catalog.mockResolvedValue(['fixture-open'].map(catalogEntry))
+    await seedJob('dismissed', 'fixture-open', 'failed', {
+      options: { dismissal: { dismissedAt: new Date(base).toISOString() } },
+    })
+    await seedJob('requested', 'fixture-open', 'cancelled', {
+      options: { cancellation: { requestedByUser: true } },
+    })
+    await seedJob('interrupted', 'fixture-open', 'cancelled')
+    const { getProvidersOverview } =
+      await import('@/services/providers-overview')
+    const read = async () =>
+      ProviderOverviewSchema.parse(await getProvidersOverview({}, null))
+        .providers[0]?.jobs
+    expect(await read()).toMatchObject({
+      failed: 1,
+      attention: 1,
+      unresolvedCancellations: 1,
+    })
+    await seedJob('unresolved', 'fixture-open', 'failed')
+    expect(await read()).toMatchObject({
+      failed: 2,
+      attention: 2,
+      unresolvedCancellations: 1,
+    })
+  })
+
   it('reads queue status before an account connection lookup completes', async () => {
     catalog.mockResolvedValue(['fixture-account'].map(catalogEntry))
     const connection = Promise.withResolvers<{

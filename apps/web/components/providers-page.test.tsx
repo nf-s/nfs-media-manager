@@ -324,6 +324,24 @@ test('jobs needing attention can include cancellations without failures', () => 
   assert.match(html, /status=attention">Show jobs</)
 })
 
+test('a dismissed failure cannot mask a cancellation needing attention', () => {
+  const jobs = {
+    ...films.jobs,
+    failed: 1,
+    attention: 1,
+    unresolvedCancellations: 1,
+  }
+  const html = render('', (client) =>
+    client.setQueryData(
+      ['providers', 'overview', 'all'],
+      overview([provider({ jobs })]),
+    ),
+  )
+  assert.match(html, /1 has jobs needing attention/)
+  assert.match(html, />1 job needs attention</)
+  assert.doesNotMatch(html, /failed job/)
+})
+
 test('missing access takes priority over a stopped queue and failed jobs', () => {
   const html = render('', (client) =>
     client.setQueryData(
