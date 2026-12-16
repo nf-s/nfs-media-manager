@@ -19,6 +19,7 @@ import {
 import { loadTrackMatchDiagnosticsPage } from '@/utils/match-diagnostics'
 import {
   loadTrackTitleMatches,
+  similarToParam,
   trackTitleSuggestions,
 } from '@/utils/track-browse'
 import {
@@ -53,6 +54,7 @@ export function TrackBrowseSearch({
   smart = null,
   recommendations,
   recommendationParams,
+  similarTo,
 }: {
   fields: BrowseField[]
   filters: BrowseFilter[]
@@ -73,6 +75,8 @@ export function TrackBrowseSearch({
   smart?: SmartPlaylistBrowse | null
   recommendations?: readonly SimilarBrowseRow[]
   recommendationParams?: URLSearchParams
+  /** The main Browse search can use a matching track as a Similar seed. */
+  similarTo?: { currentId?: string }
 }) {
   const { apiBaseUrl } = useConfig()
   const [draft, setDraft] = useState('')
@@ -80,7 +84,7 @@ export function TrackBrowseSearch({
     apiBaseUrl,
     'tracks',
     draft,
-    ready && !disabled && !recommendations,
+    ready && !disabled && (!recommendations || Boolean(similarTo)),
     matches,
     tagLevels,
     false,
@@ -97,9 +101,10 @@ export function TrackBrowseSearch({
     [recommendations, draft, recommendationParams],
   )
   const suggestions = boundedFacets ?? facets.data ?? []
+  const localTitles = similarTo ? undefined : recommendations
   const titleFilters = matchingTitleFilters(
-    suggestions,
-    recommendations ? draft : facets.search,
+    localTitles ? suggestions : (facets.data ?? []),
+    localTitles ? draft : facets.search,
   )
   const titleMatches = useQuery({
     queryKey: [
@@ -109,7 +114,7 @@ export function TrackBrowseSearch({
       ...(creator ? [creator] : []),
       ...(catalogParams ? [catalogParams] : []),
     ],
-    enabled: ready && !disabled && !recommendations && titleFilters.length > 0,
+    enabled: ready && !disabled && !localTitles && titleFilters.length > 0,
     queryFn: async ({ signal }) => {
       if (matches) {
         const result = await loadTrackMatchDiagnosticsPage(
@@ -143,16 +148,16 @@ export function TrackBrowseSearch({
     },
   })
   const titlesLoading =
-    !recommendations &&
+    !localTitles &&
     (facets.isDebouncing ||
       facets.isPending ||
       (titleFilters.length > 0 && titleMatches.isPending))
   const items =
     !titlesLoading && draft.trim() && titleFilters.length > 0
       ? trackTitleSuggestions(
-          recommendations
+          localTitles
             ? similarBrowseTitleMatches(
-                recommendations,
+                localTitles,
                 titleFilters,
                 recommendationParams ?? new URLSearchParams(),
               )
@@ -160,7 +165,7 @@ export function TrackBrowseSearch({
         )
       : []
   const playlistSuggestions = useLibraryPlaylistSuggestions(
-    recommendations ? null : smart,
+    localTitles ? null : smart,
     facets.isDebouncing ? '' : facets.search,
   )
   const options = [...suggestions, ...playlistSuggestions.options].filter(
@@ -181,6 +186,18 @@ export function TrackBrowseSearch({
       autocomplete={{
         items,
         itemKind: 'track',
+        titleFilter:
+          similarTo &&
+          (({ id, label }) =>
+            id === similarTo.currentId
+              ? undefined
+              : {
+                  field: similarToParam,
+                  value: id,
+                  label: `Similar to ${label}`,
+                  count: 0,
+                  uncounted: true,
+                }),
         smartPlaylists: playlistSuggestions.smartPlaylists,
         onOpenSmartPlaylist: smart
           ? (playlist) => {
@@ -191,7 +208,7 @@ export function TrackBrowseSearch({
         titlesLoading,
         suggestionsFromLastRefresh: facets.fromLastRefresh,
         titlesError:
-          !recommendations &&
+          !localTitles &&
           (facets.isError ||
             playlistSuggestions.isError ||
             (titleFilters.length > 0 && titleMatches.isError)),
@@ -202,7 +219,10 @@ export function TrackBrowseSearch({
         disabled,
         onOpen: facets.activate,
         onValueChange: setDraft,
-        onAddFilter,
+        onAddFilter: (filter) => {
+          if (filter.field === similarToParam) setDraft('')
+          onAddFilter(filter)
+        },
         filterHref,
         searchHref,
         onApplyText: (value) => {

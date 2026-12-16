@@ -24,6 +24,30 @@ const facets: FilterSuggestion[] = [
   { field: 'provider', value: 'example', label: 'Provider: example', count: 2 },
 ]
 
+test('a title keeps its related filter even at the search limit', () => {
+  const items = Array.from({ length: 100 }, (_, index) => ({
+    id: `track-${index}`,
+    title: `Bootleg ${index}`,
+    label: `Bootleg ${index}`,
+  }))
+  const regular = browseSuggestions([], items, 'oot').map(suggestionKey)
+  const paired = browseSuggestions([], items, 'oot', [], ({ id, label }) => ({
+    field: 'similarTo',
+    value: id,
+    label: `Similar to ${label}`,
+    count: 0,
+    uncounted: true,
+  })).map(suggestionKey)
+  assert.equal(regular.length, 100)
+  assert.deepEqual(
+    paired,
+    regular.flatMap((key) => [
+      key,
+      `filter:similarTo:${key.slice('item:'.length)}`,
+    ]),
+  )
+})
+
 test('title lookup uses whole-library facets without browse filters or a free-text query', () => {
   assert.deepEqual(matchingTitleFilters(facets, 'SOLARIS'), [
     { field: 'title', value: 'Solaris' },

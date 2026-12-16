@@ -4,6 +4,7 @@ import {
   LastfmSimilarItemSchema,
   SimilarHopsSchema,
   TidalSimilarItemSchema,
+  TidalSimilarTrackSchema,
   similarItemKey,
   type LastfmSimilarItem,
   type SimilarHops,
@@ -614,6 +615,42 @@ test('another library version of the seed is never a row', () => {
     }),
   )
   assert.deepEqual(titles(entries), ['Alpha'])
+})
+
+test('saved direct Browse rows combine versions without loading branch lists', () => {
+  const track = (id: string, title: string, versionGroupId: string) =>
+    TidalSimilarTrackSchema.parse({
+      id,
+      title,
+      versionGroupId,
+      inLibrary: true,
+      artistCredits: [],
+      album: null,
+      albumName: null,
+      artworkUrl: null,
+      spotifyTrackId: null,
+      spotifyAlbumId: null,
+    })
+  const original = {
+    ...tidalItem('1', 'Alpha', { libraryId: 'lib-original' }),
+    track: track('lib-original', 'Alpha', 'group-alpha'),
+  }
+  const release = {
+    ...lastfmItem('Alpha (Remaster)', 0.8, { libraryId: 'lib-edition' }),
+    track: track('lib-edition', 'Alpha (Remaster)', 'group-alpha'),
+  }
+  const seedEdition = {
+    ...tidalItem('2', 'Seed (Remaster)', { libraryId: 'lib-seed-edition' }),
+    track: track('lib-seed-edition', 'Seed (Remaster)', 'group-seed'),
+  }
+  const entries = exploreSimilarEntries(
+    [original, seedEdition],
+    [release],
+    undefined,
+    { id: 'lib-seed', versionGroupId: 'group-seed' },
+  )
+  assert.deepEqual(titles(entries), ['Alpha'])
+  assert.equal(entries[0]?.evidence.sources, 2)
 })
 
 test('a branch not read adds nothing, and lists count only those read', () => {

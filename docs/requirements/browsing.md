@@ -27,6 +27,8 @@
 
 ## Acceptance
 
+- In Tracks Browse, type a track title and choose **Similar to** beside its normal title result. It filters the page to that track's saved direct TIDAL and Last.fm recommendations, including rows outside the library. A recording named by both appears once. The filter makes no provider request and starts no job. With no saved recommendations, the list stays empty. Open the filter pill to see the seed's Similar tab, or remove it to keep browsing with the other filters. The seed is kept in the page URL.
+
 Jump directly from the first page to near the end in grid and table: verify only nearby pages are requested, the scrollbar height is unchanged, and the last partial row has no invented items. Scroll rapidly and change filters while requests are pending; stale results must never enter the new view. Verify bounded DOM/cache, zero results, retry after an error, reduced motion, and opening/closing an item without losing position. Test 390px and desktop widths, keyboard-only navigation, column resize, rating links and failed artwork.
 
 ### Browse table selection

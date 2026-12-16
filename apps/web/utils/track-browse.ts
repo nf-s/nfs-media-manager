@@ -59,6 +59,8 @@ export const orderedTrackMatchBrowseFields = orderFields(
 
 export const TrackBrowsePageSchema = BrowsePageSliceSchema(TrackListItemSchema)
 
+export const similarToParam = 'similarTo'
+
 /** Only for whole sets. A row without a count has no meter. */
 export function maximumTrackScrobbles<T>(
   rows: readonly T[],

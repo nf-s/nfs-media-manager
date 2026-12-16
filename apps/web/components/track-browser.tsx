@@ -42,6 +42,7 @@ import {
 } from 'react'
 import Link from 'next/link'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { SavedSimilarBrowseTrack } from './similar-items'
 import { Button } from '@repo/ui/components/ui/button'
 import {
   TableBody,
@@ -64,7 +65,7 @@ import {
 import { CatalogItemMore } from './catalog-detail'
 import { ProviderMark } from '@repo/ui/components/ds/pill'
 import { List, ListRow } from '@repo/ui/components/ds/list-row'
-import { Skeleton } from '@repo/ui/components/ds/feedback'
+import { Skeleton, State } from '@repo/ui/components/ds/feedback'
 import {
   BrowseRangesParamSchema,
   canonicalBrowseKey,
@@ -80,10 +81,9 @@ import {
   type TrackListItem,
 } from '@repo/schemas/tracks'
 import {
-  LastfmSimilarSchema,
   SimilarHopsSchema,
   TidalSimilarBrowseMetadataSchema,
-  TidalSimilarSchema,
+  TidalSimilarParamsSchema,
   isLastfmSimilarItem,
   similarItemKey,
   type BrowsableTrackItem as SimilarItem,
@@ -92,6 +92,7 @@ import { Layers3, User } from 'lucide-react'
 import {
   EXPLORE_PROVIDERS,
   exploreReadAt,
+  exploreSimilarEntries,
   readExploreProviders,
   hidesArtists,
   withArtistsHidden,
@@ -102,10 +103,11 @@ import {
 import { fetchApiData } from '@/utils/api'
 import {
   lastfmSimilarKey,
-  lastfmSimilarPath,
+  loadLastfmSimilarBrowse,
+  loadTidalSimilarBrowse,
   similarHopsPath,
   similarKey,
-  similarPath,
+  similarTrackBrowseKey,
 } from '@/utils/tidal-similar'
 import { clientCacheStaleTime } from '@/utils/query-cache'
 import { useConfig } from './providers'
@@ -120,9 +122,10 @@ import {
   type BrowseHost,
 } from '@/hooks/useBrowseHost'
 import { embeddedScrollClass } from '@/utils/embedded-browse'
-import { formatPartialDate } from '@repo/ui/lib/format'
+import { formatItemCount, formatPartialDate } from '@repo/ui/lib/format'
 import {
   orderedTrackBrowseFields,
+  similarToParam,
   maximumTrackScrobbles,
   defaultTrackColumns,
   trackColumnWidth,
@@ -358,7 +361,92 @@ export function TrackVersionTitle({
 }
 
 export default function TrackBrowser() {
-  return <TrackBrowse host={usePageBrowse(collection)} />
+  const host = usePageBrowse(collection)
+  const seed = TidalSimilarParamsSchema.shape.id.safeParse(
+    host.params.get(similarToParam),
+  ).data
+  const eligibleOnly = host.params.get('eligibleOnly') === 'true'
+  const { apiBaseUrl } = useConfig()
+  const tidal = useQuery({
+    queryKey: [...similarTrackBrowseKey('tidal', seed ?? ''), eligibleOnly],
+    enabled: seed !== undefined,
+    queryFn: ({ signal }) =>
+      loadTidalSimilarBrowse(apiBaseUrl, seed ?? '', signal, eligibleOnly),
+    staleTime: clientCacheStaleTime,
+  })
+  const lastfm = useQuery({
+    queryKey: [...similarTrackBrowseKey('lastfm', seed ?? ''), eligibleOnly],
+    enabled: seed !== undefined,
+    queryFn: async ({ signal }) => {
+      try {
+        return await loadLastfmSimilarBrowse(
+          apiBaseUrl,
+          seed ?? '',
+          signal,
+          eligibleOnly,
+        )
+      } catch (error) {
+        // Last.fm's saved-list route requires a library track. A TIDAL
+        // catalog track can still have a saved TIDAL list of its own.
+        if (
+          typeof error === 'object' &&
+          error !== null &&
+          'statusCode' in error &&
+          error.statusCode === 404
+        )
+          return null
+        throw error
+      }
+    },
+    staleTime: clientCacheStaleTime,
+  })
+  const rows = useMemo(() => {
+    if (!seed) return []
+    const entries = exploreSimilarEntries(
+      tidal.data?.readAt ? tidal.data.items : [],
+      lastfm.data?.readAt ? lastfm.data.items : [],
+      undefined,
+      { id: seed, versionGroupId: tidal.data?.itemVersionGroupId },
+    ).filter(({ item }) => similarDetailId(item) !== seed)
+    return similarBrowseRows(entries.map(({ item }) => item))
+  }, [tidal.data, lastfm.data, seed])
+  return (
+    <TrackBrowse
+      host={host}
+      recommendations={
+        seed
+          ? {
+              seedId: seed,
+              savedBrowse: { title: tidal.data?.itemTitle },
+              rows,
+              metadataState: {
+                isFetching: tidal.isFetching || lastfm.isFetching,
+                isError: tidal.isError || lastfm.isError,
+                hasTotal: !tidal.isPending && !lastfm.isPending,
+                retry: () =>
+                  Promise.all([
+                    ...(tidal.isError ? [tidal.refetch()] : []),
+                    ...(lastfm.isError ? [lastfm.refetch()] : []),
+                  ]),
+              },
+              count: (visible) =>
+                tidal.isSuccess && lastfm.isSuccess
+                  ? formatItemCount(visible, noun)
+                  : null,
+              end: null,
+              fields: [],
+              renderRow: (options) => (
+                <SavedSimilarBrowseTrack
+                  options={options}
+                  seedId={seed}
+                  lastfm={lastfm.data}
+                />
+              ),
+            }
+          : undefined
+      }
+    />
+  )
 }
 
 /**
@@ -409,11 +497,13 @@ export type SimilarTrackRowOptions = {
 }
 
 type TrackRecommendations = {
+  /** The main Tracks Browse filtered to a seed's saved direct lists. */
+  savedBrowse?: { title?: string }
   playlistExplore?: { name: string; href: string }
   playlist?: { name: string; href: string; twoLineRows?: boolean }
   seedId: string
   rows: readonly SimilarBrowseRow[]
-  activateMetadata: () => void
+  activateMetadata?: () => void
   metadataState: {
     isFetching: boolean
     isError: boolean
@@ -491,20 +581,8 @@ async function similarBrowseList(
   seedId: string,
   signal: AbortSignal,
 ): Promise<SimilarBrowseList> {
-  const lastfm = () =>
-    fetchApiData(
-      apiBaseUrl,
-      `${lastfmSimilarPath(seedId)}?browse=true`,
-      LastfmSimilarSchema,
-      { signal },
-    )
-  const tidal = () =>
-    fetchApiData(
-      apiBaseUrl,
-      `${similarPath('track', seedId)}?browse=true`,
-      TidalSimilarSchema,
-      { signal },
-    )
+  const lastfm = () => loadLastfmSimilarBrowse(apiBaseUrl, seedId, signal)
+  const tidal = () => loadTidalSimilarBrowse(apiBaseUrl, seedId, signal)
   if (source === 'lastfm') return lastfm()
   if (source === 'tidal') return tidal()
   const [tidalList, lastfmList, hops] = await Promise.all([
@@ -786,19 +864,20 @@ function TrackBrowse({
 }) {
   const { apiBaseUrl } = useConfig()
   const { embedded } = host
+  const savedSimilar = recommendations?.savedBrowse
   // Similar and playlist tracks share the bounded frame of other detail lists.
   const fitResults = embedded
   const searchParams = host.params
-  const libraryScope = readLibraryScope(
-    recommendations
-      ? new URLSearchParams({
-          libraryScope: searchParams.get('libraryScope') ?? 'all',
-        })
-      : searchParams,
-    'track',
-  )
-  const eligibleOnly =
-    !embedded && !recommendations && searchParams.get('eligibleOnly') === 'true'
+  const libraryScopeParams = recommendations
+    ? new URLSearchParams(savedSimilar ? searchParams : undefined)
+    : searchParams
+  if (recommendations)
+    libraryScopeParams.set(
+      'libraryScope',
+      searchParams.get('libraryScope') ?? 'all',
+    )
+  const libraryScope = readLibraryScope(libraryScopeParams, 'track')
+  const eligibleOnly = !embedded && searchParams.get('eligibleOnly') === 'true'
   const catalogParams = {
     ...libraryScopeQuery(libraryScope),
     ...(eligibleOnly ? { eligibleOnly: 'true' } : {}),
@@ -826,9 +905,10 @@ function TrackBrowse({
   const phone = usePhoneWidth()
   const filters = parseTrackFilters(searchParams.get('filters'))
   const providers = selectedBrowseProviders(filters)
-  const creator = recommendations
-    ? undefined
-    : (scope ?? parseCreatorBrowseScope(searchParams, 'track'))
+  const creator =
+    recommendations && !savedSimilar
+      ? undefined
+      : (scope ?? parseCreatorBrowseScope(searchParams, 'track'))
   const rangesResult = BrowseRangesParamSchema.safeParse(
     searchParams.get('ranges'),
   )
@@ -841,6 +921,7 @@ function TrackBrowse({
     recommendations && searchParams.get('multipleMatches') === 'true',
   )
   const explore = recommendations?.explore
+  const resetScrollOnQuery = !recommendations || Boolean(savedSimilar)
   const exploreProviders = explore ? readExploreProviders(searchParams) : []
   const multipleSources = Boolean(
     explore && searchParams.get('multipleSources') === 'true',
@@ -849,7 +930,8 @@ function TrackBrowse({
   const tagLevelsParam = formatTagLevelsParam(tagLevels)
   const q = searchParams.get('q') ?? ''
   const requestedSort = canonicalBrowseKey(
-    searchParams.get('sortBy') ?? 'dateAdded',
+    searchParams.get('sortBy') ??
+      (savedSimilar ? recommendationOrder.key : 'dateAdded'),
   )
   const groupRecordings =
     !recommendations &&
@@ -886,7 +968,9 @@ function TrackBrowse({
   const sortBy =
     recommendations && !sortOptions.some(({ key }) => key === requestedSort)
       ? recommendationOrder.key
-      : requestedSort
+      : !recommendations && requestedSort === recommendationOrder.key
+        ? 'dateAdded'
+        : requestedSort
   const sortField = fields.find((field) => field.key === sortBy)
   const requestedDirection = searchParams.get('direction')
   const direction =
@@ -898,7 +982,7 @@ function TrackBrowse({
           : initialSortDirection(sortField)
         : 'desc'
   const smart = useSmartPlaylistBrowse({
-    library: 'tracks',
+    library: savedSimilar ? null : 'tracks',
     host,
     order: { sortBy, direction },
     fields,
@@ -1019,18 +1103,24 @@ function TrackBrowse({
     }, close)
   }
   function addFilter(filter: BrowseFilter, keepOpen = false) {
+    if (filter.field === similarToParam && !embedded) {
+      setParams({ [similarToParam]: filter.value }, true)
+      return
+    }
     const next = withTrackFilter(filters, filter)
     setParams({ filters: JSON.stringify(next) }, !keepOpen)
   }
   const browseHref =
     recommendations?.playlistExplore?.href ??
-    (recommendations
+    (embedded && recommendations
       ? detailPageHref(
           { kind: 'track', id: recommendations.seedId },
           new URLSearchParams([...searchParams, ['tab', 'similar']]),
         )
       : (host.browseHref ?? `/${collection}?${searchParams}`))
   function filterHref(filter: BrowseFilter) {
+    if (filter.field === similarToParam && !embedded)
+      return browseSearchHref(browseHref, { [similarToParam]: filter.value })
     return browseFilterHref(browseHref, withTrackFilter(filters, filter))
   }
   function artistFilterHref(value: string) {
@@ -1043,6 +1133,7 @@ function TrackBrowse({
       q: null,
       filters: null,
       ranges: null,
+      ...(savedSimilar ? { [similarToParam]: null } : {}),
       ...(recommendations
         ? {
             limitResults: null,
@@ -1058,12 +1149,15 @@ function TrackBrowse({
   }
   function changeLibraryScope(next: LibraryScopeState) {
     setParams(
-      recommendations
+      recommendations && !savedSimilar
         ? {
             ...clearLibraryScope,
             libraryScope: next.scope === 'all' ? null : next.scope,
           }
-        : libraryScopeUpdates(next, host.outsideParent),
+        : libraryScopeUpdates(
+            next,
+            Boolean(savedSimilar) || host.outsideParent,
+          ),
     )
   }
   function changeExploreProvider(provider: ExploreProvider, on: boolean) {
@@ -1099,8 +1193,8 @@ function TrackBrowse({
       return fitDetailList(detailList.current)
   }, [fitResults])
   useEffect(() => {
-    if (!recommendations) scroller.current?.scrollTo({ top: 0 })
-  }, [scrollIdentity, scroller, recommendations])
+    if (resetScrollOnQuery) scroller.current?.scrollTo({ top: 0 })
+  }, [scrollIdentity, scroller, resetScrollOnQuery])
   useLayoutEffect(() => {
     if (
       recommendations ||
@@ -1690,6 +1784,7 @@ function TrackBrowse({
   const creatorFilter = scope ? undefined : creator
   const activeFilterCount =
     Number(eligibleOnly) +
+    Number(Boolean(savedSimilar)) +
     Number(Boolean(q)) +
     Number(Boolean(creatorFilter)) +
     Number(limitResults !== undefined) +
@@ -1708,6 +1803,31 @@ function TrackBrowse({
   const filterPills =
     filterCount > 0 ? (
       <>
+        {recommendations && savedSimilar && (
+          <BrowseFilterPill
+            removeLabel="Remove Similar to filter"
+            title={savedSimilar.title ? 'Open saved similar tracks' : undefined}
+            onRemove={() => setParams({ [similarToParam]: null })}
+            onActivate={
+              savedSimilar.title
+                ? () =>
+                    inspector?.open({
+                      kind: 'track',
+                      id: recommendations.seedId,
+                      view: new URLSearchParams({
+                        tab: 'similar',
+                        similarSource: 'explore',
+                        similarDepth: 'direct',
+                      }).toString(),
+                    })
+                : undefined
+            }
+          >
+            {savedSimilar.title
+              ? `Similar to ${savedSimilar.title}`
+              : 'Similar to track'}
+          </BrowseFilterPill>
+        )}
         {eligibleOnly && (
           <BrowseSourceFilterPill
             onRemove={() => setParams({ eligibleOnly: null })}
@@ -1770,31 +1890,29 @@ function TrackBrowse({
       identity={queryKey}
       result={state}
       onFocusCapture={
-        recommendations &&
+        recommendations?.activateMetadata &&
         ((event) => {
           if (event.target.closest('.ds-toolbar'))
-            recommendations.activateMetadata()
+            recommendations.activateMetadata?.()
         })
       }
       className={embedded ? undefined : 'media-browser'}
       aria-label={
         recommendations?.playlist
           ? 'Playlist tracks'
-          : recommendations
+          : embedded && recommendations
             ? 'Similar tracks'
             : collection
       }
     >
       <div className={embedded ? undefined : 'browse-main'}>
-        {!embedded && !recommendations && (
-          <h1 className="sr-only">Tracks · Browse</h1>
-        )}
+        {!embedded && <h1 className="sr-only">Tracks · Browse</h1>}
         <BrowseToolbar
           libraryScope={{
             kind: 'track',
             value: libraryScope,
             onChange: changeLibraryScope,
-            showDiscovery: !recommendations,
+            showDiscovery: !recommendations || Boolean(savedSimilar),
           }}
           addActions={
             !embedded && (
@@ -1820,6 +1938,15 @@ function TrackBrowse({
               smart={smart}
               recommendations={recommendations?.rows}
               recommendationParams={similarParams}
+              similarTo={
+                embedded
+                  ? undefined
+                  : {
+                      currentId: savedSimilar
+                        ? recommendations?.seedId
+                        : undefined,
+                    }
+              }
             />
           }
           sort={{
@@ -1849,7 +1976,7 @@ function TrackBrowse({
           }
           filters={
             <>
-              {!embedded && !recommendations && (
+              {!embedded && (
                 <BrowseSourceFilter
                   checked={eligibleOnly}
                   onChange={(value) =>
@@ -2068,8 +2195,14 @@ function TrackBrowse({
           query={state}
           total={total}
           noun="tracks"
-          filtered={filterCount > 0}
+          filtered={
+            filterCount > 0 &&
+            (!savedSimilar ||
+              eligibleOnly ||
+              Boolean(recommendations?.rows.length))
+          }
           onClear={clearFilters}
+          empty={savedSimilar && <State title="No saved similar tracks" />}
         />
         <DetailListFrame framed={fitResults} frame={detailList}>
           <BrowseTagsResults
@@ -2108,7 +2241,7 @@ function TrackBrowse({
               }
               ref={scroller}
               role="region"
-              aria-label={`${recommendations?.playlist ? 'Playlist tracks' : recommendations ? 'Similar tracks' : collection} ${view}`}
+              aria-label={`${recommendations?.playlist ? 'Playlist tracks' : embedded && recommendations ? 'Similar tracks' : collection} ${view}`}
               onScroll={
                 recommendations
                   ? undefined

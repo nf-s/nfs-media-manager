@@ -343,6 +343,11 @@ async function similarTarget(
   const [target] = await database
     .select({
       title: mediaItem.title,
+      versionGroupId:
+        kind === 'track'
+          ? sql<string | null>`(select lt.version_group_id from library_track lt
+              where lt.media_item_id = ${mediaItem.id})`
+          : sql<null>`null`,
       nativeReference: currentTidalReference(kind),
       items: tidalSimilar.items,
       readAt: tidalSimilar.readAt,
@@ -385,6 +390,7 @@ async function similarTarget(
         : null
   return {
     title: target.title.trim(),
+    versionGroupId: target.versionGroupId,
     id,
     savedJobId: target.savedJobId,
     savedReadCreatedAt: target.savedReadCreatedAt,
@@ -1821,6 +1827,7 @@ async function presentSimilarItems(
   kind: TidalSimilarKind,
   target: NonNullable<Awaited<ReturnType<typeof similarTarget>>>,
   browse: boolean,
+  eligibleOnly = false,
 ) {
   const reviewable = kind === 'track' && target.readAt !== null
   const [mapped, decisions] = await Promise.all([
@@ -1882,19 +1889,22 @@ async function presentSimilarItems(
   const ids = [...new Set(mapped.flatMap((item) => idOf(item) ?? []))]
   const [items, tracks] = await Promise.all([
     mapSimilarGenres(database, kind, mapped, target),
-    similarTrackDetails(database, ids, browse),
+    similarTrackDetails(database, ids, browse, eligibleOnly),
   ])
-  return items.map((item) => {
+  return items.flatMap((item) => {
     const id = idOf(item)
     const track = id ? tracks.get(id) : undefined
-    return {
-      ...item,
-      ...presentSimilarTrack(
-        track,
-        reviews.get(item.tidalId),
-        decisions.get(item.tidalId)?.listeningTimes,
-      ),
-    }
+    if (eligibleOnly && !track) return []
+    return [
+      {
+        ...item,
+        ...presentSimilarTrack(
+          track,
+          reviews.get(item.tidalId),
+          decisions.get(item.tidalId)?.listeningTimes,
+        ),
+      },
+    ]
   })
 }
 
@@ -1929,6 +1939,7 @@ async function readTidalSimilar(
   kind: TidalSimilarKind,
   id: string,
   browse = false,
+  eligibleOnly = false,
 ): Promise<TidalSimilar> {
   // A terminal status stops polling. Read it before the list so publication
   // between these queries cannot pair success with the previous result.
@@ -1938,7 +1949,9 @@ async function readTidalSimilar(
   const [matchJob, { lookupJob, lookupJobs }, items] = await Promise.all([
     latestMatchJob(db, kind, id),
     similarLookupJobs(db, id, PROVIDER),
-    target.items.length ? presentSimilarItems(db, kind, target, browse) : [],
+    target.items.length
+      ? presentSimilarItems(db, kind, target, browse, eligibleOnly)
+      : [],
   ])
   let visibleItems = items
   if (
@@ -1966,6 +1979,7 @@ async function readTidalSimilar(
           items: suggestions,
         },
         browse,
+        eligibleOnly,
       )
   }
   const unmatched =
@@ -1975,6 +1989,8 @@ async function readTidalSimilar(
   return TidalSimilarSchema.parse({
     kind,
     itemId: id,
+    itemTitle: target.title,
+    itemVersionGroupId: target.versionGroupId,
     matched: target.tidalId !== null,
     matchJob: summarize(matchJob),
     unmatched,
@@ -1992,12 +2008,14 @@ export async function getTidalSimilar(input: {
   kind: 'albums' | 'tracks'
   id: string
   browse?: boolean
+  eligibleOnly?: 'true' | 'false'
 }) {
   const kind = kindOf(input.kind)
   return readTidalSimilar(
     kind,
     itemId.parse(input.id),
     kind === 'track' && input.browse,
+    kind === 'track' && input.browse === true && input.eligibleOnly === 'true',
   )
 }
 

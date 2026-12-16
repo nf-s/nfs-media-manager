@@ -142,6 +142,7 @@ export function browseSuggestions(
   items: TitleSuggestion[],
   query: string,
   smartPlaylists: SmartPlaylistSuggestion[] = [],
+  titleFilter?: (item: TitleSuggestion) => FilterSuggestion | undefined,
 ): BrowseSuggestion[] {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
   const labelMatches = (label: string) =>
@@ -228,7 +229,15 @@ export function browseSuggestions(
     previous = kind
     ranked.push(pick.suggestion)
   }
-  return ranked
+  // A title's filter travels with it. It takes no place from the ranked
+  // titles, facets or playlists, even when that list reaches its limit.
+  return titleFilter
+    ? ranked.flatMap((suggestion): BrowseSuggestion[] => {
+        const filter =
+          suggestion.kind === 'item' ? titleFilter(suggestion.item) : undefined
+        return filter ? [suggestion, { kind: 'filter', filter }] : [suggestion]
+      })
+    : ranked
 }
 
 /** The muted text after a filter suggestion: `1,204 · 38 subtags`. */

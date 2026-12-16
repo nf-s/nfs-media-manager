@@ -9,6 +9,7 @@ import {
 import { AlbumDetailSchema } from '@repo/schemas/media'
 import { ManualMediaAddResultSchema } from '@repo/schemas/manual-add'
 import { TrackListItemSchema } from '@repo/schemas/tracks'
+import { TidalSimilarSchema } from '@repo/schemas/tidal'
 import {
   PlaybackCatalogInputSchema,
   PlaybackCatalogResultSchema,
@@ -24,6 +25,239 @@ import {
 import { browseRow } from './browse-range-table'
 
 const filteredCount = /^[\d,]+ of [\d,]+ tracks$/
+
+test('Similar to uses saved TIDAL and Last.fm results in Tracks Browse', async ({
+  page,
+}) => {
+  const seed = 'track_3c533604ddc8e1666b42'
+  const providerReads = new Set<string>()
+  const providerWrites: string[] = []
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (!/\/api\/v1\/(?:lastfm|tidal|scrape)\//.test(url.pathname)) return
+    if (request.method() !== 'GET') providerWrites.push(url.pathname)
+    if (url.pathname.endsWith(`/similar/tracks/${seed}`))
+      providerReads.add(`${request.method()} ${url.pathname}${url.search}`)
+  })
+  await page.goto('/tracks?view=table')
+  const search = page.getByRole('combobox', {
+    name: 'Search and filter library',
+  })
+  await search.fill('Hidden Letter')
+  const menu = page.getByRole('listbox', { name: 'Filter suggestions' })
+  const title = menu
+    .getByRole('option', { name: /^Hidden Letter/ })
+    .and(page.locator(`[data-workspace-href="/tracks/${seed}"]`))
+  const similar = menu
+    .getByRole('option', { name: /^Similar to Hidden Letter/ })
+    .and(page.locator(`[data-workspace-href*="similarTo=${seed}"]`))
+  await expect(title).toBeVisible()
+  await title.click()
+  await expect(
+    page.getByRole('tab', { name: 'Similar', exact: true }),
+  ).toBeVisible()
+  await page.goBack()
+  await expect(
+    page.getByRole('tab', { name: 'Similar', exact: true }),
+  ).toHaveCount(0)
+
+  await search.clear()
+  await search.fill('Hidden Letter')
+  await similar.click()
+  await expect(page).toHaveURL(new RegExp(`similarTo=${seed}`))
+  await search.press('Escape')
+  const results = page.getByRole('region', { name: 'tracks table' })
+  await expect(
+    results.getByText('Northbound Echo', { exact: true }),
+  ).toBeVisible()
+  await expect(
+    results.getByText('Paper Lanterns', { exact: true }),
+  ).toBeVisible()
+  expect(providerReads).toEqual(
+    new Set([
+      `GET /api/v1/tidal/similar/tracks/${seed}?browse=true`,
+      `GET /api/v1/lastfm/similar/tracks/${seed}?browse=true`,
+    ]),
+  )
+  await page
+    .getByRole('button', { name: 'Similar to Hidden Letter', exact: true })
+    .click()
+  await expect(
+    page.getByRole('tab', { name: 'Similar', exact: true }),
+  ).toHaveAttribute('aria-selected', 'true')
+  expect(providerWrites).toEqual([])
+  await page.goBack()
+  await expect(page).toHaveURL(new RegExp(`similarTo=${seed}`))
+  await expect(
+    page.getByRole('tab', { name: 'Similar', exact: true }),
+  ).toHaveCount(0)
+
+  for (const { label, view } of [
+    { label: 'List view', view: 'list' },
+    { label: 'Grid view', view: 'grid' },
+  ]) {
+    await page.getByRole('button', { name: label, exact: true }).click()
+    await expect(
+      page
+        .getByRole('region', { name: `tracks ${view}` })
+        .getByText('Paper Lanterns', { exact: true }),
+    ).toBeVisible()
+  }
+  await page.getByRole('button', { name: 'Table view', exact: true }).click()
+
+  await search.fill('Ferry Lights')
+  await search.press('Enter')
+  await expect(results.getByText('Ferry Lights', { exact: true })).toBeVisible()
+  await expect(
+    results.getByText('Paper Lanterns', { exact: true }),
+  ).toHaveCount(0)
+  const reloadedSources = ['tidal', 'lastfm'].map((source) =>
+    page.waitForResponse(
+      (answer) => {
+        const url = new URL(answer.url())
+        return (
+          url.pathname === `/api/v1/${source}/similar/tracks/${seed}` &&
+          url.searchParams.get('browse') === 'true'
+        )
+      },
+      { timeout: 60_000 },
+    ),
+  )
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  for (const response of await Promise.all(reloadedSources))
+    expect(response.ok()).toBe(true)
+  await expect(results.getByText('Ferry Lights', { exact: true })).toBeVisible()
+  await expect(
+    results.getByText('Paper Lanterns', { exact: true }),
+  ).toHaveCount(0)
+
+  const removeSeed = page
+    .getByRole('button', { name: 'Remove Similar to filter' })
+    .and(page.locator(':visible'))
+  if (!(await removeSeed.isVisible()))
+    await page.getByRole('button', { name: /^Filters/ }).click()
+  await removeSeed.click()
+  await expect(page).not.toHaveURL(/similarTo=/)
+  await expect(page).toHaveURL(/q=Ferry\+Lights/)
+  expect(providerWrites).toEqual([])
+})
+
+test('Similar to a track without saved recommendations stays a read', async ({
+  page,
+}) => {
+  const providerWrites: string[] = []
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname
+    if (
+      request.method() !== 'GET' &&
+      /\/api\/v1\/(?:lastfm|tidal|scrape)\//.test(path)
+    )
+      providerWrites.push(path)
+  })
+  await page.goto('/tracks?view=table')
+  const search = page.getByRole('combobox', {
+    name: 'Search and filter library',
+  })
+  await search.fill('Hidden Letter')
+  await page
+    .getByRole('option', { name: /^Similar to Hidden Letter/ })
+    .and(
+      page.locator(
+        ':not([data-workspace-href*="similarTo=track_3c533604ddc8e1666b42"])',
+      ),
+    )
+    .first()
+    .click()
+  await expect(
+    page.getByText('No saved similar tracks', { exact: true }),
+  ).toBeVisible()
+  expect(providerWrites).toEqual([])
+})
+
+test('Similar to keeps one provider’s saved results when the other read fails', async ({
+  page,
+}) => {
+  const seed = 'track_3c533604ddc8e1666b42'
+  const lastfm = `**/api/v1/lastfm/similar/tracks/${seed}?browse=true`
+  await page.route(lastfm, (route) =>
+    route.fulfill({ status: 503, json: { statusCode: 503 } }),
+  )
+  await page.goto(`/tracks?view=table&similarTo=${seed}`)
+  const results = page.getByRole('region', { name: 'tracks table' })
+  await expect(
+    results.getByText('Northbound Echo', { exact: true }),
+  ).toBeVisible()
+  await expect(page.getByText('Could not load tracks.')).toBeVisible()
+  await page.unroute(lastfm)
+  const retry = page.waitForResponse((answer) => {
+    const url = new URL(answer.url())
+    return (
+      url.pathname === `/api/v1/lastfm/similar/tracks/${seed}` &&
+      url.searchParams.get('browse') === 'true'
+    )
+  })
+  await page.getByRole('button', { name: 'Retry', exact: true }).click()
+  expect((await retry).ok()).toBe(true)
+  await expect(
+    results.getByText('Paper Lanterns', { exact: true }),
+  ).toBeVisible()
+  await expect(page.getByText('Could not load tracks.')).toHaveCount(0)
+})
+
+test('Similar to respects the artist and source scopes in Tracks', async ({
+  page,
+}) => {
+  const seed = 'track_3c533604ddc8e1666b42'
+  const browse = `/tracks?view=table&similarTo=${seed}`
+  const response = await page.request.get(
+    `${webOrigin}/api/v1/tidal/similar/tracks/${seed}?browse=true`,
+  )
+  const { items } = TidalSimilarSchema.parse((await response.json()).data)
+  const artist = items.find(({ title }) => title === 'Northbound Echo')?.track
+    ?.artistCredits?.[0]?.id
+  if (!artist) throw new Error('Missing synthetic recommendation artist')
+  const results = page.getByRole('region', { name: 'tracks table' })
+  const paperLanterns = results.getByText('Paper Lanterns', { exact: true })
+  await page.goto(`${browse}&creatorId=${encodeURIComponent(artist)}`)
+  await expect(
+    results.getByText('Northbound Echo', { exact: true }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole('button', { name: 'Remove artist filter' }),
+  ).toBeVisible()
+  await expect(paperLanterns).toHaveCount(0)
+
+  await page.goto(
+    `${browse}&libraryScope=outside&discoverySources=spotify-catalog-search`,
+  )
+  await expect(
+    page.getByRole('button', {
+      name: 'Remove discovery source Spotify search',
+    }),
+  ).toBeVisible()
+  await expect(page.getByText('No tracks match', { exact: true })).toBeVisible()
+  await page
+    .getByRole('button', { name: 'Remove discovery source Spotify search' })
+    .click()
+  await expect(paperLanterns).toBeVisible()
+
+  const eligibleRead = page.waitForResponse((answer) => {
+    const url = new URL(answer.url())
+    return (
+      url.pathname.endsWith(`/lastfm/similar/tracks/${seed}`) &&
+      url.searchParams.get('eligibleOnly') === 'true'
+    )
+  })
+  await page.goto(`${browse}&eligibleOnly=true`)
+  expect((await eligibleRead).ok()).toBe(true)
+  const removeEligible = page.getByRole('button', {
+    name: 'Remove Eligible for at least one source filter',
+  })
+  await expect(removeEligible).toBeVisible()
+  await expect(paperLanterns).toHaveCount(0)
+  await removeEligible.click()
+  await expect(paperLanterns).toBeVisible()
+})
 
 for (const { sortBy, groupRecordings } of [
   { sortBy: 'dateAdded', groupRecordings: false },

@@ -461,6 +461,7 @@ async function presentLastfmSuggestions(
   id: string,
   suggestions: readonly LastfmSuggestion[],
   browse: boolean,
+  eligibleOnly = false,
 ) {
   const [mapped, decisions] = await Promise.all([
     mapLastfmSuggestions(db, suggestions),
@@ -488,15 +489,17 @@ async function presentLastfmSuggestions(
     ),
   ]
   const [tracks, spotify] = await Promise.all([
-    similarTrackDetails(db, trackIds, browse),
+    similarTrackDetails(db, trackIds, browse, eligibleOnly),
     mapLastfmSpotify(db, mapped),
   ])
   // The schema leaves out what only the mapping needed.
-  return mapped.map(({ trackId, ...item }, index) => {
+  return mapped.flatMap(({ trackId, ...item }, index) => {
     const review = reviews.get(item.lastfmPath)
     const targetId = review?.targetId ?? trackId
+    const track = targetId ? tracks.get(targetId) : undefined
+    if (eligibleOnly && !track) return []
     const presentation = presentSimilarTrack(
-      targetId ? tracks.get(targetId) : undefined,
+      track,
       review,
       decisions.get(item.lastfmPath)?.listeningTimes,
     )
@@ -504,13 +507,15 @@ async function presentLastfmSuggestions(
       ({ id, spotifyTrackId }) =>
         spotifyTrackId !== null && review.decision?.trackIds.includes(id),
     )
-    return {
-      ...item,
-      ...(verifiedPlays
-        ? { spotify: null, spotifySource: null }
-        : spotify[index]),
-      ...presentation,
-    }
+    return [
+      {
+        ...item,
+        ...(verifiedPlays
+          ? { spotify: null, spotifySource: null }
+          : spotify[index]),
+        ...presentation,
+      },
+    ]
   })
 }
 
@@ -520,14 +525,21 @@ async function presentLastfmSuggestions(
  */
 async function readLastfmSimilar(
   id: string,
-  browse: boolean,
-  jobId?: string,
+  {
+    browse = false,
+    jobId,
+    eligibleOnly = false,
+  }: {
+    browse?: boolean
+    jobId?: string
+    eligibleOnly?: boolean
+  } = {},
 ): Promise<LastfmSimilar> {
   await requireTrack(id)
   const page = await storedPage(db, id)
   const [items, job, { lookupJob, lookupJobs }, responseId] = await Promise.all(
     [
-      presentLastfmSuggestions(id, page?.items ?? [], browse),
+      presentLastfmSuggestions(id, page?.items ?? [], browse, eligibleOnly),
       readSummary(db, id, jobId ?? null, page?.jobId ?? null),
       similarLookupJobs(db, id, PROVIDER),
       page?.jobId ? latestCatalogResponseId(db, page.jobId, PROVIDER) : null,
@@ -733,15 +745,19 @@ export async function findStoredLastfmSuggestion(input: {
 }) {
   const id = itemId.parse(input.id)
   const lastfmPath = LastfmSuggestionPathSchema.parse(input.lastfmPath)
-  const list = await readLastfmSimilar(id, false)
+  const list = await readLastfmSimilar(id)
   return list.items.find((item) => item.lastfmPath === lastfmPath) ?? null
 }
 
 export async function getLastfmSimilar(input: {
   id: string
   browse?: boolean
+  eligibleOnly?: 'true' | 'false'
 }) {
-  return readLastfmSimilar(itemId.parse(input.id), input.browse === true)
+  return readLastfmSimilar(itemId.parse(input.id), {
+    browse: input.browse,
+    eligibleOnly: input.browse === true && input.eligibleOnly === 'true',
+  })
 }
 
 /**
@@ -757,5 +773,5 @@ export async function refreshLastfmSimilar(
   const job = await createTaskJob(LASTFM_SIMILAR_TASK, userId, {
     taskOptions: { itemId: id },
   })
-  return readLastfmSimilar(id, false, job.id)
+  return readLastfmSimilar(id, { jobId: job.id })
 }

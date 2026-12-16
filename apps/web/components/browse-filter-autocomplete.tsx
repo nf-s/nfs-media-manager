@@ -23,6 +23,7 @@ import {
 export type BrowseFilterAutocompleteProps = {
   options: FilterSuggestion[]
   items: TitleSuggestion[]
+  titleFilter?: (item: TitleSuggestion) => FilterSuggestion | undefined
   /** The library's smart playlists, offered when they can be opened (PL-44). */
   smartPlaylists?: SmartPlaylistSuggestion[]
   onOpenSmartPlaylist?: (playlist: SmartPlaylistSuggestion) => void
@@ -127,6 +128,7 @@ export function autocompleteEnterOption(
 export default function BrowseFilterAutocomplete({
   options,
   items,
+  titleFilter,
   smartPlaylists = [],
   onOpenSmartPlaylist,
   itemKind,
@@ -160,6 +162,7 @@ export default function BrowseFilterAutocomplete({
     items,
     value,
     onOpenSmartPlaylist ? smartPlaylists : [],
+    titleFilter,
   )
   const menuOptions = autocompleteOptions(
     suggestions,

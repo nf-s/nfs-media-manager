@@ -487,7 +487,12 @@ function withinLibraryScope(
 ) {
   const { sources, scope, mode, selection } = readLibraryScope(params, 'track')
   const selectedScope = params.has('libraryScope') ? scope : 'all'
+  const creatorId = TrackQuerySchema.shape.creatorId.safeParse(
+    params.get('creatorId') ?? undefined,
+  ).data
   return rows.filter(({ track, item }) => {
+    if (creatorId && !track.artistCredits?.some(({ id }) => id === creatorId))
+      return false
     const member = Boolean(track.inLibrary)
     if (selectedScope === 'library' && !member) return false
     if (selectedScope === 'outside' && member) return false

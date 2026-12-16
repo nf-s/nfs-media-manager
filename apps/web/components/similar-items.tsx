@@ -157,6 +157,7 @@ import {
   similarKey,
   similarLookupPath,
   similarPath,
+  similarTrackBrowseKey,
 } from '@/utils/tidal-similar'
 import {
   collectionSimilarKey,
@@ -476,6 +477,9 @@ export function useRefreshLastfmSimilar(id: string) {
       const queryKey = lastfmSimilarKey(id)
       await client.cancelQueries({ queryKey, exact: true })
       client.setQueryData(queryKey, similar)
+      void client.invalidateQueries({
+        queryKey: similarTrackBrowseKey('lastfm', id),
+      })
     },
     // A read that failed in the request keeps its job: load it.
     onError: () =>
@@ -630,6 +634,10 @@ export function useRefreshTidalSimilar(kind: TidalSimilarKind, id: string) {
       const previous = client.getQueryData<TidalSimilar>(queryKey)
       client.setQueryData(queryKey, similar)
       void invalidateChangedSimilarPlayback(client, previous, similar)
+      if (kind === 'track')
+        void client.invalidateQueries({
+          queryKey: similarTrackBrowseKey('tidal', id),
+        })
     },
     // A match or read that failed in the request keeps its job: load it.
     onError: () =>
@@ -2180,6 +2188,25 @@ function LastfmSimilarTrack({
         : {})}
     />
   )
+}
+
+/** Direct recommendations shown in the main Tracks Browse. */
+export function SavedSimilarBrowseTrack({
+  options,
+  seedId,
+  lastfm,
+}: {
+  options: SimilarTrackRowOptions
+  seedId: string
+  lastfm: LastfmSimilar | null | undefined
+}) {
+  const { item } = options.row
+  if (isLastfmSimilarItem(item))
+    return lastfm ? (
+      <LastfmSimilarTrack options={options} similar={lastfm} />
+    ) : null
+  if ('playlistEntryKey' in item) return null
+  return <SimilarRow itemId={seedId} item={item} options={options} />
 }
 
 const LISTS = { one: 'list', other: 'lists' }

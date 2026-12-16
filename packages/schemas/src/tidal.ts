@@ -20,7 +20,10 @@ export {
   TIDAL_SIMILAR_TRACK_LIMIT,
   TIDAL_SIMILAR_TRACK_PAGES,
 } from './tidal-limits'
-import { CatalogScopeQuerySchema } from './catalog'
+import {
+  BrowseEligibilityQuerySchema,
+  CatalogScopeQuerySchema,
+} from './catalog'
 import { JobStatusSchema } from './job'
 import { MusicBrainzIdSchema } from './musicbrainz-core'
 import {
@@ -284,6 +287,7 @@ export const TidalSimilarParamsSchema = z.object({
   id: trackId,
 })
 export const TidalSimilarQuerySchema = z.object({
+  ...BrowseEligibilityQuerySchema.shape,
   browse: z
     .enum(['true', 'false'])
     .transform((value) => value === 'true')
@@ -410,6 +414,7 @@ export type SimilarGenreSource = z.infer<typeof SimilarGenreSourceSchema>
 /** Fields supplied by the opt-in Browse read for an existing recommendation. */
 export const TidalSimilarBrowseMetadataSchema = z.object({
   browseMetadata: z.literal(true).optional(),
+  versionGroupId: z.string().nullable().optional(),
   albumTags: TrackListItemSchema.shape.albumTags.optional(),
   artistTags: TrackListItemSchema.shape.artistTags.optional(),
   trackTags: TrackListItemSchema.shape.trackTags.optional(),
@@ -674,6 +679,8 @@ export type TidalSimilarUnmatched = z.infer<typeof TidalSimilarUnmatchedSchema>
 export const TidalSimilarSchema = z.object({
   kind: TidalSimilarKindSchema,
   itemId: z.string(),
+  itemTitle: z.string().optional(),
+  itemVersionGroupId: z.string().nullable().optional(),
   matched: z.boolean(),
   matchJob: TidalSimilarJobSchema.nullable(),
   unmatched: TidalSimilarUnmatchedSchema.nullable(),

@@ -133,9 +133,17 @@ export function exploreSimilarEntries(
   tidal: readonly TidalSimilarItem[],
   lastfm: readonly LastfmSimilarItem[],
   hops?: SimilarHops | null,
+  directSeed?: { id: string; versionGroupId?: string | null },
 ): ExploreEntry[] {
-  const groups = hops?.versionGroups ?? {}
-  const seedId = hops?.itemId
+  const groups = { ...hops?.versionGroups }
+  if (directSeed) {
+    for (const { library, track } of [...tidal, ...lastfm])
+      if (library && track?.versionGroupId)
+        groups[library.id] = track.versionGroupId
+    if (directSeed.versionGroupId)
+      groups[directSeed.id] = directSeed.versionGroupId
+  }
+  const seedId = directSeed?.id ?? hops?.itemId
   const seedGroup = seedId === undefined ? undefined : groups[seedId]
   // The seed, or another version of it in the library (SIMILAR-23).
   const isSeed = (item: TidalSimilarItem | LastfmSimilarItem) => {

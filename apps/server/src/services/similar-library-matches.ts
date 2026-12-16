@@ -30,6 +30,7 @@ import {
 import { spotifyAlbumId } from '@/lib/spotify-api'
 import { spotifyCodeLookup } from '@/schemas/db'
 import { spotifyAlbumReleaseIds } from './album-library-tracks'
+import { eligibleTrackBrowseSourceCondition } from './browse-track-source-filter'
 import { codeKey, upcVariants } from './spotify-code-search'
 import {
   coreSpotifyEvidence,
@@ -745,6 +746,7 @@ function similarTagFilterNames() {
 function similarBrowseTrackValues() {
   return sql`jsonb_build_object(
     'browseMetadata', true,
+    'versionGroupId', lt.version_group_id,
     'albumTags', coalesce((
       select array_agg(distinct t.name order by t.name)
       from media_item_tag mt join tag t on t.id = mt.tag_id
@@ -779,8 +781,12 @@ export async function similarTrackDetails(
   database: Reader,
   trackIds: readonly string[],
   browse = false,
+  eligibleOnly = false,
 ): Promise<Map<string, z.infer<typeof TidalSimilarTrackSchema>>> {
   if (!trackIds.length) return new Map()
+  const eligible = eligibleOnly
+    ? await eligibleTrackBrowseSourceCondition(sql`m.id`)
+    : undefined
   const ids = sql`any(array(select id from resolved))`
   const mbid = browse
     ? sql`, ${effectiveRecordingMbid(sql`m.id`)} as recording_mbid`
@@ -866,6 +872,7 @@ export async function similarTrackDetails(
       limit 1
     ) observed_album on true
     left join media_item am on am.id = coalesce(lt.album_media_item_id, observed_album.media_item_id)
+    ${eligible ? sql`where ${eligible}` : sql``}
     ) ${browse ? sql`, ${similarTagFilterNames()}` : sql``}
     select metadata."requestedId", metadata."linkTargets",
       metadata.track ${tagFilterColumns} as track
