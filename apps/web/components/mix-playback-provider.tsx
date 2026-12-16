@@ -21,6 +21,7 @@ import {
   type MixItem,
   type MixQueue,
 } from '@/utils/mix-queue'
+import { rememberMix } from '@/utils/recently-played'
 import {
   PlaybackControlsContext,
   usePlayback,
@@ -93,6 +94,7 @@ function useBrowserMixQueue(owner: string) {
       }
       const entry = makeMixEntry(item)
       if (!entry) return
+      rememberMix(item)
       if (state.upcoming[0]?.mix.id === item.id) choose(nextMix(state))
       else choose({ ...state, current: entry, position: 0, visible: true })
     },

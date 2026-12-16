@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { Fragment, type ReactNode } from 'react'
+import { Fragment, useRef, useState, type ReactNode } from 'react'
 import { trackListSelection, type LocalTracks } from './track-merge-bar'
 import type { ResourceSearchResult } from '@repo/schemas/resource-search'
 import type {
@@ -9,7 +9,30 @@ import type {
   LibraryTrackSource,
 } from '@repo/schemas/playback-items'
 import { ListRow, RowTitle } from '@repo/ui/components/ds/list-row'
-import { EMPTY_VALUE } from '@repo/ui/lib/format'
+import { EMPTY_VALUE, formatAge } from '@repo/ui/lib/format'
+import { LayoutGrid, Pencil, Search, Trash2, X } from 'lucide-react'
+import { AlbumDetailSchema } from '@repo/schemas/media'
+import { tracksInAlbum } from '@repo/schemas/playback-items'
+import { Thumb } from '@repo/ui/components/ds/artwork'
+import { BrowseActions, PlayPair } from '@repo/ui/components/ds/play'
+import { fetchApiData } from '@/utils/api'
+import {
+  createAlbumPlaybackSource,
+  restorePlaybackSource,
+} from '@/utils/playback-source'
+import {
+  removeRecentSource,
+  renameRecentPlaylist,
+  type RecentSource,
+} from '@/utils/recently-played'
+import { useLibraryPlaylistActions } from './library-playlist-actions'
+import { PlaylistNamePopover } from './playlist-name-popover'
+import type { MixItem } from '@/utils/mix-queue'
+import { useMixPlayback } from './mix-playback-provider'
+import { useMixPlayControls } from './mix-play-controls'
+import { usePlayback, usePlaybackControls } from './playback-provider'
+import { useConfig } from './providers'
+import { SourcePlayButton } from './source-play-button'
 import type { LibraryAddition } from '@/hooks/use-library-addition'
 import { usePhoneWidth } from '@/hooks/useGridDensity'
 import { playableLibrary } from '@/utils/library-playlists'
@@ -24,8 +47,8 @@ import {
 } from '@/utils/resource-search'
 import { ArtistListRow } from './artist-browse-views'
 import { ItemThumb } from './browse-items'
-import { RowMoreMenu } from './action-menu'
-import { useCatalogLibraryAddition } from './catalog-detail'
+import { RowMoreMenu, type DetailMenuItem } from './action-menu'
+import { CatalogItemMore, useCatalogLibraryAddition } from './catalog-detail'
 import { CreatorLinks, TrackArtistLinks } from './creator-links'
 import { DetailLink } from './detail-link'
 import { ItemMore, libraryAddMenuItem } from './item-more'
@@ -38,6 +61,347 @@ import { MediaListRow } from './media-browse-views'
 import { SubscriptionListRow } from './subscription-browse-views'
 import { TrackBrowseAlbum } from './track-browse-cells'
 import { TrackListRow } from './track-browse-views'
+
+const sourceLabels: Record<RecentSource['kind'], string> = {
+  album: 'Album',
+  playlist: 'Playlist',
+  'library-playlist': 'Playlist',
+  artist: 'Artist',
+  mix: 'Mix',
+  browse: 'Browse',
+  search: 'Search',
+  similar: 'Similar',
+  explore: 'Similar · Explore',
+}
+
+function sourceArtwork({ kind, artworkUrl }: RecentSource) {
+  if (kind === 'browse' || kind === 'search') {
+    const Icon = kind === 'browse' ? LayoutGrid : Search
+    return (
+      <Thumb>
+        <Icon className="ds-i" aria-hidden />
+      </Thumb>
+    )
+  }
+  return (
+    <MediaThumb
+      kind={
+        kind === 'mix'
+          ? 'album'
+          : kind === 'explore' || kind === 'similar'
+            ? 'track'
+            : kind === 'library-playlist'
+              ? 'playlist'
+              : kind
+      }
+      src={artworkUrl}
+    />
+  )
+}
+
+function sourceTooltip({ kind, title }: RecentSource) {
+  switch (kind) {
+    case 'search':
+      return 'Open Tracks with this search'
+    case 'browse':
+      return 'Open ' + title + ' with these filters'
+    case 'explore':
+      return 'Open ' + title + ' · Similar, Explore'
+    case 'artist':
+      return 'Open ' + title + ' · Tracks'
+    default:
+      return 'Open ' + title
+  }
+}
+
+function RecentPlaylistMenu({
+  entry,
+  id,
+  remove,
+}: {
+  entry: RecentSource
+  id: string
+  remove: DetailMenuItem
+}) {
+  const actions = useLibraryPlaylistActions()
+  const anchor = useRef<HTMLElement | null>(null)
+  const [renaming, setRenaming] = useState(false)
+  const descriptor = entry.replay?.descriptor
+  const smart = descriptor?.type === 'browse'
+  const playlist = {
+    id,
+    name: entry.title,
+    library: smart
+      ? descriptor.collection
+      : descriptor?.type === 'library-playlist'
+        ? descriptor.library
+        : 'tracks',
+  } satisfies Parameters<typeof actions.rename>[0]
+  const items: DetailMenuItem[] = []
+  if (smart)
+    items.push({
+      label: 'Open in Browse',
+      icon: <LayoutGrid className="ds-i" data-size="sm" aria-hidden />,
+      href: entry.href,
+    })
+  items.push(
+    {
+      label: 'Rename',
+      icon: <Pencil className="ds-i" data-size="sm" aria-hidden />,
+      onSelect: (button) => {
+        anchor.current = button
+        setRenaming(true)
+      },
+    },
+    {
+      label: smart ? 'Delete smart playlist' : 'Delete playlist',
+      icon: <Trash2 className="ds-i" data-size="sm" aria-hidden />,
+      onSelect: () =>
+        void actions.remove({
+          ...playlist,
+          type: smart ? 'smart' : 'playlist',
+        }),
+    },
+    remove,
+  )
+  return (
+    <>
+      <RowMoreMenu title={entry.title} items={items} expanded={renaming} />
+      {renaming && (
+        <PlaylistNamePopover
+          mode="rename"
+          anchor={anchor}
+          initialName={entry.title}
+          showOnMount
+          sheet
+          onSubmit={async (name) => {
+            await actions.rename(playlist, name)
+            renameRecentPlaylist(entry.key, name)
+          }}
+          onOpenChange={(open) => {
+            if (!open) setRenaming(false)
+          }}
+        />
+      )}
+    </>
+  )
+}
+
+function RecentAdditionMenu({
+  id,
+  title,
+  kind,
+  remove,
+}: {
+  id: string
+  title: string
+  kind: 'playlist' | 'artist'
+  remove: DetailMenuItem
+}) {
+  const { addition } = useCatalogLibraryAddition({
+    id,
+    title,
+    kind,
+    inLibrary: false,
+  })
+  return (
+    <RowMoreMenu
+      title={title}
+      items={addition ? [libraryAddMenuItem(addition), remove] : [remove]}
+      feedback={addition?.feedback}
+    />
+  )
+}
+
+function sourceMenu(entry: RecentSource, removed: boolean) {
+  const { kind, itemId, title } = entry
+  const remove = {
+    label: 'Remove from this list',
+    icon: <X className="ds-i" data-size="sm" aria-hidden />,
+    onSelect: (button: HTMLElement) => {
+      const row = button.closest('.ds-row')
+      const neighbour = row?.nextElementSibling ?? row?.previousElementSibling
+      const next =
+        neighbour?.querySelector<HTMLElement>(
+          '.ds-row-title[href],button:enabled',
+        ) ??
+        button
+          .closest('.search-page')
+          ?.querySelector<HTMLInputElement>('input[type="search"]')
+      removeRecentSource(entry.key)
+      next?.focus()
+    },
+  }
+  if (
+    !removed &&
+    itemId &&
+    (kind === 'album' ||
+      kind === 'mix' ||
+      kind === 'explore' ||
+      kind === 'similar')
+  ) {
+    return (
+      <CatalogItemMore
+        kind={
+          kind === 'album'
+            ? 'album'
+            : kind === 'mix'
+              ? 'subscription-item'
+              : 'track'
+        }
+        library={
+          kind === 'album' ? 'albums' : kind === 'mix' ? 'mixes' : 'tracks'
+        }
+        item={{ id: itemId, title, inLibrary: entry.inLibrary }}
+        extraItems={[remove]}
+      />
+    )
+  }
+  if (!removed && kind === 'library-playlist' && itemId)
+    return <RecentPlaylistMenu entry={entry} id={itemId} remove={remove} />
+  if (
+    !removed &&
+    itemId &&
+    entry.inLibrary === false &&
+    (kind === 'playlist' || kind === 'artist')
+  )
+    return (
+      <RecentAdditionMenu
+        id={itemId}
+        title={title}
+        kind={kind}
+        remove={remove}
+      />
+    )
+  return <RowMoreMenu title={title} items={[remove]} />
+}
+
+export function RecentSourceRow({
+  entry,
+  removed,
+}: {
+  entry: RecentSource
+  removed: boolean
+}) {
+  const { apiBaseUrl } = useConfig()
+  const view = usePlayback()
+  const controls = usePlaybackControls()
+  const mix = useMixPlayback()
+  const { kind, title, href, itemId, replay } = entry
+  const playing =
+    !removed &&
+    (entry.mix
+      ? mix.currentId === itemId && mix.playing
+      : view.source?.href === href && view.snapshot?.paused === false)
+  const thumb = sourceArtwork(entry)
+  const more = sourceMenu(entry, removed)
+  const play = removed ? (
+    <BrowseActions place="row">{more}</BrowseActions>
+  ) : entry.mix ? (
+    <RecentMix item={entry.mix} more={more} />
+  ) : replay || kind === 'album' ? (
+    <SourcePlayButton
+      title={title}
+      feedbackKey={'recent:' + entry.key}
+      emptyReason="No tracks."
+      playing={playing}
+      loadSource={async (action) => {
+        if (replay) {
+          // Queue counts tracks, even when Play would keep an album together.
+          const { descriptor } = replay
+          const source = restorePlaybackSource(apiBaseUrl, {
+            ...replay,
+            descriptor:
+              action === 'queue' && 'groupAlbums' in descriptor
+                ? { ...descriptor, groupAlbums: false }
+                : descriptor,
+            href,
+            startIndex: 0,
+          })
+          return {
+            ...source,
+            startInOrder: descriptor.type === 'similar-tracks',
+            title,
+            detail: entry.detail,
+            artworkUrl: entry.artworkUrl,
+            itemId: itemId ?? undefined,
+            inLibrary: entry.inLibrary,
+          }
+        }
+        const album = await fetchApiData(
+          apiBaseUrl,
+          '/api/v1/albums/' + encodeURIComponent(itemId ?? ''),
+          AlbumDetailSchema,
+        )
+        const source = createAlbumPlaybackSource(album, href)
+        return action === 'queue'
+          ? { ...source, load: async () => tracksInAlbum(album) }
+          : source
+      }}
+      more={more}
+    />
+  ) : playing ? (
+    <PlayPair
+      place="row"
+      title={title}
+      playing
+      queueInMore
+      onPlay={controls.toggle}
+      onQueue={() => undefined}
+      more={more}
+    />
+  ) : (
+    <BrowseActions place="row">{more}</BrowseActions>
+  )
+  return (
+    <ListRow
+      data-touch={removed ? '' : undefined}
+      playing={playing}
+      thumb={
+        removed ? (
+          thumb
+        ) : (
+          <Link
+            href={href}
+            prefetch={false}
+            className="bi-thumb-link"
+            aria-label={'Open ' + title}
+            tabIndex={-1}
+          >
+            {thumb}
+          </Link>
+        )
+      }
+      title={
+        <RowTitle>
+          {removed ? (
+            <span>{title}</span>
+          ) : (
+            <Link href={href} prefetch={false} title={sourceTooltip(entry)}>
+              {title}
+            </Link>
+          )}
+        </RowTitle>
+      }
+      by={[
+        sourceLabels[kind],
+        removed ? 'Removed from the library' : entry.detail,
+        playing ? 'Playing now' : formatAge(entry.playedAt),
+      ]
+        .filter(Boolean)
+        .join(' · ')}
+      play={play}
+    />
+  )
+}
+function RecentMix({ item, more }: { item: MixItem; more: ReactNode }) {
+  const controls = useMixPlayControls(item)
+  return controls ? (
+    <PlayPair place="row" {...controls} more={more} />
+  ) : (
+    <BrowseActions place="row">{more}</BrowseActions>
+  )
+}
 
 type Result<Kind extends ResourceSearchResult['kind']> = Extract<
   ResourceSearchResult,
@@ -121,6 +485,8 @@ function ResultControls({
             playlist={{
               id: result.id,
               name: result.title,
+              artworkUrl: result.artworkUrl,
+              inLibrary: result.inLibrary,
               ...(result.itemCount === null
                 ? {}
                 : { trackCount: result.itemCount }),

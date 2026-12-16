@@ -1175,6 +1175,13 @@ export function ArtistDetail({ id: requestedId }: { id: string }) {
         <TabsContent value="tracks">
           <EmbeddedTrackBrowser
             creator={{ creatorId: artist.id }}
+            artist={{
+              name: artist.name,
+              artworkUrl:
+                safeRatingHref(
+                  artist.profile.artworkUrl ?? artist.artworkUrl ?? undefined,
+                ) ?? null,
+            }}
             outsideParent={outside}
             storage="artist-tracks"
           />

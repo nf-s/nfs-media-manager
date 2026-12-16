@@ -97,7 +97,10 @@ import { LASTFM_SYNC_POLL_MS } from '@/utils/lastfm-sync'
 import { invalidateManualMediaAddition } from '@/utils/manual-media-add'
 import { clientCacheStaleTime } from '@/utils/query-cache'
 import { libraryTrackPlayable, type PlayableItem } from '@/utils/playback'
-import { createSimilarTracksPlaybackSource } from '@/utils/playback-source'
+import {
+  createSimilarTracksPlaybackSource,
+  trackSourceMetadata,
+} from '@/utils/playback-source'
 import { trackAlbumReference } from '@/utils/track-album-notices'
 import { spotifyTrackSearchUrl, trackServiceLinks } from '@/utils/track-links'
 import { providerLabel } from '@/utils/field-provenance'
@@ -1856,6 +1859,7 @@ export function SimilarBody({
           items={items}
           readAt={readAt}
           seedId={similar.itemId}
+          seedTitle={similar.itemTitle}
           count={count}
           end={end}
         >
@@ -2428,13 +2432,17 @@ function ExploreDepthLine({
 /** Start the playable rows in the current Browse order, without matching. */
 function ExploreRadio({
   seedId,
+  seedTitle,
   tracks,
   params,
 }: {
   seedId: string
+  seedTitle?: string
   tracks: readonly PlayableItem[]
   params: URLSearchParams
 }) {
+  const { apiBaseUrl } = useConfig()
+  const client = useQueryClient()
   const view = usePlaybackForPlayButton()
   const controls = usePlaybackControls()
   const playback = usePlaybackPair(`explore-radio:${seedId}`)
@@ -2447,6 +2455,10 @@ function ExploreRadio({
     const source = createSimilarTracksPlaybackSource(seedId, tracks, 0, {
       name: 'Explore',
       href: detailPageHref({ kind: 'track', id: seedId }, target),
+      metadata: trackSourceMetadata(
+        client.getQueryData(trackDetailOptions(apiBaseUrl, seedId).queryKey),
+        seedTitle,
+      ),
     })
     playback.start(first, false, () =>
       controls.play(first, { ...source, startInOrder: true }),
@@ -2978,6 +2990,7 @@ export function ExploreSimilarBody({
           lastfmItems ? lastfm.readAt : null,
         )}
         seedId={tidal.itemId}
+        seedTitle={tidal.itemTitle}
         count={(visible) => (
           <>
             {visible < count && `${formatCount(visible)} of `}
@@ -3010,6 +3023,7 @@ export function ExploreSimilarBody({
               radio={
                 <ExploreRadio
                   seedId={tidal.itemId}
+                  seedTitle={tidal.itemTitle}
                   tracks={tracks}
                   params={params}
                 />

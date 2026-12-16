@@ -1,7 +1,7 @@
 'use client'
 
 import { useRef, useState, type ReactNode } from 'react'
-import { PlayHeaderButtons } from '@repo/ui/components/ds/play'
+import { PlayHeaderButtons, PlayPair } from '@repo/ui/components/ds/play'
 import { RowPlayPair } from './action-menu'
 import type { ButtonFeedback } from '@repo/ui/components/ui/button'
 import { formatCount } from '@repo/ui/lib/format'
@@ -29,6 +29,7 @@ export function SourcePlayButton({
   emptyReason,
   loadSource,
   compact = true,
+  playing,
   more,
 }: {
   title: string
@@ -38,8 +39,10 @@ export function SourcePlayButton({
   count?: number
   /** Why the pair is disabled when the list is empty: "No tracks." */
   emptyReason: string
-  loadSource: () => Promise<PlaybackSource>
+  loadSource: (action: Action) => Promise<PlaybackSource>
   compact?: boolean
+  /** A recent source shows both actions even on phones, and Pause while playing. */
+  playing?: boolean
   more?: ReactNode
 }) {
   const view = usePlayback()
@@ -60,7 +63,7 @@ export function SourcePlayButton({
     setError('')
     setFailedAction(null)
     try {
-      const source = await loadSource()
+      const source = await loadSource(action)
       const queued: PlayableItem[] = []
       for (let index = 0; index < source.length; index += 1) {
         const items = await source.load(index)
@@ -115,6 +118,7 @@ export function SourcePlayButton({
   }
   const pair = {
     title,
+    playing,
     disabled: !hasEntries || !view.enabled,
     disabledReason: !hasEntries
       ? emptyReason
@@ -125,12 +129,14 @@ export function SourcePlayButton({
     queueDisabled: loading.queue,
     playFeedback: feedback('play'),
     queueFeedback: feedback('queue'),
-    onPlay: () => void play('play'),
+    onPlay: () => (playing ? controls.toggle() : void play('play')),
     onQueue: () => void play('queue'),
   }
   return (
     <>
-      {compact ? (
+      {playing !== undefined ? (
+        <PlayPair place="row" {...pair} more={more} />
+      ) : compact ? (
         <RowPlayPair place="row" {...pair} more={more} />
       ) : (
         <PlayHeaderButtons {...pair} />

@@ -1,4 +1,5 @@
 import { BrowsePageSliceSchema } from '@repo/schemas/browse'
+import { albumDisplayArtists } from '@repo/schemas/album-artist-credits'
 import { PaginatedDataSchema } from '@repo/schemas/common'
 import { z } from 'zod'
 import {
@@ -17,7 +18,7 @@ import {
   type TrackListItem,
 } from '@repo/schemas/tracks'
 import { LibraryPlaylistEntriesPageSchema } from '@repo/schemas/library-playlists'
-import type { SavedSource } from '@repo/schemas/playback'
+import type { SavedSource, SourceDescriptor } from '@repo/schemas/playback'
 import { fetchApiData } from './api'
 import { detailPageHref } from './detail-inspector'
 import type { PlayableLibrary } from './library-playlists'
@@ -63,6 +64,11 @@ export function albumTrackView(value: string | null, id: string) {
   return savedAlbumTrackView(value, id) ?? AlbumTrackViewSchema.parse({ id })
 }
 
+type SourceMetadata = Pick<
+  PlaybackSource,
+  'title' | 'detail' | 'artworkUrl' | 'itemId' | 'inLibrary'
+>
+
 type SourceOptions = {
   /** Older saved sources address individual tracks within each album row. */
   groupAlbums?: boolean
@@ -70,6 +76,7 @@ type SourceOptions = {
   params: URLSearchParams
   href: string
   label: string
+  metadata?: SourceMetadata
   total: number
   startIndex: number
 }
@@ -138,6 +145,19 @@ function trackBrowsePages(
   )
 }
 
+function browseDescriptor(
+  collection: 'albums' | 'tracks',
+  params: URLSearchParams,
+  groupAlbums: boolean,
+): SourceDescriptor {
+  return {
+    type: 'browse',
+    collection,
+    params: params.toString(),
+    ...(groupAlbums && { groupAlbums }),
+  }
+}
+
 /** Captures a browse query; later navigation cannot change its source. */
 export function createBrowsePlaybackSource({
   apiBaseUrl,
@@ -146,6 +166,7 @@ export function createBrowsePlaybackSource({
   params,
   href,
   label,
+  metadata,
   total,
   startIndex,
   initialItem,
@@ -216,16 +237,12 @@ export function createBrowsePlaybackSource({
   }
   return {
     label,
+    ...metadata,
     href,
     length: total,
     startIndex,
     kind: collection === 'albums' ? 'album' : 'list',
-    descriptor: {
-      type: 'browse',
-      collection,
-      params: captured.toString(),
-      ...(groupAlbums && { groupAlbums }),
-    },
+    descriptor: browseDescriptor(collection, captured, groupAlbums),
     async load(index) {
       if (!validIndex(index, total)) return []
       return playables(
@@ -247,7 +264,7 @@ export function createPendingTrackBrowseSource(
   },
   resolveTotal: () => Promise<number>,
 ): PendingPlaybackSource {
-  const { apiBaseUrl, href, label, startIndex, initialItem } = options
+  const { apiBaseUrl, href, label, metadata, startIndex, initialItem } = options
   const params = new URLSearchParams(options.params)
   const readTrackPage = trackBrowsePages(
     apiBaseUrl,
@@ -267,8 +284,14 @@ export function createPendingTrackBrowseSource(
   return {
     href,
     label,
+    ...metadata,
     startIndex,
     kind: 'list',
+    descriptor: browseDescriptor(
+      'tracks',
+      params,
+      options.groupAlbums ?? false,
+    ),
     async load(index) {
       const track =
         index === startIndex
@@ -295,6 +318,7 @@ export function createPlaylistPlaybackSource({
   params,
   href,
   label,
+  metadata,
   total,
   startIndex,
   initialEntry,
@@ -315,6 +339,8 @@ export function createPlaylistPlaybackSource({
   })
   return {
     label,
+    ...metadata,
+    itemId: id,
     href,
     length: total,
     startIndex,
@@ -351,6 +377,7 @@ export function createLibraryPlaylistPlaybackSource({
   library,
   href,
   label,
+  metadata,
   total,
   startIndex,
   initialItem,
@@ -375,6 +402,8 @@ export function createLibraryPlaylistPlaybackSource({
   })
   return {
     label,
+    ...metadata,
+    itemId: id,
     href,
     length: total,
     startIndex,
@@ -414,6 +443,15 @@ export function createAlbumPlaybackSource(
     album.title,
     href,
     selection ? tracksInAlbum(album, selection) : albumPlaybackItems(album),
+    {
+      itemId: album.id,
+      inLibrary: album.inLibrary,
+      detail:
+        albumDisplayArtists(album)
+          .map(({ name }) => name)
+          .join(', ') || null,
+      artworkUrl: album.artworkUrl,
+    },
   )
 }
 
@@ -421,9 +459,11 @@ function albumTracksSource(
   label: string,
   href: string,
   tracks: PlayableItem[],
+  metadata?: SourceMetadata,
 ): PlaybackSource {
   return {
     label,
+    ...metadata,
     href,
     length: 1,
     startIndex: 0,
@@ -433,16 +473,32 @@ function albumTracksSource(
   }
 }
 
+export function trackSourceMetadata(
+  track:
+    | Pick<TrackListItem, 'title' | 'artists' | 'artworkUrl' | 'inLibrary'>
+    | undefined,
+  title?: string,
+) {
+  return {
+    title: track?.title ?? title,
+    inLibrary: track?.inLibrary,
+    detail: track?.artists.join(', ') || null,
+    artworkUrl: track?.artworkUrl ?? null,
+  }
+}
+
 /** A captured Similar list keeps its order through refreshes and navigation. */
 export function createSimilarTracksPlaybackSource(
   itemId: string,
   tracks: readonly (PlayableItem | null)[],
   startIndex: number,
-  origin?: { name: string; href: string },
+  origin?: { name: string; href: string; metadata?: SourceMetadata },
 ): PlaybackSource {
   const captured = [...tracks]
   return {
     label: origin?.name ?? 'Similar tracks',
+    ...origin?.metadata,
+    itemId,
     href:
       origin?.href ??
       detailPageHref(

@@ -29,6 +29,7 @@ import { DetailInspector } from './detail-inspector'
 import { DetailListFrame } from './detail-list-frame'
 import { useDetailInspector } from './detail-inspector-context'
 import { detailPageHref, sameDetail } from '@/utils/detail-inspector'
+import { trackDetailOptions } from '@/utils/detail-queries'
 import { fitDetailList } from '@/utils/detail-list-space'
 
 import {
@@ -42,7 +43,7 @@ import {
 } from 'react'
 import Link from 'next/link'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { SavedSimilarBrowseTrack } from './similar-items'
+import { SIMILAR_SOURCE_PARAM, SavedSimilarBrowseTrack } from './similar-items'
 import { Button } from '@repo/ui/components/ui/button'
 import {
   TableBody,
@@ -81,6 +82,7 @@ import {
   type TrackListItem,
 } from '@repo/schemas/tracks'
 import {
+  EXPLORE_TRACKS_LIMIT,
   SimilarHopsSchema,
   TidalSimilarBrowseMetadataSchema,
   TidalSimilarParamsSchema,
@@ -212,6 +214,7 @@ import {
   createBrowsePlaybackSource,
   createPendingTrackBrowseSource,
   createSimilarTracksPlaybackSource,
+  trackSourceMetadata,
   type TrackBrowsePage,
 } from '@/utils/playback-source'
 import {
@@ -455,10 +458,12 @@ export default function TrackBrowser() {
  */
 export function EmbeddedTrackBrowser({
   creator,
+  artist,
   outsideParent,
   storage,
 }: {
   creator: CreatorBrowseScope
+  artist?: ArtistPlayback
   outsideParent?: boolean
   /** Names the list's view and column widths in browser storage. */
   storage: string
@@ -474,8 +479,10 @@ export function EmbeddedTrackBrowser({
     },
     defaultBrowseView('track'),
   )
-  return <TrackBrowse host={host} scope={creator} />
+  return <TrackBrowse host={host} scope={creator} artist={artist} />
 }
+
+type ArtistPlayback = { name: string; artworkUrl: string | null }
 
 export type SimilarTrackRowOptions = {
   row: SimilarBrowseRow
@@ -499,6 +506,8 @@ export type SimilarTrackRowOptions = {
 type TrackRecommendations = {
   /** The main Tracks Browse filtered to a seed's saved direct lists. */
   savedBrowse?: { title?: string }
+  source?: TrackSimilarSource
+  seedTitle?: string
   playlistExplore?: { name: string; href: string }
   playlist?: { name: string; href: string; twoLineRows?: boolean }
   seedId: string
@@ -615,6 +624,7 @@ export function SimilarTrackBrowser({
   explore,
   readAt,
   seedId,
+  seedTitle,
   count,
   end,
   line,
@@ -634,6 +644,7 @@ export function SimilarTrackBrowser({
   /** When the list was read; for Explore, both reads (`exploreReadAt`). */
   readAt: string | null
   seedId: string
+  seedTitle?: string
   count: TrackRecommendations['count']
   end: ReactNode
   line?: TrackRecommendations['line']
@@ -739,7 +750,9 @@ export function SimilarTrackBrowser({
       recommendations={{
         playlist,
         playlistExplore: explore?.playlist,
+        source,
         seedId,
+        seedTitle,
         rows,
         count,
         end,
@@ -855,11 +868,13 @@ function ExploreFilterSections({
 function TrackBrowse({
   host,
   scope,
+  artist,
   recommendations,
 }: {
   host: BrowseHost
   /** The creator a list inside a detail is held to. */
   scope?: CreatorBrowseScope
+  artist?: ArtistPlayback
   recommendations?: TrackRecommendations
 }) {
   const { apiBaseUrl } = useConfig()
@@ -1298,6 +1313,44 @@ function TrackBrowse({
   const similarPlayback = similarSlots?.map(({ row }) =>
     libraryTrackPlayable(similarPlaybackTrack(row)),
   )
+  const trackPlaybackHref = browseSearchHref(
+    `${host.pageHref ?? '/tracks'}?${searchParams.size ? searchParams : params}`,
+    {},
+  )
+  const seedId =
+    !recommendations?.playlist && !recommendations?.playlistExplore
+      ? recommendations?.seedId
+      : undefined
+  const seedTrack = seedId
+    ? (queryClient.getQueryData(
+        trackDetailOptions(apiBaseUrl, seedId).queryKey,
+      ) ??
+      queryClient
+        .getQueriesData<TrackBrowsePage>({
+          queryKey: ['tracks', 'title-suggestions'],
+        })
+        .flatMap(([, page]) => page?.items ?? [])
+        .find((track) => track.id === seedId))
+    : undefined
+  const similarPlaybackOrigin = seedId
+    ? {
+        name:
+          recommendations?.source === 'explore' ? 'Explore' : 'Similar tracks',
+        href: savedSimilar
+          ? trackPlaybackHref
+          : browseSearchHref(
+              detailPageHref({ kind: 'track', id: seedId }, searchParams),
+              {
+                tab: 'similar',
+                [SIMILAR_SOURCE_PARAM]: recommendations?.source ?? 'tidal',
+              },
+            ),
+        metadata: trackSourceMetadata(
+          seedTrack,
+          recommendations?.seedTitle ?? savedSimilar?.title,
+        ),
+      }
+    : recommendations?.playlistExplore
   // An incomplete page only identifies the maximum if the most played
   // track comes first. Do not make the visible rows wait for that read.
   const showCardMeter =
@@ -1463,11 +1516,13 @@ function TrackBrowse({
           onFilter: addFilter,
           filterHref,
           createPlaybackSource(selected) {
-            if (recommendations.playlist) {
-              const { name, href } = recommendations.playlist
+            const playlist = recommendations.playlist
+            if (playlist && similarPlayback.length > EXPLORE_TRACKS_LIMIT) {
               return {
-                label: name,
-                href,
+                label: playlist.name,
+                href: playlist.href,
+                detail: formatItemCount(similarPlayback.length, noun),
+                itemId: recommendations.seedId,
                 length: similarPlayback.length,
                 startIndex: index,
                 kind: 'list',
@@ -1488,7 +1543,13 @@ function TrackBrowse({
               recommendations.seedId,
               tracks,
               index,
-              recommendations.playlistExplore,
+              playlist
+                ? {
+                    name: playlist.name,
+                    href: playlist.href,
+                    metadata: { detail: formatItemCount(tracks.length, noun) },
+                  }
+                : similarPlaybackOrigin,
             )
           },
         })}
@@ -1542,13 +1603,28 @@ function TrackBrowse({
     index: number,
     place: 'tile' | 'row' = 'row',
   ) {
-    const href =
-      host.browseHref ?? `/tracks?${searchParams.size ? searchParams : params}`
+    const artistId = artist && scope?.creatorId
+    const href = artistId
+      ? browseSearchHref(
+          detailPageHref({ kind: 'artist', id: artistId }, searchParams),
+          { tab: 'tracks' },
+        )
+      : (host.browseHref ?? trackPlaybackHref)
     const sourceOptions = {
       apiBaseUrl,
       params,
       href,
       label: 'Tracks',
+      metadata:
+        artist && artistId
+          ? {
+              itemId: artistId,
+              title: artist.name,
+              inLibrary: !host.outsideParent,
+              detail: 'Tracks',
+              artworkUrl: artist.artworkUrl,
+            }
+          : undefined,
       startIndex: index,
       initialItem: item,
     }

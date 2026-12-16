@@ -14,6 +14,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ListMusic } from 'lucide-react'
 import type { BrowseFilter } from '@repo/schemas/browse'
 import { CoverageEntriesSchema } from '@repo/schemas/coverage'
+import { EXPLORE_TRACKS_LIMIT } from '@repo/schemas/tidal'
 import {
   PendingAdditionUndoSchema,
   PendingAdditionsSchema,
@@ -115,7 +116,11 @@ import {
   publicPlaylistSyncable,
   spotifyPlaylistId,
 } from '@/utils/playlist-sync'
-import { createPlaylistPlaybackSource } from '@/utils/playback-source'
+import { libraryItemCount } from '@/utils/library-playlists'
+import {
+  createPlaylistPlaybackSource,
+  createSimilarTracksPlaybackSource,
+} from '@/utils/playback-source'
 import type { PlayableItem } from '@/utils/playback'
 import { youtubeScheduleLabels } from '@/utils/youtube'
 import { errorMessage } from './lastfm-sync'
@@ -210,7 +215,12 @@ export function PlaylistPlayButton({
   captured?: readonly (PlayableItem | null)[]
   capturedComplete?: boolean
   playlist: Pick<PlaylistSummary, 'id' | 'name'> &
-    Partial<Pick<PlaylistSummary, 'trackCount' | 'albumCount'>>
+    Partial<
+      Pick<
+        PlaylistSummary,
+        'trackCount' | 'albumCount' | 'artworkUrl' | 'inLibrary'
+      >
+    >
   total?: number
   /** The row pair; without it, the labelled buttons of a detail header. */
   compact?: boolean
@@ -263,16 +273,29 @@ export function PlaylistPlayButton({
           ? detail.href(returnParams)
           : (inspector?.href({ kind: 'playlist', id: playlist.id }) ??
             playlistHref(playlist.id))
-      const source = createPlaylistPlaybackSource({
-        apiBaseUrl,
-        id: playlist.id,
-        params: new URLSearchParams(),
-        href,
-        label: playlist.name,
-        total: count,
-        startIndex: 0,
-      })
-      if (captured)
+      const metadata = {
+        detail: libraryItemCount('tracks', playlist.trackCount ?? count),
+        inLibrary: playlist.inLibrary,
+        artworkUrl: playlist.artworkUrl,
+      }
+      const savedSnapshot = captured && captured.length <= EXPLORE_TRACKS_LIMIT
+      const source = savedSnapshot
+        ? createSimilarTracksPlaybackSource(playlist.id, captured, 0, {
+            name: playlist.name,
+            href: detail.workspaceHref(returnParams),
+            metadata,
+          })
+        : createPlaylistPlaybackSource({
+            apiBaseUrl,
+            id: playlist.id,
+            params: new URLSearchParams(),
+            href,
+            label: playlist.name,
+            metadata,
+            total: count,
+            startIndex: 0,
+          })
+      if (captured && !savedSnapshot)
         source.load = async (index) => {
           const item = captured[index]
           return item ? [item] : []
@@ -803,6 +826,11 @@ function PlaylistEntries({
                     }),
                     href: detail.href(viewParams({ q })),
                     label: entries.firstPage?.name ?? 'Playlist',
+                    metadata: {
+                      detail: libraryItemCount('tracks', playlist.trackCount),
+                      inLibrary: playlist.inLibrary,
+                      artworkUrl: playlist.artworkUrl,
+                    },
                     total,
                     startIndex: index,
                     initialEntry: entry,

@@ -21,6 +21,12 @@ export type {
 /** A captured view whose entries can still be read after navigating away. */
 export type PlaybackSource = {
   label: string
+  /** Display details for the browser's history of source starts. */
+  title?: string
+  detail?: string | null
+  itemId?: string
+  inLibrary?: boolean
+  artworkUrl?: string | null
   href: string
   length: number
   startIndex: number

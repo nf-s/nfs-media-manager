@@ -1,5 +1,6 @@
 import { PlaybackDiagnosticInputSchema } from '@repo/schemas/playback-diagnostics'
 import { playbackSpotifyId } from './playback-catalog'
+import { rememberPlaybackSource } from './recently-played'
 import type { PlaybackEvent, PlaybackTrace } from './playback-diagnostics'
 import {
   givenIndex,
@@ -4490,6 +4491,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
     ) {
       if (refused()) return
       activate()
+      if (definition) rememberPlaybackSource(definition)
       if (definition && 'resolve' in definition)
         startPendingSource(item, definition)
       else if (definition) void startSource(item, definition)

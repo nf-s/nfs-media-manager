@@ -33,6 +33,7 @@ import soundcharts from '@/routes/soundcharts'
 import libraryPlaylists from '@/routes/library-playlists'
 import playlistExplore from '@/routes/playlist-explore'
 import resourceSearch from '@/routes/resource-search'
+import recentSources from '@/routes/recent-sources'
 import providerSearch from '@/routes/provider-search'
 import { albumCollections, filmCollections } from '@/routes/collections'
 import { artists, people } from '@/routes/creators'
@@ -179,6 +180,7 @@ v1ApiBase.route('/artists', artists)
 v1ApiBase.route('/people', people)
 v1ApiBase.route('/search', resourceSearch)
 v1ApiBase.route('/search', providerSearch)
+v1ApiBase.route('/recent-sources', recentSources)
 v1ApiBase.route('/media', media)
 v1ApiBase.route('/catalog/spotify-album-reference', spotifyAlbumReference)
 v1ApiBase.route('/catalog', catalog)

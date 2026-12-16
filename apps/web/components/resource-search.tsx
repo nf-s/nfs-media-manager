@@ -68,7 +68,16 @@ import { LibraryScopeToggle } from './library-scope-controls'
 import { useConfig } from './providers'
 import { useLocalTrackSelection } from '@/hooks/useTrackSelection'
 import { TrackSelectionBar } from './track-merge-bar'
-import { SearchResultRow } from './resource-search-row'
+import { RecentSourceRow, SearchResultRow } from './resource-search-row'
+import { fetchApiData } from '@/utils/api'
+import { libraryPlaylistsKey } from '@/utils/library-playlists'
+import {
+  ExistingSourcesSchema,
+  noRecentSources,
+  readRecentSources,
+  subscribeRecentSources,
+  type RecentSource,
+} from '@/utils/recently-played'
 import {
   ProviderSearchSection,
   ProviderSearchToggle,
@@ -131,8 +140,69 @@ type LibraryResultsProps = {
   onIncludeOutside: () => void
 }
 
+function RecentSources({ phone }: { phone: boolean }) {
+  const sources = useSyncExternalStore(
+    subscribeRecentSources,
+    readRecentSources,
+    noRecentSources,
+  )
+  if (!sources.length) return null
+  return <RecentSourceList sources={sources} phone={phone} />
+}
+
+function RecentSourceList({
+  sources,
+  phone,
+}: {
+  sources: RecentSource[]
+  phone: boolean
+}) {
+  const { apiBaseUrl } = useConfig()
+  const ids = sources.flatMap(({ kind, itemId }) =>
+    itemId ? [{ kind, itemId }] : [],
+  )
+  const existing = useQuery({
+    queryKey: [...libraryPlaylistsKey, 'recent-sources', ids],
+    enabled: ids.length > 0,
+    staleTime: 0,
+    retry: false,
+    queryFn: () =>
+      fetchApiData(
+        apiBaseUrl,
+        '/api/v1/recent-sources/resolve?' +
+          new URLSearchParams({ sources: JSON.stringify(ids) }),
+        ExistingSourcesSchema,
+      ),
+  })
+  return (
+    <Section title="Recently played from" flush>
+      {existing.isError && (
+        <Notice action={<RetryButton onClick={() => existing.refetch()} />}>
+          Could not check which sources are still in the library.
+        </Notice>
+      )}
+      <List compact={phone}>
+        {sources.map((entry) => (
+          <RecentSourceRow
+            key={entry.key}
+            entry={entry}
+            removed={Boolean(
+              entry.itemId &&
+              existing.data &&
+              !existing.data.sources.some(
+                (source) =>
+                  source.kind === entry.kind && source.itemId === entry.itemId,
+              ),
+            )}
+          />
+        ))}
+      </List>
+    </Section>
+  )
+}
+
 /**
- * The library's part: Recently opened for an empty field, then
+ * The library's part: Recent sources and Recently opened for an empty field, then
  * placeholders, an error, No results, or the groups in the order the search
  * ranked them, each with Show all or Show fewer. With no results it offers
  * the providers that are off, or, while one is on, says only that the
@@ -166,29 +236,33 @@ function LibraryResults({
   // List rows as Browse draws them: compact on phones.
   const phone = usePhoneWidth()
   if (!text) {
-    if (!recent.length) return null
+    const played = <RecentSources phone={phone} />
+    if (!recent.length) return played
     const maxScrobbles = phone
       ? undefined
       : maximumTrackScrobbles(recent, (item) =>
           item.kind === 'track' ? item.scrobbles : undefined,
         )
     return (
-      <Section title="Recently opened" flush>
-        <List compact={phone}>
-          {recent.map((result) => (
-            <SearchResultRow
-              key={searchResultKey(result)}
-              result={result}
-              maxScrobbles={maxScrobbles}
-              tracks={result.kind === 'track' ? tracks : undefined}
-              kind
-            />
-          ))}
-        </List>
-        {tracks.indices.size > 0 && (
-          <TrackSelectionBar selection={tracks.selection} />
-        )}
-      </Section>
+      <>
+        {played}
+        <Section title="Recently opened" flush>
+          <List compact={phone}>
+            {recent.map((result) => (
+              <SearchResultRow
+                key={searchResultKey(result)}
+                result={result}
+                maxScrobbles={maxScrobbles}
+                tracks={result.kind === 'track' ? tracks : undefined}
+                kind
+              />
+            ))}
+          </List>
+          {tracks.indices.size > 0 && (
+            <TrackSelectionBar selection={tracks.selection} />
+          )}
+        </Section>
+      </>
     )
   }
   if (!response) {
@@ -485,7 +559,7 @@ export function ResourceSearch() {
   }>({ key: providerOpenKey, ids: [] })
   const openProviders =
     providerOpen.key === providerOpenKey ? providerOpen.ids : []
-  // An empty field lists Recently opened alone.
+  // An empty field shows this browser's recent activity.
   const providerViews = playableSearchProviders
     .filter(({ id }) => text !== '' && page.providers.includes(id))
     .map((provider) =>
