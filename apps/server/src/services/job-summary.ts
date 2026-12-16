@@ -26,7 +26,7 @@ const ErrorLogMetadataSchema = z.object({
   classification: MatchClassificationSchema.optional(),
 })
 
-const classificationHeadlines: Record<MatchClassification, string> = {
+export const classificationHeadlines: Record<MatchClassification, string> = {
   'not-found': 'No matching item at the provider',
   ambiguous: 'Several possible matches at the provider',
   'needs-review': 'A possible match at the provider needs review',
@@ -79,7 +79,9 @@ function waitingActions(
   return []
 }
 
-const codeHeadlines: Partial<Record<JobErrorCode, string>> = {
+export const quotaHeadline = 'Spotify quota exhausted'
+
+export const codeHeadlines: Partial<Record<JobErrorCode, string>> = {
   'rate-limit': 'The provider rate limited this request',
   cooldown: 'The provider was cooling down',
   'access-denied': 'The provider denied access',
@@ -169,7 +171,7 @@ export function summarizeJob(
       )
     if (quota)
       return {
-        headline: 'Spotify quota exhausted',
+        headline: quotaHeadline,
         code,
         retryAt,
         actions: cooling ? ['open-provider'] : [...retry, 'open-provider'],

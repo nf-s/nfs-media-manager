@@ -166,6 +166,7 @@ test('job monitor is the one table: pinned job column, sortable headers, selecti
   for (const label of ['Job', 'Status', 'Provider', 'Created', 'Result'])
     assert.match(html, new RegExp(`title="Sort by ${label}"`))
   assert.ok(html.indexOf('Sort by Job') < html.indexOf('Sort by Status'))
+  assert.ok(html.indexOf('Sort by Result') < html.indexOf('Resize Progress'))
   assert.match(html, /data-sticky="edge"/)
   assert.match(html, /aria-label="Select example-provider job/)
   assert.match(

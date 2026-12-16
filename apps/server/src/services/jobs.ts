@@ -256,7 +256,12 @@ import {
   usedOnlySavedResponses,
   withJobRetryResponses,
 } from './job-retry-responses'
-import { describeJob } from '@/services/job-summary'
+import {
+  classificationHeadlines,
+  codeHeadlines,
+  describeJob,
+  quotaHeadline,
+} from '@/services/job-summary'
 import { withJobSubjects } from '@/services/job-subjects'
 import {
   prepareLastfmSyncRun,
@@ -4428,6 +4433,32 @@ export function jobListWhere(
   )
 }
 
+/** Match the failed and cancelled Result cells before paging, using the
+ * inspector's headline vocabulary and only the job's own error logs. */
+function jobResultSortValue() {
+  const table = scrapeJob
+  return sql`case when ${table.status} in ('failed', 'cancelled') then
+    regexp_replace(coalesce(
+      (select coalesce(
+         ${JSON.stringify(classificationHeadlines)}::jsonb ->> (l.metadata->>'classification'),
+         case when l.metadata @> '{"error":{"diagnostics":{"spotifyLimit":"quota"}}}'
+           or l.metadata @> '{"error":{"causes":[{"diagnostics":{"spotifyLimit":"quota"}}]}}'
+           then ${quotaHeadline} end,
+         ${JSON.stringify(codeHeadlines)}::jsonb ->> coalesce(
+           l.metadata #>> '{error,code}',
+           jsonb_path_query_first(l.metadata, '$.error.causes[*].code') #>> '{}'),
+         ${table.errorMessage}, l.message)
+       from scrape_job_log l where l.job_id = ${table.id} and ${table.status} = 'failed'
+         and l.level = 'error' and jsonb_typeof(l.metadata->'error') = 'object'
+       order by l.created_at desc limit 1),
+      ${table.errorMessage},
+      (select l.message from scrape_job_log l where l.job_id = ${table.id}
+        and l.level in ('error', 'warn') order by l.created_at desc limit 1),
+      case when ${table.status} = 'failed' then 'Failed' else 'Cancelled' end
+    ), '^(?:[A-Z][a-zA-Z0-9_]*)?Error:[[:space:]]+(?=[^[:space:]])', '')
+    else coalesce(${table.errorMessage}, (select string_agg(nullif(i.message, ''), ' · ' order by i.created_at, i.id) from scrape_job_item i where i.job_id = ${table.id})) end`
+}
+
 /** The value a `scrape_job` row sorts by for the list's sort key. */
 export async function jobSortField(query: JobListQuery) {
   const table = scrapeJob
@@ -4489,7 +4520,7 @@ export async function jobSortField(query: JobListQuery) {
       where i.job_id = ${table.id} order by i.created_at, i.id limit 1) end`
   const result = query.mediaItemId
     ? sql`coalesce((select i.message from scrape_job_item i where i.job_id = ${table.id} and i.media_item_id = ${query.mediaItemId} order by i.created_at, i.id limit 1), ${table.errorMessage})`
-    : sql`coalesce(${table.errorMessage}, (select string_agg(nullif(i.message, ''), ' · ' order by i.created_at, i.id) from scrape_job_item i where i.job_id = ${table.id}))`
+    : jobResultSortValue()
   const fields = {
     provider: sql`lower(case ${table.provider}
       when 'google-custom-search' then 'Google Custom Search (legacy)'

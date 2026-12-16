@@ -133,7 +133,10 @@ export function batchResult(batch: JobBatchEntry, now: Date = new Date()) {
 
 /** Result cell of a job: the wait, the error or what the provider returned. */
 export function jobResult(
-  job: Pick<Job, 'status' | 'waiting' | 'errorMessage' | 'items' | 'options'>,
+  job: Pick<
+    Job,
+    'status' | 'waiting' | 'summary' | 'errorMessage' | 'items' | 'options'
+  >,
   mediaItemId?: string,
   now: Date = new Date(),
 ) {
@@ -144,8 +147,10 @@ export function jobResult(
   const item = mediaItemId
     ? job.items.find((candidate) => candidate.mediaItemId === mediaItemId)
     : undefined
+  const failed = job.status === 'failed' || job.status === 'cancelled'
   const message = formatRetryTimes(
     item?.message ??
+      (failed ? job.summary?.headline : undefined) ??
       job.errorMessage ??
       job.items
         .map((entry) => entry.message)
@@ -154,7 +159,9 @@ export function jobResult(
   )
   return item && item.status !== job.status
     ? `This item: ${item.status}${message ? ` · ${message}` : ''}`
-    : message
+    : failed
+      ? message.replace(/^(?:[A-Z]\w*)?Error:\s+(?=\S)/, '')
+      : message
 }
 
 export function spotifyTrackSearchResult(job: Pick<Job, 'options' | 'status'>) {

@@ -138,6 +138,42 @@ test('past times read as clock time today and a date before', () => {
   assert.equal(formatWhen('2026-11-15T09:05:00', now), '15 Nov 2026')
 })
 
+test('failed and cancelled results use the inspector headline and keep the stored error', () => {
+  const job: Parameters<typeof jobResult>[0] = {
+    status: 'failed',
+    items: [],
+    options: {},
+    errorMessage: 'ProviderRequestError: Request failed (HTTP 401)',
+  }
+  const summary = {
+    headline: 'The provider denied access',
+    code: null,
+    retryAt: null,
+    actions: [],
+  }
+  assert.equal(jobResult({ ...job, summary }), summary.headline)
+  assert.equal(
+    jobResult({
+      ...job,
+      status: 'cancelled',
+      summary: { ...summary, headline: 'Cancelled by user' },
+    }),
+    'Cancelled by user',
+  )
+  assert.equal(jobResult(job), 'Request failed (HTTP 401)')
+  assert.equal(
+    jobResult({
+      ...job,
+      summary: { ...summary, headline: 'Error: Request stopped' },
+    }),
+    'Request stopped',
+  )
+  assert.equal(
+    job.errorMessage,
+    'ProviderRequestError: Request failed (HTTP 401)',
+  )
+})
+
 test('generated retry times use local dates without rewriting raw evidence', () => {
   const at = new Date(2026, 7, 15, 14, 20).toISOString()
   const message = `Request ${at}. Retry after ${at}. Stored videos are kept; the schedule resumes the sync after ${at}.`

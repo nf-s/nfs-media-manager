@@ -186,15 +186,13 @@ function colWidth(px: number) {
   return `<col style="width:min(${px}px, var(--ds-col-max, ${px}px))"/>`
 }
 
-test('album track rows are drawn with the Tracks Browse cells and widths', async () => {
+test('album track rows use Browse cells with both numeric headers inside the default drawer', async () => {
   const html = await render(new URLSearchParams())
   // Selection, then the track number, the Title that takes the spare width,
-  // and the Browse widths of Duration and Scrobbles.
+  // then Duration and Scrobbles within the drawer's 567px table viewport.
   assert.ok(
     html.includes(
-      `<colgroup>${colWidth(36)}${colWidth(56)}<col/>${colWidth(
-        browseWidth('durationSec'),
-      )}${colWidth(browseWidth('scrobbles'))}${colWidth(120)}</colgroup>`,
+      `<colgroup>${colWidth(36)}${colWidth(56)}<col/>${colWidth(84)}${colWidth(96)}${colWidth(120)}</colgroup>`,
     ),
   )
   assert.match(
@@ -243,9 +241,7 @@ test('a compilation shows Artists as the Browse artist value', async () => {
   )
   assert.ok(
     html.includes(
-      `${colWidth(56)}<col/>${colWidth(browseWidth('artist'))}${colWidth(
-        browseWidth('durationSec'),
-      )}`,
+      `${colWidth(56)}<col/>${colWidth(browseWidth('artist'))}${colWidth(84)}`,
     ),
   )
   assert.match(html, /<button type="button" class="ds-th-sort">Artists</)

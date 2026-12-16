@@ -157,11 +157,13 @@ const jobColumns: {
   align?: 'end'
   defaultVisible?: boolean
   required?: boolean
+  fill?: boolean
 }[] = [
-  { key: 'title', label: 'Job', width: 280, sort: 'title', required: true },
-  { key: 'status', label: 'Status', width: 144, sort: 'status' },
-  { key: 'provider', label: 'Provider', width: 120, sort: 'provider' },
-  { key: 'progress', label: 'Progress', width: 240 },
+  { key: 'title', label: 'Job', width: 168, sort: 'title', required: true },
+  { key: 'status', label: 'Status', width: 132, sort: 'status' },
+  { key: 'provider', label: 'Provider', width: 188, sort: 'provider' },
+  { key: 'result', label: 'Result', width: 224, sort: 'result', fill: true },
+  { key: 'progress', label: 'Progress', width: 120 },
   { key: 'createdAt', label: 'Created', width: 96, sort: 'createdAt' },
   {
     key: 'startedAt',
@@ -178,7 +180,6 @@ const jobColumns: {
     defaultVisible: false,
   },
   { key: 'duration', label: 'Duration', width: 84, align: 'end' },
-  { key: 'result', label: 'Result', width: 220, sort: 'result' },
 ]
 
 type RowItem = Job | JobEntry

@@ -102,8 +102,8 @@ function albumTrackColumns(compilation: boolean): Column[] {
     },
     ...browseColumn('title', 'title', { fill: true }),
     ...(compilation ? browseColumn('artists', 'artist') : []),
-    ...browseColumn('duration', 'durationSec'),
-    ...browseColumn('scrobbles', 'scrobbles'),
+    ...browseColumn('duration', 'durationSec', { width: 84 }),
+    ...browseColumn('scrobbles', 'scrobbles', { width: 96 }),
     shareColumn,
   ]
 }

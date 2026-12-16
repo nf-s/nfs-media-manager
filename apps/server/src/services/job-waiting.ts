@@ -21,6 +21,7 @@ import {
   requestBudgetWindow,
 } from '@/lib/request-policy'
 import { effectiveRequestBudget } from '@/services/provider-requests'
+import { summarizeJob } from '@/services/job-summary'
 import {
   readProviderDispatchStatus,
   type ProviderDispatchStatus,
@@ -453,15 +454,22 @@ export async function waitingQueue(): Promise<WaitingQueue> {
   }
 }
 
-/** Adds why each queued job is waiting, reading provider state once. */
+/** Listed jobs share one provider-state read for waits and failure summaries. */
 export async function withJobWaiting(jobs: Job[]): Promise<Job[]> {
+  const needsSummary = (job: Job) =>
+    job.status === 'failed' || job.status === 'cancelled'
   const states = await loadProviderWaitStates(
-    jobs.filter((job) => job.status === 'queued').map((job) => job.provider),
+    jobs
+      .filter((job) => job.status === 'queued' || needsSummary(job))
+      .map((job) => job.provider),
   )
   return jobs.map((job) => {
     const state = states.get(job.provider)
     return {
       ...job,
+      ...(needsSummary(job)
+        ? { summary: summarizeJob(job, state ?? null) }
+        : {}),
       waiting:
         job.status === 'queued' && state ? jobWaiting(state, job.id) : null,
     }

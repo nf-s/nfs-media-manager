@@ -511,6 +511,100 @@ describe('why queued jobs wait', () => {
       actions: ['resume-provider', 'open-provider'],
     })
     expect(job.waiting).toBeNull()
+    const { listJobs } = await import('@/services/jobs')
+    const listed = JobPageSchema.parse(await listJobs({ status: 'attention' }))
+    expect(listed.items[0]?.summary).toEqual(job.summary)
+  })
+
+  it('lists the inspector reason in grouped and flat Jobs without response payloads', async () => {
+    const cases: [string, string][] = [
+      ['access-denied', 'The provider denied access'],
+      ['cooldown', 'The provider was cooling down'],
+      ['rate-limit', 'The provider rate limited this request'],
+      ['request-failed', 'ProviderRequestError: Request failed'],
+      ['not-found', 'No matching item at the provider'],
+      ['ambiguous', 'Several possible matches at the provider'],
+      ['needs-review', 'A possible match at the provider needs review'],
+      ['no-identifier', 'No identifier to look up at the provider'],
+      ['quota', 'Spotify quota exhausted'],
+      ['cancelled', 'Cancelled'],
+    ]
+    for (const [id] of cases) {
+      await seedJob(
+        id,
+        'fixture-open',
+        id === 'cancelled' ? 'cancelled' : 'failed',
+      )
+      if (id === 'cancelled') continue
+      const error = {
+        name: 'ProviderRequestError',
+        message: 'Request failed',
+        stack: null,
+      }
+      const quota = {
+        ...error,
+        code: 'rate-limit',
+        diagnostics: {
+          source: 'provider-response',
+          httpStatus: 429,
+          responseReceivedAt: new Date(base).toISOString(),
+          quotaError: true,
+          spotifyLimit: 'quota',
+        },
+      }
+      const classified = [
+        'not-found',
+        'ambiguous',
+        'needs-review',
+        'no-identifier',
+      ].includes(id)
+      await databaseClient.insert(schema.scrapeJobLog).values({
+        id: `${id}-log`,
+        jobId: id,
+        level: 'error',
+        message: 'ProviderRequestError: Request failed',
+        metadata: {
+          diagnostics: [{ stage: 'response' }],
+          ...(classified ? { classification: id } : {}),
+          error: {
+            ...error,
+            ...(!classified && id !== 'quota' ? { code: id } : {}),
+            causes: id === 'quota' ? [quota] : [],
+          },
+        },
+      })
+    }
+    const { listJobs } = await import('@/services/jobs')
+    const { listJobEntries } = await import('@/services/job-entries')
+    const query = JobListQuerySchema.parse({
+      sortBy: 'result',
+      direction: 'asc',
+    })
+    const flat = JobPageSchema.parse(await listJobs(query))
+    const grouped = JobEntryPageSchema.parse(await listJobEntries(query))
+    for (const jobs of [
+      flat.items,
+      grouped.items.flatMap((entry) =>
+        entry.kind === 'job' ? [entry.job] : [],
+      ),
+    ]) {
+      expect(
+        Object.fromEntries(jobs.map((job) => [job.id, job.summary?.headline])),
+      ).toEqual(Object.fromEntries(cases))
+      const visible = cases.map(([id, headline]) => ({
+        id,
+        text: headline.replace(/^ProviderRequestError: /, ''),
+      }))
+      expect(jobs.map((job) => job.id)).toEqual(
+        visible
+          .sort((a, b) => a.text.localeCompare(b.text))
+          .map(({ id }) => id),
+      )
+      for (const job of jobs) {
+        expect(job.logs[0]?.metadata ?? {}).not.toHaveProperty('diagnostics')
+      }
+    }
+    expect(network).not.toHaveBeenCalled()
   })
 })
 
