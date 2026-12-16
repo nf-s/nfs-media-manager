@@ -436,8 +436,6 @@ export const ProviderOverviewItemSchema = z.object({
     running: z.number().int().nonnegative(),
     failed: z.number().int().nonnegative(),
     attention: z.number().int().nonnegative(),
-    /** The cancelled subset of attention, excluding user-requested stops. */
-    unresolvedCancellations: z.number().int().nonnegative().optional(),
   }),
   lastSuccessAt: z.string().datetime().nullable(),
   /** 24 hourly request counts, oldest first, starting at `requestsFrom`. */

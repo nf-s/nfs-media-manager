@@ -918,7 +918,7 @@ describe('job entries', () => {
 })
 
 describe('providers overview', () => {
-  it('distinguishes unresolved cancellations from historical failures', async () => {
+  it('counts unresolved cancellations and failures without dismissed failures or requested stops', async () => {
     catalog.mockResolvedValue(['fixture-open'].map(catalogEntry))
     await seedJob('dismissed', 'fixture-open', 'failed', {
       options: { dismissal: { dismissedAt: new Date(base).toISOString() } },
@@ -935,13 +935,11 @@ describe('providers overview', () => {
     expect(await read()).toMatchObject({
       failed: 1,
       attention: 1,
-      unresolvedCancellations: 1,
     })
     await seedJob('unresolved', 'fixture-open', 'failed')
     expect(await read()).toMatchObject({
       failed: 2,
       attention: 2,
-      unresolvedCancellations: 1,
     })
   })
 

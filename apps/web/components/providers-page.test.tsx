@@ -273,7 +273,7 @@ test('the filter, heading, summary and fixes count each affected provider once',
   assert.match(html, /class="ds-notice" role="status"/)
   assert.match(
     html,
-    /1 needs a key or sign-in · 1 has a held queue · 1 has only failed jobs\. Held: jobs waiting on the problem\./,
+    /1 needs a key or sign-in · 1 has a held queue · 1 has unresolved jobs\. Held: jobs waiting on the problem\./,
   )
   assert.match(html, />Show all 4</)
   assert.doesNotMatch(html, /Fixture Films/)
@@ -303,7 +303,10 @@ test('the filter, heading, summary and fixes count each affected provider once',
     )
     assert.equal(waiting.match(/Clear cooldown/g)?.length, 1)
     const jobs = row(page, 'Fixture Failed')
-    assert.match(jobs, /data-tone="danger" title="1 failed job">1 failed job</)
+    assert.match(
+      jobs,
+      /data-tone="danger" title="1 job needs attention">1 job needs attention</,
+    )
     assert.match(
       jobs,
       /href="\/jobs\?provider=fixture-failed&amp;status=attention">Show jobs</,
@@ -318,27 +321,32 @@ test('jobs needing attention can include cancellations without failures', () => 
       overview([provider({ jobs: { ...films.jobs, attention: 1 } })]),
     ),
   )
-  assert.match(html, /1 has jobs needing attention/)
+  assert.match(html, /1 has unresolved jobs/)
   assert.match(html, />1 job needs attention</)
   assert.doesNotMatch(html, /failed job/)
   assert.match(html, /status=attention">Show jobs</)
 })
 
 test('a dismissed failure cannot mask a cancellation needing attention', () => {
-  const jobs = {
-    ...films.jobs,
-    failed: 1,
-    attention: 1,
-    unresolvedCancellations: 1,
-  }
+  const mixed = provider({ jobs: { ...films.jobs, failed: 1, attention: 1 } })
+  const multiple = provider({
+    id: 'fixture-multiple',
+    name: 'Fixture Multiple',
+    jobs: { ...films.jobs, failed: 2, attention: 2 },
+  })
   const html = render('', (client) =>
     client.setQueryData(
       ['providers', 'overview', 'all'],
-      overview([provider({ jobs })]),
+      overview([mixed, multiple]),
     ),
   )
-  assert.match(html, /1 has jobs needing attention/)
-  assert.match(html, />1 job needs attention</)
+  assert.match(html, /2 have unresolved jobs/)
+  assert.match(row(html, mixed.name), />1 job needs attention</)
+  assert.match(row(html, multiple.name), />2 jobs need attention</)
+  assert.match(
+    row(html, multiple.name),
+    /href="\/jobs\?provider=fixture-multiple&amp;status=attention">Show jobs</,
+  )
   assert.doesNotMatch(html, /failed job/)
 })
 

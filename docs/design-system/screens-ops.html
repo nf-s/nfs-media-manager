@@ -384,7 +384,7 @@
 
       /* Providers. Every provider, then what is wrong with each. kind:
          'access' (a key or sign-in is missing), 'queue' (the queue holds
-         jobs), 'jobs' (only failed jobs). reason and fix: the row's second
+         jobs), 'jobs' (unresolved jobs). reason and fix: the row's second
          line and its one fix. */
       const IDLE = ['done', 'Idle']
       const base = (p, group, purpose, conn, o = {}) => ({
@@ -395,7 +395,7 @@
         queue: IDLE,
         queued: 0,
         running: 0,
-        failed: 0,
+        attention: 0,
         last: '1 hour ago',
         seed: 3,
         budget: null,
@@ -464,7 +464,7 @@
         conn: 'needs-key',
         queue: ['attention', 'Stopped · access denied'],
         queued: 2,
-        failed: 2,
+        attention: 2,
         last: '9 days ago',
         kind: 'access',
         reason: 'Access denied · 2 held',
@@ -473,7 +473,7 @@
       const PROBLEMS = {
         youtube: {
           conn: 'needs-sign-in',
-          failed: 1,
+          attention: 1,
           last: '2 days ago',
           kind: 'access',
           reason: 'Sign-in expired',
@@ -491,7 +491,7 @@
         musicbrainz: {
           queue: ['waiting', 'Waiting until 14:20'],
           queued: 16,
-          failed: 6,
+          attention: 6,
           kind: 'queue',
           reason: 'Cooldown · 16 held',
           fix: 'Clear cooldown',
@@ -513,15 +513,15 @@
         },
         lastfm: {
           queued: 2,
-          failed: 2,
+          attention: 2,
           kind: 'jobs',
-          reason: '2 failed jobs',
+          reason: '2 jobs need attention',
           fix: 'Show jobs',
         },
         rym: {
-          failed: 1,
+          attention: 1,
           kind: 'jobs',
-          reason: '1 failed job',
+          reason: '1 job needs attention',
           fix: 'Show jobs',
         },
       }
@@ -533,7 +533,8 @@
         zero: FINE,
       }
       const flagged = (set) => set.filter((r) => r.kind)
-      const failedJobs = (set) => set.reduce((n, r) => n + r.failed, 0)
+      const jobsNeedingAttention = (set) =>
+        set.reduce((n, r) => n + r.attention, 0)
       const CONN = {
         key: ['done', 'Key set'],
         connected: ['done', 'Connected'],
@@ -541,7 +542,7 @@
         'needs-sign-in': ['attention', 'Needs sign-in'],
         'not-required': ['never', 'Not required'],
       }
-      /* Danger for access and failed jobs and a stopped queue; attention
+      /* Danger for access, unresolved jobs and a stopped queue; attention
          for a held queue */
       const TONE = { access: 'danger', queue: 'attention', jobs: 'danger' }
       const tone = (r) => (r.queue[0] === 'attention' ? 'danger' : TONE[r.kind])
@@ -568,8 +569,8 @@
           w: 112,
           end: true,
           c: (r) =>
-            r.failed
-              ? `<a href="#" aria-label="${r.failed} jobs need attention">${D.count(r.failed, 'danger')}</a>`
+            r.attention
+              ? `<a href="#" aria-label="${r.attention} ${r.attention === 1 ? 'job needs' : 'jobs need'} attention">${D.count(r.attention, 'danger')}</a>`
               : muted('0'),
         },
         {
@@ -615,7 +616,7 @@
           k('queue') &&
             `${k('queue')} ${k('queue') === 1 ? 'has' : 'have'} a held queue`,
           k('jobs') &&
-            `${k('jobs')} ${k('jobs') === 1 ? 'has' : 'have'} only failed jobs`,
+            `${k('jobs')} ${k('jobs') === 1 ? 'has' : 'have'} unresolved jobs`,
         ].filter(Boolean)
         const summary = only
           ? `<div style="padding:0 var(--ds-gutter) var(--ds-4)">${D.notice(`${parts.join(' · ')}. Held: jobs waiting on the problem.`, { action: btn(`Show all ${set.length}`, { size: 'xs' }) })}</div>`
@@ -636,7 +637,7 @@
       }
       /* The desktop screen; the rail carries this set's counts */
       function providersScreen(set, o = {}, height = 800) {
-        const jobs = failedJobs(set)
+        const jobs = jobsNeedingAttention(set)
         const looks = flagged(set).length
         const html = D.shell({
           library: 'Albums',
@@ -664,7 +665,7 @@
         'Tags',
       ]
       function providersPhone(set, o = {}) {
-        const jobs = failedJobs(set)
+        const jobs = jobsNeedingAttention(set)
         const looks = flagged(set).length
         const tabs = `<nav class="ds-tabs" aria-label="System" style="flex:none;margin:0 var(--ds-gutter)">${SYSTEM_TABS.map(
           (label) =>
@@ -839,9 +840,9 @@
               ) +
               g.rules([
                 '<b>One row per provider,</b> grouped into Accounts (things you sign in to) and Metadata (keys and public APIs).',
-                '<b>Columns:</b> connection, queue state, queued, running and failed jobs, last success, requests over 24 hours, daily budget, where it runs, then Actions. What the provider is used for sits under its name.',
+                '<b>Columns:</b> connection, queue state, queued jobs, running jobs, jobs needing attention, last success, requests over 24 hours, daily budget, where it runs, then Actions. What the provider is used for sits under its name.',
                 '<b>Needs attention</b> is a toolbar toggle with its count, as on Jobs: pressing it shows only the providers that need attention, the filter is kept in the URL, and releasing it shows every provider. The page opens with it pressed while any provider needs attention; with none it has no count and is not pressed. The count, the rows shown and the head (<code>8 need attention</code>, <code>1 needs attention</code>) always agree.',
-                '<b>A provider needs attention</b> when a key or sign-in is missing, its queue holds jobs (stopped, paused, cooling down or out of budget), or it has jobs that need attention. A provider with only failed jobs is counted and listed like the others.',
+                '<b>A provider needs attention</b> when a key or sign-in is missing, its queue holds jobs (stopped, paused, cooling down or out of budget), or it has jobs that need attention. Unresolved jobs include failures and cancellations that still need attention.',
                 '<b>One summary line</b> above the table while the filter is on: how many of each kind, then Show all with the number of providers. Neutral, with no tone. There is no notice per provider.',
                 '<b>Each row that needs attention</b> says why in place of its purpose and ends its provider cell with its one fix: Add key, Sign in, Clear cooldown, Resume or Show jobs (see <a class="g-link" href="components.html#table">Table</a>). The fix leaves the Actions column on that row, so the first column holds everything a phone needs.',
                 '<b>The first table row stays in view</b> with zero, one or many problems, at desktop and phone widths.',

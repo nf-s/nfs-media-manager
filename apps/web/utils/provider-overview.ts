@@ -224,22 +224,13 @@ function attentionKind(item: ProviderOverviewItem) {
   return queueBlocked(item.queue) ? 'queue' : 'jobs'
 }
 
-/** Jobs also counts unresolved cancellations, which are not failures. */
-function hasNonFailedJobs({ jobs }: ProviderOverviewItem) {
-  return jobs.unresolvedCancellations === undefined
-    ? jobs.attention > jobs.failed
-    : jobs.unresolvedCancellations > 0
-}
-
 export function providerAttentionSummary(
   items: readonly ProviderOverviewItem[],
 ) {
   const counts = { access: 0, queue: 0, jobs: 0 }
-  let includesCancellations = false
   for (const item of items) {
     const kind = attentionKind(item)
     if (kind) counts[kind]++
-    if (kind === 'jobs' && hasNonFailedJobs(item)) includesCancellations = true
   }
   return [
     counts.access &&
@@ -253,18 +244,10 @@ export function providerAttentionSummary(
         other: 'have a held queue',
       }),
     counts.jobs &&
-      formatItemCount(
-        counts.jobs,
-        includesCancellations
-          ? {
-              one: 'has jobs needing attention',
-              other: 'have jobs needing attention',
-            }
-          : {
-              one: 'has only failed jobs',
-              other: 'have only failed jobs',
-            },
-      ),
+      formatItemCount(counts.jobs, {
+        one: 'has unresolved jobs',
+        other: 'have unresolved jobs',
+      }),
   ]
     .filter(Boolean)
     .join(' · ')
@@ -291,18 +274,10 @@ export function providerProblem(
   if (!kind) return null
   if (kind === 'jobs')
     return {
-      reason: formatItemCount(
-        item.jobs.attention,
-        hasNonFailedJobs(item)
-          ? {
-              one: 'job needs attention',
-              other: 'jobs need attention',
-            }
-          : {
-              one: 'failed job',
-              other: 'failed jobs',
-            },
-      ),
+      reason: formatItemCount(item.jobs.attention, {
+        one: 'job needs attention',
+        other: 'jobs need attention',
+      }),
       tone: 'danger',
       fix: 'Show jobs',
     }
