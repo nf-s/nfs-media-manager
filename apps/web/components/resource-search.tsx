@@ -391,7 +391,8 @@ export function ResourceSearch() {
     written.current = page.q
     setDraft(page.q)
   }, [page.q])
-  const text = useDeferredValue(draft).trim()
+  const input = draft.trim()
+  const text = useDeferredValue(input)
   const scope = page.libraryScope
   const expandedKind = text === page.q.trim() ? page.kind : null
   const phone = usePhoneWidth()
@@ -456,6 +457,14 @@ export function ResourceSearch() {
   }
 
   const response = text ? grouped.data : undefined
+  // The input can change before the deferred query key does. A new key
+  // can then keep the previous text's or scope's rows on screen.
+  const searching =
+    text !== input ||
+    grouped.isPlaceholderData ||
+    (response
+      ? response.query !== input || response.libraryScope !== scope
+      : !grouped.isError)
   const groups: ShownGroup[] = (response?.groups ?? []).map((group) => {
     if (group.kind !== expandedKind)
       return { group, results: group.results, expanded: false }
@@ -489,14 +498,19 @@ export function ResourceSearch() {
       }),
     )
   // The keyboard moves through the library rows, then the providers' rows.
-  const rowCount =
-    rows.length + providerViews.reduce((sum, view) => sum + view.rows.length, 0)
+  const rowCount = searching
+    ? 0
+    : rows.length +
+      providerViews.reduce(
+        (sum, view) => sum + (view.current ? view.rows.length : 0),
+        0,
+      )
   const highlightKey = `${text}\n${scope}\n${page.providers.join(',')}`
   const [highlight, setHighlight] = useState({ key: highlightKey, index: 0 })
-  const highlighted =
-    highlight.key === highlightKey
-      ? Math.min(highlight.index, Math.max(0, rowCount - 1))
-      : 0
+  const highlighted = Math.min(
+    highlight.key === highlightKey ? highlight.index : 0,
+    rowCount - 1,
+  )
 
   shownResults.current = new Map(
     [...rows, ...(text ? [] : recent)].map((result) => [
@@ -606,13 +620,15 @@ export function ResourceSearch() {
     }
   }
 
-  const status = response
-    ? searchStatusText(
-        searchResponseTotal(response),
-        searchOutsideTotal(response),
-        providerSearchCounts(providerViews),
-      )
-    : ''
+  const status = searching
+    ? 'Searching…'
+    : response
+      ? searchStatusText(
+          searchResponseTotal(response),
+          searchOutsideTotal(response),
+          providerSearchCounts(providerViews),
+        )
+      : ''
 
   return (
     <div className="search-page">
@@ -650,7 +666,7 @@ export function ResourceSearch() {
             ))}
           </Toolbar>
           <div className="search-status">
-            <ToolbarCount>{text ? status : ''}</ToolbarCount>
+            <ToolbarCount>{input ? status : ''}</ToolbarCount>
           </div>
         </div>
       </div>

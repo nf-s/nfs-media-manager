@@ -244,6 +244,13 @@ export default function BrowseFilterAutocomplete({
   return (
     <div
       className="browse-combobox"
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || !menuVisible) return
+        event.preventDefault()
+        event.stopPropagation()
+        setOpen(false)
+        setActiveKey(null)
+      }}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) {
           setOpen(false)
@@ -284,11 +291,6 @@ export default function BrowseFilterAutocomplete({
             setActiveKey(null)
           }}
           onKeyDown={(event) => {
-            if (event.key === 'Escape') {
-              event.stopPropagation()
-              setOpen(false)
-              setActiveKey(null)
-            }
             if (hideSuggestions || disabled) {
               if (['Enter', 'ArrowDown', 'ArrowUp'].includes(event.key))
                 event.preventDefault()
@@ -353,6 +355,7 @@ export default function BrowseFilterAutocomplete({
                 {...workspaceProps(option)}
                 type="button"
                 role="option"
+                tabIndex={-1}
                 aria-selected={index === active}
                 id={`${id}-${index}`}
                 key={option.key}

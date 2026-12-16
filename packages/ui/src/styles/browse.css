@@ -515,6 +515,7 @@
     padding-block-start: calc(var(--ds-4) - var(--ds-1) / 2);
   }
   .browse-toolbar-start {
+    position: relative;
     display: flex;
     align-items: center;
     gap: var(--ds-3);
@@ -523,9 +524,13 @@
   .browse-toolbar-start :is(.browse-find, .ds-search) {
     min-width: 0;
   }
-  .browse-toolbar-start .browse-menu {
-    right: 0;
-    left: auto;
+  /* Include the Add and Tags buttons in the menu's width. */
+  .browse-toolbar-start .browse-combobox {
+    position: static;
+  }
+  .ds-toolbar .browse-menu {
+    width: 100%;
+    max-width: none;
   }
   .browse-find,
   .ds-toolbar > .browse-combobox {

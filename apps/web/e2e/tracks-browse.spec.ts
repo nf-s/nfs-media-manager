@@ -684,6 +684,60 @@ test('Possible duplicates checks a pair and links to its saved MusicBrainz evide
   expect(libraryWrites).toEqual([])
 })
 
+test('Tracks suggestions span the phone search row and Tab skips the options', async ({
+  page,
+  isMobile,
+}) => {
+  await page.route('**/api/v1/ai/status', (route) =>
+    route.fulfill({
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: { available: true, reason: null },
+      },
+    }),
+  )
+  await page.goto('/tracks')
+  const input = page.getByRole('combobox', {
+    name: 'Search and filter library',
+  })
+  const menu = page.locator('.browse-menu')
+  const record = page.getByRole('button', { name: 'Record search' })
+  await expect(record).toBeEnabled()
+  await input.fill('Halden')
+  await expect(menu.getByText('Artists: Halden Row')).toBeVisible()
+  if (isMobile) {
+    for (const width of [360, 375, 390]) {
+      await page.setViewportSize({ width, height: 812 })
+      await expect(
+        page.getByRole('button', { name: 'Tags panel' }),
+      ).toBeVisible()
+      const row = await page.locator('.browse-toolbar-start').boundingBox()
+      expect(row).toBeTruthy()
+      expect(await menu.boundingBox()).toMatchObject({
+        x: row?.x,
+        width: row?.width,
+      })
+      await expect(menu).toBeInViewport({ ratio: 1 })
+    }
+  }
+  await input.press('ArrowDown')
+  await expect(menu.getByRole('option', { selected: true })).toHaveCount(1)
+  await input.press('Tab')
+  await expect(record).toBeFocused()
+  await record.press('Escape')
+  await expect(menu).toBeHidden()
+  await expect(input).toHaveValue('Halden')
+  await input.focus()
+  await expect(menu).toBeVisible()
+  await expect(menu.getByRole('option', { selected: true })).toHaveCount(0)
+  await input.press('Tab')
+  await record.press('Tab')
+  await expect(menu).toBeHidden()
+  if (isMobile)
+    await expect(page.getByRole('button', { name: 'Tags panel' })).toBeFocused()
+})
+
 test('Tracks Browse filters by a field, selects rows and keeps the filter on reload', async ({
   page,
 }) => {

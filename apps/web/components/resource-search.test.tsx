@@ -703,6 +703,20 @@ test('In library is the default scope; a Show all group in the URL opens with it
   assert.doesNotMatch(html, /still being built/)
 })
 
+test('previous text or scope keeps its rows but loses its count and keyboard highlight', () => {
+  for (const [q, scope] of [
+    ['boats', 'all'],
+    ['paper', 'library'],
+  ]) {
+    const html = page(`q=${q}&libraryScope=${scope}`, (client) => {
+      client.setQueryData(['resource-search', q, scope], response)
+    })
+    assert.match(html, /Paper Lanterns/)
+    assert.match(html, /role="status">Searching…</)
+    assert.doesNotMatch(html, /aria-selected="true"|14 results/)
+  }
+})
+
 test('an empty field has no status and no results to highlight', () => {
   const html = page('')
   assert.match(html, /class="ds-toolbar-count" role="status"><\/span>/)

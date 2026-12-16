@@ -38,6 +38,34 @@ for (const library of ['album', 'film']) {
   })
 }
 
+test('Metadata suggestions dismiss from Record search and still support keyboard selection', async ({
+  page,
+}) => {
+  await page.goto('/jobs/metadata?mediaType=track')
+  const input = page.getByRole('combobox', {
+    name: 'Search and filter library',
+  })
+  const list = page.getByRole('listbox', { name: 'Filter suggestions' })
+  const record = page.getByRole('button', { name: 'Record search' })
+  await expect(record).toBeEnabled()
+  await input.fill('Ines Marlowe')
+  await expect(list.getByText('Artists: Ines Marlowe')).toBeVisible()
+  await expect(page.locator('.browse-menu')).toBeInViewport({ ratio: 1 })
+  await input.press('Tab')
+  await expect(record).toBeFocused()
+  await record.press('Escape')
+  await expect(list).toBeHidden()
+  await input.focus()
+  await input.press('ArrowDown')
+  await expect(list.getByRole('option', { selected: true })).toContainText(
+    'Artists: Ines Marlowe',
+  )
+  await input.press('Enter')
+  await expect(
+    page.getByRole('button', { name: 'Remove Ines Marlowe filter' }),
+  ).toBeVisible()
+})
+
 test('Metadata selection filters tracks by a field, selects rows and keeps the filter on reload', async ({
   page,
 }) => {
