@@ -4,8 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>
-      Accepted, not yet applied: focus, selection and secondary text · Media
-      Manager design library
+      Focus, selection and secondary text · Media Manager design library
     </title>
     <link rel="icon" href="data:," />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -766,7 +765,7 @@
         ":is(.ds-empty-value, .ds-muted, .ds-status[data-status='never'])"
       const CHANGES = [
         [
-          'Focus ring',
+          'Focus ring (part 1 applied)',
           c('.ds-selectbar :focus-visible') +
             NEW(".ds-selectbar .ds-btn[data-variant='primary']"),
           `${CC}:1481`,
@@ -998,14 +997,14 @@
       ]
 
       CK.start({
-        title: 'Accepted, not yet applied: focus, selection and secondary text',
+        title: 'Focus, selection and secondary text',
         lede: 'The accepted look for keyboard focus, selected, pressed and excluded states, secondary text and the smallest type, and the declarations that apply it.',
         sections: [
           {
             id: 'accepted',
             title: 'Accepted',
             body:
-              `<p><b>Accepted and not yet applied.</b> The app and the other pages of this library still show Now.</p>` +
+              `<p><b>Part 1 applied.</b> The selection bar now uses the white focus ring. Parts 2 to 6 are accepted and awaiting implementation.</p>` +
               g.rules([
                 '<b>Focus ring on the dark bar.</b> Inside the selection bar the keyboard focus ring is white (<code>--ds-on-inverse</code>). Everywhere else it stays slate.',
                 '<b>Ink rule.</b> <code>--ds-ink-4</code> is for disabled and decorative marks only. Never, empty values and field hints take <code>--ds-ink-3</code> on white and sunken fills, and <code>--ds-ink-2</code> on the page grey and on selected rows, where muted text also takes <code>--ds-ink-2</code>. The rail label takes <code>--ds-ink-2</code>.',
@@ -1013,7 +1012,7 @@
                 '<b>A 2px bar.</b> A pressed segment, a pressed toggle button and the current phone tab add a 2px slate bar along their bottom edge, as a selected tab’s underline.',
                 '<b>Plus and minus on mode pills.</b> Required pills carry a plus and Excluded pills a minus before the label, the glyphs of the Tags panel’s Require and Exclude buttons, wherever a pill carries a mode. Any has none. Browse filter chips keep their mode word as well.',
                 '<b>12px for actions and values.</b> xs button labels, pill text, counts and job indicator labels move from 11px (<code>--ds-text-xs</code>) to 12px (<code>--ds-text-sm</code>). Column headers, field labels, rail labels, card and row metadata, the +N counter, badges, chart labels and phone tab labels stay 11px. The default pill then has the md pill’s text size and differs from it by height only.',
-                '<b>The frames show the app as it is today</b> apart from the change on this page. Other accepted changes drawn elsewhere in this library are not shown in them.',
+                '<b>Now</b> illustrates the original focus ring on Add to playlist. Tabbing through either example uses the current white ring. The frames omit changes drawn elsewhere in this library.',
               ]) +
               g.sub('Contrast') +
               `<p>Computed in this page from the hex values in <code>tokens.css</code>. No token is added or changed.</p>` +
@@ -1067,9 +1066,9 @@
           },
           {
             id: 'apply',
-            title: 'When this is applied',
+            title: 'Applying parts 2 to 6',
             body: g.rules([
-              '<b>Change every declaration and usage in What changes</b> in <code>tokens.css</code>, <code>components.css</code>, <code>styles/shell.css</code> and the listed components. Find each rule by its selector; line numbers move as the files change. Each part can be applied on its own.',
+              '<b>Apply the remaining declarations and usages in What changes</b> in <code>tokens.css</code>, <code>components.css</code>, <code>styles/shell.css</code> and the listed components. Find each rule by its selector; line numbers move as the files change. Each part can be applied on its own.',
               '<b>Redraw the affected examples</b> on the library pages: Foundations <code>#colour</code>, <code>#type</code> and <code>#layout</code>; Components <code>#button</code>, <code>#pill</code>, <code>#status</code>, <code>#job-indicator</code>, <code>#tabs</code>, <code>#inputs</code>, <code>#filters</code>, <code>#table</code>, <code>#tag-modes</code>, <code>#card</code> and <code>#shell</code>, and their rules text.',
               '<b>Check each state on its real background</b> at desktop and phone widths, by keyboard: Tab and Shift+Tab through a selection and the selection bar, open a panel, dismiss it and return to the trigger. Focus, hover, pressed, selected, excluded, disabled and loading must each be clear without relying on colour alone.',
               '<b>Then delete this page and its link</b> from the library index.',

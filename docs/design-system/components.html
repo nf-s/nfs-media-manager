@@ -478,21 +478,16 @@
         ],
       ]
       const simPhoneNow = `<div class="g-phone-now">${D.artBox({ kind: 'album', seed: 3 })}<div class="ds-row-main"><span class="ds-row-title">Glass Arcade</span><span class="ds-row-by">Halcyon Grid · Kitchen</span></div><span class="ds-actions ds-toolbar-end">${btn('', { icon: 'pause', variant: 'ghost', aria: 'Pause' })}${btn('', { icon: 'next', variant: 'ghost', aria: 'Next' })}</span></div>`
-      const simPhoneTabs = (current) =>
-        `<div class="g-phone-tabs">${[
-          ['disc', 'Albums'],
-          ['music', 'Tracks'],
-          ['user', 'Artists'],
-          ['film', 'Films'],
-          ['more', 'More'],
-        ]
-          .map(
-            ([ic, label]) =>
-              `<span${label === current ? ' aria-current="page"' : ''}>${icon(ic)}${label}</span>`,
-          )
-          .join('')}</div>`
+      const simPhoneTabs = D.tabBar(
+        [
+          ['Browse', 'grid'],
+          ['Playlists', 'listMusic'],
+          ['Imports', 'download'],
+        ],
+        { current: 'Browse' },
+      )
       const simPhone = (o) =>
-        `<div class="g-phone"><div class="ds-inspector-bar">${btn('', { icon: 'chevL', variant: 'ghost', aria: 'Back' })}<div class="ds-crumbs"><b>${D.esc(o.title)}</b></div>${btn('', { icon: 'more', variant: 'ghost', aria: 'More actions' })}</div><div class="g-phone-scroll" data-touch style="padding:var(--ds-5)">${o.body}</div>${simPhoneNow}${simPhoneTabs(o.nav)}</div>`
+        `<div class="g-phone"><div class="ds-inspector-bar">${btn('', { icon: 'chevL', variant: 'ghost', aria: 'Back' })}<div class="ds-crumbs"><b>${D.esc(o.title)}</b></div>${btn('', { icon: 'more', variant: 'ghost', aria: 'More actions' })}</div><div class="g-phone-scroll" data-touch style="padding:var(--ds-5)">${o.body}</div>${simPhoneNow}${simPhoneTabs}</div>`
 
       const viewSection = `<div class="g-stack" style="justify-items:start">${seg(['Compact', 'Standard', 'Roomy'], 1, { label: 'Grid size' })}<span class="ds-label">On cards</span>${D.checkRow('Rating', true)}${D.checkRow('Sorted value', true)}${D.checkRow('Tags', true)}${D.checkRow('Include archived imports', false)}</div>`
 
@@ -2097,7 +2092,6 @@
                         simAlbumHead({ phone: true }) +
                         tabs(SIM_ALBUM_TABS, 1) +
                         similar(SIM_ALBUMS),
-                      nav: 'Albums',
                     }),
                     'Album · Similar',
                   ),
@@ -2108,7 +2102,6 @@
                         simTrackHead({ phone: true }) +
                         tabs(SIM_TRACK_TABS, 1) +
                         similar(SIM_TRACKS),
-                      nav: 'Tracks',
                     }),
                     'Track · Similar',
                   ),

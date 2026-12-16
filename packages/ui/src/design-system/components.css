@@ -754,9 +754,6 @@ a:focus-visible > .ds-logo[data-none] {
 .ds-tabpanel {
   padding-top: var(--ds-5);
 }
-.ds-tabpanel:focus-visible {
-  outline: none;
-}
 /* Tab strip: a row of tabs that may not fit. An edge control is drawn on
    each side that has tabs out of view (data-more-start, data-more-end) and
    scrolls the row that way. The controls are for pointer and touch only:
@@ -1318,7 +1315,10 @@ a:focus-visible > .ds-logo[data-none] {
 .ds-th-resizer:hover,
 .ds-th-resizer:focus-visible {
   background: var(--ds-line);
+}
+.ds-th-resizer:focus-visible {
   outline: 0;
+  box-shadow: inset var(--ds-1) 0 var(--ds-ink-3);
 }
 .ds-cell-id {
   display: flex;
@@ -1482,6 +1482,9 @@ a:focus-visible > .ds-logo[data-none] {
   border-color: var(--ds-surface);
   background: var(--ds-surface);
   color: var(--ds-accent-strong);
+}
+.ds-selectbar :focus-visible {
+  outline-color: var(--ds-on-inverse);
 }
 .ds-selectbar .ds-btn:disabled {
   color: var(--ds-ink-4);

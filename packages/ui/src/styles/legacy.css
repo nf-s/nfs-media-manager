@@ -657,7 +657,7 @@
     animation: inspector-in 0.16s ease-out;
   }
   .media-inspector:focus-visible {
-    outline: none;
+    outline-offset: calc(var(--ds-1) * -1);
   }
   .inspector-backdrop {
     position: fixed;
@@ -1280,9 +1280,6 @@ button.player-track:hover strong,
 .player-popover:has(.device-list) {
   width: 312px;
 }
-.player-popover:focus-visible {
-  outline: none;
-}
 .player-popover-heading {
   display: flex;
   align-items: center;
@@ -1711,7 +1708,8 @@ button.player-track:hover strong,
   .player-row .player-skip {
     display: none;
   }
-  .player-row[data-state='expired'] .player-tools {
+  .player-row[data-state='expired'] .player-tools,
+  .player-row[data-state='prompt'] .player-tools {
     display: flex;
   }
   .player-row .player-toggle.ds-btn {
