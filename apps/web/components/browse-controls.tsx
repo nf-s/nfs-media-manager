@@ -18,6 +18,7 @@ import { Segmented } from '@repo/ui/components/ds/segmented'
 import {
   Pill,
   PillLabel,
+  PillModeGlyph,
   Pills,
   type PillMode,
 } from '@repo/ui/components/ds/pill'
@@ -252,6 +253,7 @@ export function BrowseFilterPill({
   return (
     <Pill mode={mode} asChild>
       <span className="browse-filter-pill">
+        <PillModeGlyph mode={mode} />
         {onActivate ? (
           <button
             {...(destination

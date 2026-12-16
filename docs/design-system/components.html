@@ -554,7 +554,8 @@
                 ]),
               ) +
               g.rules([
-                '<b>Three heights.</b> 24 inside table rows, 28 in toolbars and panels, 32 in forms and detail headers. Icon buttons are square at the same heights.',
+                '<b>Three heights.</b> 24 with 12px labels for xs buttons inside table rows, 28 in toolbars and panels, 32 in forms and detail headers. Icon buttons are square at the same heights.',
+                '<b>Pressed toggles</b> have a 2px slate underline. In the selection bar the underline is white.',
                 '<b>One primary per view.</b> Everything else is default or ghost. Slate fill is not used for anything except the primary action, the play toggle in the dock and the selection bar.',
                 '<b>Danger</b> is for actions that remove or disconnect. Each one asks for confirmation in a popover anchored to the button.',
                 '<b>Fixed wording.</b> Retry, Refresh, Cancel, Close and Open page keep the same label, icon and size wherever they appear.',
@@ -889,7 +890,8 @@
                 ]),
               ) +
               g.rules([
-                '<b>One shape.</b> Fully rounded, 20px in rows and cards, 24px in detail sections and filter rails.',
+                '<b>One shape.</b> Fully rounded, 20px by default and 24px at md. Pills and counts use 12px text. The +N label stays 11px.',
+                '<b>Filter mode.</b> Place a plus before Required values and a minus before Excluded values. Any has no mark. Inside a slotted pill, put <code>PillModeGlyph</code> before the label.',
                 '<b>A pill is never cut off.</b> A row of pills shows the ones that fit and a <code>+N</code> count. The full set is in the detail panel.',
                 '<b>Clicking a tag filters</b> the current library by it, everywhere.',
                 '<b>Tag names are in title case</b> whatever case their source used: Indie Rock, Based on Novel or Book, UK Garage. One formatter writes them; the stored name and the filter value are not changed.',
@@ -955,6 +957,7 @@
                 ]),
               ) +
               g.rules([
+                '<b>Never</b> uses ink-3 for its dash and label. In a selected row the label uses ink-2.',
                 '<b>One vocabulary</b> for jobs, imports, syncs, provider queues and metadata freshness: Queued, Running, Waiting, Done, Failed, Cancelled, Paused, Never.',
                 '<b>Colour means state.</b> Amber is in progress or needs attention, red is failed, slate is fine. Nothing is green.',
                 '<b>Waiting always says why</b> or until when: a provider cooldown, a rate limit, missing credentials.',
@@ -1025,6 +1028,7 @@
               ) +
               g.rules([
                 '<b>The only way a job’s state is shown.</b> Wherever an item, an action or a page shows a background job, sync or batch, it shows this indicator, and nothing else repeats the state: no phase on the button, no Status beside it, no link text such as View job or Open job.',
+                '<b>Job labels and counts</b> use 12px text.',
                 '<b>Eight states,</b> in the Status vocabulary: Queued, Running, Waiting, Done, Failed, Cancelled, Paused, Never. Waiting says until when (Until 14:20), and its reason goes in the tooltip. Never has no job, so it draws the box without the chevron and cannot be opened.',
                 '<b>Clicking opens the job</b> in the job details inspector, from any place. A batch opens Jobs filtered to the batch. Outside a table with a Progress column it adds its progress (9 of 12); a finished batch with failures says how many (2 failed).',
                 '<b>The button that started the job</b> keeps its own label, size and position. It is disabled while the job is queued, running or waiting, and the indicator sits beside it on the same line. Button feedback stays for actions that are not jobs.',
@@ -1060,7 +1064,7 @@
               ) +
               g.rules([
                 '<b>Tabs</b> move between panels of one item or page. They are underlined, in details and on provider pages alike.',
-                '<b>Segmented controls</b> change how the current panel is shown: view, range, grid size, or the source of a track’s Similar list. They never navigate. Pass <code>wrap</code> for text choices that may exceed the available field width.',
+                '<b>The pressed segment</b> has a raised white fill and a 2px slate underline. Segmented controls change how the current panel is shown: view, range, grid size, or the source of a track’s Similar list. They never navigate. Pass <code>wrap</code> for text choices that may exceed the available field width.',
               ]) +
               g.note(
                 'Replaces',
@@ -1148,6 +1152,10 @@
                     'input',
                   ),
                   g.item(
+                    '<input class="ds-input" placeholder="Album or artist" aria-label="Album or artist" />',
+                    'field hint · ink-3',
+                  ),
+                  g.item(
                     '<label class="ds-checkrow"><input type="checkbox" class="ds-check" checked /> Only missing</label>',
                     'checkbox',
                   ),
@@ -1181,7 +1189,10 @@
                     short: true,
                   }) +
                     D.filterLine({
-                      filters: ['Dream Pop', '2012–2025'],
+                      filters: [
+                        ['Any · Tags: Dream Pop', 'any'],
+                        ['Required · Tags: Electronic', 'required'],
+                      ],
                       count: '6 of 14 albums',
                       link: 'Show in Albums',
                     }),
@@ -1312,7 +1323,10 @@
               g.spec(
                 `<div class="g-stack">${fixed(
                   D.filterLine({
-                    filters: ['Dream Pop', '2012–2025'],
+                    filters: [
+                      ['Any · Tags: Dream Pop', 'any'],
+                      ['Required · Tags: Electronic', 'required'],
+                    ],
                     count: '6 of 14 albums',
                     link: 'Show in Albums',
                   }),
@@ -1326,6 +1340,7 @@
                 '<b>The drawer</b> is titled Filters and view. Its sections are, in order: View, Columns (Table view only), then the active filters, Tag location (Tracks and Albums), Ranges, Listening and the rest.',
                 '<b>View</b> starts with Grid size (Compact, Standard, Roomy) while the Grid view is on, then the list’s own view options: what cards show, Include archived imports, Group recordings. Grid size is saved per library and kept in the URL. Every screen starts at Standard.',
                 '<b>The filter line</b> sits under the toolbar of a Browse list inside a detail: an artist’s Albums and Tracks, a person’s Films, a channel’s or show’s items. It holds the active filters as removable pills and Clear all, then, at the right, the count and the link to the same result in Browse (Show in Albums, Show in Tracks). It is there even when no filter is on.',
+                '<b>Active filter pills</b> keep the mode word beside the plus or minus. Any has no mark. In the scrolling phone row, keep the full labels and let the row scroll past the saved view controls.',
                 '<b>Other lists inside a detail</b> that have only a count, such as a playlist’s tracks, keep the count in the toolbar, use the short button and have no filter line.',
               ]),
           },
@@ -1341,7 +1356,7 @@
                         D.filtersDrawer([
                           [
                             'Active filters',
-                            `<span class="ds-pills" data-wrap>${D.pill('Deep Current', { mode: 'required', remove: true })}</span>`,
+                            `<span class="ds-pills" data-wrap>${D.pill('Required · Tags: Deep Current', { mode: 'required', remove: true })}</span>`,
                           ],
                           [
                             'Tag location',
@@ -1432,11 +1447,11 @@
                       'data-state': i === 4 ? 'hover' : undefined,
                     }),
                   },
-                )}</div><div class="ds-selectbar"><span><b>2 selected</b> <span class="ds-muted">of 128</span></span><span class="ds-actions ds-toolbar-end">${btn('Add to playlist')}${btn('Refresh metadata', { variant: 'primary' })}${btn('', { icon: 'x', aria: 'Clear selection' })}</span></div>`,
+                )}</div><div class="ds-selectbar">${btn('2 selected', { title: 'Inspect selected rows and IDs' })}${btn('Select range', { title: 'Choose the other end of the range' })}<span class="ds-actions ds-toolbar-end">${btn('Add to playlist')}${btn('Refresh metadata', { variant: 'primary' })}${btn('', { icon: 'x', aria: 'Clear selection' })}</span></div>`,
                 { flush: true },
               ) +
               g.spec(
-                `<div class="g-stack"><div class="ds-selectbar"><span><b>40 selected</b> <span class="ds-muted">of 128</span></span>${btn('Select all 128 matching', { cls: 'ds-selectbar-offer' })}<span class="ds-actions ds-toolbar-end">${btn('Add to playlist', { end: 'chevD' })}${btn('Merge', { variant: 'primary' })}${btn('', { icon: 'x', aria: 'Clear selection' })}</span></div><div class="ds-selectbar"><span><b>127 selected</b> <span class="ds-muted">of 128</span></span><span class="ds-actions ds-toolbar-end">${btn('Add to playlist', { end: 'chevD' })}${btn('Merge', { variant: 'primary', disabled: true, title: 'Merge needs ticked rows. Clear the selection and tick the rows to merge.' })}${btn('', { icon: 'x', aria: 'Clear selection' })}</span></div><div class="ds-selectbar"><span><b>2 selected</b> <span class="ds-muted">of 128</span></span><span class="ds-actions ds-toolbar-end">${btn('Merge', { variant: 'primary' })}${btn('', { icon: 'x', aria: 'Clear selection' })}</span></div><div class="ds-selectbar"><span class="ds-selectbar-result" role="status">${D.icon('check', { size: 'sm' })}<span>Merged “Nite Drive” into “Night Drive”</span></span><span class="ds-actions ds-toolbar-end">${btn('Undo')}${btn('', { icon: 'x', aria: 'Dismiss' })}</span></div><div class="ds-selectbar"><span class="ds-selectbar-result" role="status">${D.icon('history', { size: 'sm' })}<span>Undone: Merged “Nite Drive” into “Night Drive”</span></span><span class="ds-actions ds-toolbar-end">${btn('Redo')}${btn('', { icon: 'x', aria: 'Dismiss' })}</span></div></div>`,
+                `<div class="g-stack"><div class="ds-selection-footer"><div class="ds-selectbar">${btn('2 selected', { title: 'Inspect selected rows and IDs' })}${btn('Cancel range', { pressed: true, title: 'Choose the other end of the range' })}<span class="ds-actions ds-selection-actions">${btn('Scrape…', { icon: 'refresh' })}${btn('Add to playlist')}${btn('Merge', { variant: 'primary' })}${btn('', { icon: 'x', aria: 'Clear selection', title: 'Clear selection' })}</span></div></div><div class="ds-selectbar"><span><b>40 selected</b> <span class="ds-muted">of 128</span></span>${btn('Select all 128 matching', { cls: 'ds-selectbar-offer' })}<span class="ds-actions ds-toolbar-end">${btn('Add to playlist', { end: 'chevD' })}${btn('Merge', { variant: 'primary' })}${btn('', { icon: 'x', aria: 'Clear selection' })}</span></div><div class="ds-selectbar"><span><b>127 selected</b> <span class="ds-muted">of 128</span></span><span class="ds-actions ds-toolbar-end">${btn('Add to playlist', { end: 'chevD' })}${btn('Merge', { variant: 'primary', disabled: true, title: 'Merge needs ticked rows. Clear the selection and tick the rows to merge.' })}${btn('', { icon: 'x', aria: 'Clear selection' })}</span></div><div class="ds-selectbar"><span><b>2 selected</b> <span class="ds-muted">of 128</span></span><span class="ds-actions ds-toolbar-end">${btn('Merge', { variant: 'primary' })}${btn('', { icon: 'x', aria: 'Clear selection' })}</span></div><div class="ds-selectbar"><span class="ds-selectbar-result" role="status">${D.icon('check', { size: 'sm' })}<span>Merged “Nite Drive” into “Night Drive”</span></span><span class="ds-actions ds-toolbar-end">${btn('Undo')}${btn('', { icon: 'x', aria: 'Dismiss' })}</span></div><div class="ds-selectbar"><span class="ds-selectbar-result" role="status">${D.icon('history', { size: 'sm' })}<span>Undone: Merged “Nite Drive” into “Night Drive”</span></span><span class="ds-actions ds-toolbar-end">${btn('Redo')}${btn('', { icon: 'x', aria: 'Dismiss' })}</span></div></div>`,
                 { flush: true },
               ) +
               g.spec(
@@ -1669,10 +1684,11 @@
                 '<b>Child rows nest to any depth.</b> Each level indents the first cell by one more step (<code>TableRow depth</code>; <code>child</code> is depth 1). A row that has child rows carries a ghost icon button with a chevron before its title that shows or hides them; a row without children keeps an empty space of the same width so titles line up.',
                 '<b>Grouped tracks</b> open their versions as part rows in a table, from the chevron before the thumbnail. In List and Grid the release versions button follows the title link.',
                 "<b>Inside another item</b> the table drops the columns that the parent already answers: no Album or Artist column in an album's track list.",
+                '<b>Selected table and list rows</b> have a slate left edge and a selected fill. Muted text, empty values and Never use ink-2 on this fill.',
                 '<b>Selection</b> shows the one inverse bar, attached to the bottom of the table, with the count on the left and actions on the right. The bar appears with a selection or a result to report and is hidden otherwise. An import preview keeps it, reading <code>0 selected of 128</code>, because choosing rows is the task.',
-                'Disabled buttons in the selection bar use a muted label with transparent fill and outline. Keep the reason in the button’s title.',
+                'Keyboard focus has a white ring throughout the selection bar, including around the primary button. Disabled buttons in the selection bar use a muted label with transparent fill and outline. Keep the reason in the button’s title.',
                 '<b>Select all matching</b> selects the whole result of a server-backed list, rows not loaded yet included. It is a link-style button after the toolbar count, titled with the number (<code>Select all 128 tracks that match, including rows not loaded yet</code>), shown while the result is not wholly selected. Rows show ticked as they load and unticking one leaves it out; the bar reads <code>127 selected of 128</code>. The header checkbox names its scope: <code>Select loaded tracks</code>, or <code>Select all matching tracks</code> while the whole result is selected, when unticking it clears the selection. Once every loaded row is ticked by hand and more match, the bar offers <code>Select all 128 matching</code> after the count (<code>ds-selectbar-offer</code>), which phones leave out because the toolbar keeps the link. An action that needs ticked rows, such as Merge, is disabled with its reason as the title.',
-                '<b>Browse range selection</b> shows the selected count and actions below the scroll area after a row is selected (<code>BrowseSelectionFooter</code>). The header checkbox says <b>Select visible rows</b>. Shift-click extends from the last ticked row across unloaded pages. On touch, <b>Select range</b> lets the user scroll and tap the other end. Clearing the selection restores the table space. Changing the filter, sort or view resets the range. The bar wraps on phone widths.',
+                '<b>Browse range selection</b> shows the selected count and actions below the scroll area after a row is selected (<code>BrowseSelectionFooter</code>). The header checkbox says <b>Select visible rows</b>. Shift-click extends from the last ticked row across unloaded pages. <b>Select range</b> changes to <b>Cancel range</b> with a white 2px underline until the user selects the other end or cancels. Clearing the selection restores the table space. Changing the filter, sort or view resets the range. The bar wraps on phone widths.',
                 '<b>Ratings tables</b> follow the shared table rule. On narrow and touch-first screens, selection, artwork and title scroll sideways with the other columns in both orientations. <code>TableSelectionPosition</code> shows visible rows and <b>Go to row</b> before and during selection. The dialog takes a one-based row number and focuses that row’s checkbox without changing the selection.',
                 '<b>Browse selection evidence.</b> Open the selected count to inspect the record names and IDs in pages of twelve. Scrape and Sync open source choices with eligible counts. Each count opens the IDs for that source. The queue button names the number of requests, and the result can be opened to inspect affected IDs.',
                 '<b>A change made from the bar reports itself there.</b> When the selection is gone the bar holds one line saying what changed (<code>TableSelectionResult</code>, <code>ds-selectbar-result</code>), then Undo and Dismiss. After Undo the line starts with <code>Undone:</code> and the button is Redo. Undo and Redo are disabled, with the reason as their title, when a later change stands in the way. The line stays on one line at every width, phones included: the text is cut with an ellipsis and the buttons keep their place, never pushed out or onto a second line.',
@@ -1852,7 +1868,7 @@
               ) +
               g.rules([
                 '<b>Plus always means Require and minus always means Exclude.</b> They are a pair, plus first, at the end of a tag’s identity cell (<code>TagModeButtons</code>, <code>ds-tag-modes</code>): ghost extra-small icon buttons named <code>Require Techno</code> and <code>Exclude Techno</code>. One never appears without the other.',
-                '<b>A pressed button shows the tag’s current mode</b> (<code>aria-pressed</code>). Pressing the other one switches the mode; pressing a pressed button removes the filter.',
+                'The tag pill repeats the plus or minus before its label. <b>A pressed button shows the tag’s current mode</b> (<code>aria-pressed</code>). Pressing the other one switches the mode; pressing a pressed button removes the filter.',
                 '<b>The tag’s name adds it as Any.</b> A tag in the filter shows as its chip in the colour of its mode, and the chip removes it. No button returns a tag to Any: remove it, then choose the name.',
                 '<b>Where:</b> rows that build a Tags filter one tag at a time, such as the Tags panel. Rows that are not one tag, such as With tags and Outside the hierarchy, have neither.',
               ]),
@@ -1926,6 +1942,7 @@
               ) +
               g.spec(g.flow(D.badgeCards(), { top: true })) +
               g.rules([
+                '<b>A selected card</b> has a selected fill extending 6px around it with a 2px slate left edge. Focus has its own ring. Where artwork and title open the same item, Tab focuses the title and the ring surrounds the title. When the artwork link has visible focus, the ring surrounds the artwork.',
                 '<b>Artwork is left clean.</b> Nothing sits on it at rest. The play pair appears on hover; one small badge is allowed, such as a video’s duration or a film’s Needs ID.',
                 '<b>On artwork that carries a badge</b> the group sits above the badge; it never covers it, and on short artwork the gap closes before the group leaves the artwork.',
                 '<b>Text under the artwork:</b> title, creator, then one meta line with the year on the left and one value on the right. That value is the headline rating by default, or whatever the grid is sorted by.',
@@ -2942,7 +2959,7 @@
                 [
                   'Filters: Save as smart playlist',
                   D.railView({
-                    chips: [['Ambient', 'any']],
+                    chips: [['Any · Tags: Ambient', 'any']],
                     actions: btn('Save as smart playlist', {
                       size: 'xs',
                       icon: 'listMusic',
@@ -2953,7 +2970,7 @@
                   'Open smart playlist',
                   D.railView({
                     name: 'Ambient',
-                    chips: [['Ambient', 'any']],
+                    chips: [['Any · Tags: Ambient', 'any']],
                     actions: btn('Close', { size: 'xs', variant: 'ghost' }),
                   }),
                 ],
@@ -2963,8 +2980,8 @@
                     name: 'Ambient',
                     changed: true,
                     chips: [
-                      ['Ambient', 'any'],
-                      ['Indie Folk', 'any'],
+                      ['Any · Tags: Ambient', 'any'],
+                      ['Any · Tags: Indie Folk', 'any'],
                     ],
                     actions: `${btn('Update', { size: 'xs', variant: 'primary' })}${btn('Save as new', { size: 'xs' })}${btn('Close', { size: 'xs', variant: 'ghost' })}`,
                   }),
@@ -2987,9 +3004,9 @@
                 "<b>Rail.</b> Each library's items end with one <b>System</b> item, the same in every library. It carries the job activity count when something is running, waiting or failed, so that state is visible from every page. On a phone the count leaves the tab: Activity is its own 40px square button beside System, holding the count (<code>ds-nav-activity</code>), and opens Activity above the tab bar; the whole System tab opens System. With nothing running, waiting or failed there is no count and no button, and System is one tab. The tabs give up the button's width between them.",
                 '<b>Section navigation</b> (<code>SectionSidebar</code>) sits in the rail under the main navigation as second-level items, and above the page as tabs on a phone. On a System page the System tabs follow System: Jobs, Providers, Metadata, Matches, History, Tags. Providers counts the providers that need a look. A section inside another, such as Tags, puts its own items under a rail label with its name, and a second tab row on a phone.',
                 '<b>Second-level pages.</b> A page that belongs under another, such as Ratings under Browse in Films and Albums, follows it as a level-2 item (<code>data-level="2"</code>): 28px high, regular weight and no icon. The icon keeps its room, so the label lines up with its parent’s. It is current on its own page, and its parent is then not current.',
-                '<b>On a phone</b> the bottom tab bar lists no second-level items. On Albums and Films Browse and Ratings a <b>Page</b> select sits beside the library select and switches between them. A Page select with one option is not drawn, so Tracks has none and its Library select takes the room.',
+                '<b>On a phone</b> the bottom tab bar marks the current item with a 2px slate underline and lists no second-level items. On Albums and Films Browse and Ratings a <b>Page</b> select sits beside the library select and switches between them. A Page select with one option is not drawn, so Tracks has none and its Library select takes the room.',
                 '<b>Rail foot.</b> Refresh, then Show player while playback is not connected and its prompt was dismissed, then User, which opens the User page in the drawer. On a phone the same controls end the top row with their labels hidden, after the Library and Page selects. <b>Sign out</b> is not in the rail or the top row: it is the last action in the User page head, after API documentation, at every width (see <a class="g-link" href="screens-ops.html#user">User</a>).',
-                '<b>The view in the rail.</b> Browse puts its active filters under <b>Filters</b>, then the actions on the view (<code>RailActions</code>, <code>ds-rail-actions</code>, extra-small buttons): <b>Save as smart playlist</b> while the view has a search or a filter, range or listening condition.',
+                '<b>The view in the rail.</b> Rail labels use ink-2 on page grey. Browse puts its active filters under <b>Filters</b>, then the actions on the view (<code>RailActions</code>, <code>ds-rail-actions</code>, extra-small buttons): <b>Save as smart playlist</b> while the view has a search or a filter, range or listening condition.',
                 '<b>An open smart playlist</b> is headed <b>Smart playlist</b> with its name above the filters (<code>RailView</code> and <code>ViewName</code>: <code>ds-rail-view</code>, <code>ds-view-name</code>), cut with an ellipsis. While the view differs from the saved one the name is followed by “Changed” in the muted colour and the actions are <b>Update</b> (primary) and <b>Save as new</b>; <b>Close</b>, a ghost button, always ends them and clears the view.',
                 '<b>On a phone</b> the name, the filters and the same buttons share the filter row above the results. The name and buttons come first; the filters follow in one line that scrolls sideways to the screen edge (<code>bi-filter-row</code> inside <code>bi-filter-bar</code>), so a chip that does not fit is cut by the edge, not by a button. Filters → Active filters lists them all.',
                 '<b>Dock.</b> Messages about playback belong in the dock beside the device button. The floating banner above the dock, which covers the last row of every list, goes away.',
@@ -3017,7 +3034,7 @@
                         meta: rowMeta(a),
                       }),
                   ).join('')}</div></div>`,
-                )}<div class="ds-selectbar"><span><b>2 selected</b> <span class="ds-muted">of 96</span></span><span class="ds-actions ds-toolbar-end">${btn('Add to playlist')}${btn('', { icon: 'x', aria: 'Clear selection' })}</span></div></div><div class="g-cap">The pane beside List; the selection bar spans both sides</div>`,
+                )}<div class="ds-selectbar">${btn('2 selected', { title: 'Inspect selected rows and IDs' })}${btn('Cancel range', { pressed: true, title: 'Choose the other end of the range' })}<span class="ds-actions ds-toolbar-end">${btn('Add to playlist')}${btn('', { icon: 'x', aria: 'Clear selection' })}</span></div></div><div class="g-cap">The pane beside List; the selection bar spans both sides</div>`,
                 { flush: true },
               ) +
               g.spec(

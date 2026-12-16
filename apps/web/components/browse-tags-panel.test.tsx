@@ -168,7 +168,7 @@ test('rows: summaries, the tree, the filter chip and the loose group', () => {
   // Jazz is excluded: its chip, minus pressed, and a dash for none.
   assert.match(
     html,
-    /<button type="button" title="Remove this filter" class="ds-pill" data-mode="exclude" data-size="md"><span class="ds-pill-label">Jazz<\/span>/,
+    /<button type="button" title="Remove this filter" class="ds-pill" data-mode="exclude" data-size="md"><svg[^>]*class="lucide lucide-minus ds-i"[^>]*aria-hidden="true"[^>]*>.*?<\/svg><span class="ds-pill-label">Jazz<\/span>/,
   )
   assert.match(html, /aria-pressed="true" aria-label="Exclude Jazz"/)
   assert.match(html, /<span class="ds-muted browse-tags-none">—<\/span>/)

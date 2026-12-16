@@ -4,7 +4,13 @@ import { Fragment } from 'react'
 import { sameBrowseFilter, type BrowseFilter } from '@repo/schemas/browse'
 import type { AlbumDetail, FilmDetail } from '@repo/schemas/media'
 import type { MediaScope } from '@/utils/media-scope'
-import { EmptyValue, Pill, PillLabel, Pills } from '@repo/ui/components/ds/pill'
+import {
+  EmptyValue,
+  Pill,
+  PillLabel,
+  PillModeGlyph,
+  Pills,
+} from '@repo/ui/components/ds/pill'
 import { browseFilterHref } from '@/utils/browse-items'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import { DetailLink } from './detail-link'
@@ -55,6 +61,7 @@ export function CollectionLinks({
                 id={id}
                 title={`Open ${name}`}
               >
+                <PillModeGlyph mode={mode} />
                 <PillLabel>{name}</PillLabel>
               </DetailLink>
             </Pill>

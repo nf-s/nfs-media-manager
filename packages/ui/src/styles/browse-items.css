@@ -64,6 +64,9 @@
 .bi-filter-row > * {
   flex-shrink: 0;
 }
+.bi-filter-row > .ds-pill {
+  max-width: none;
+}
 /* With an open view's name and actions, those stay put beside the line. The
    line drops below them only when they leave it too little room. */
 .bi-filter-bar {

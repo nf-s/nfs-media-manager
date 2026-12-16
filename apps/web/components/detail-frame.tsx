@@ -6,7 +6,12 @@ import { ArrowLeft, ExternalLink } from 'lucide-react'
 import type { BrowseFilter } from '@repo/schemas/browse'
 import { Art, ArtFallback, type ArtRatio } from '@repo/ui/components/ds/artwork'
 import type { StatItem } from '@repo/ui/components/ds/facts'
-import { Count, Pill, PillLabel } from '@repo/ui/components/ds/pill'
+import {
+  Count,
+  Pill,
+  PillLabel,
+  PillModeGlyph,
+} from '@repo/ui/components/ds/pill'
 import { Button } from '@repo/ui/components/ui/button'
 import { Tabs, TabsList, TabsTrigger } from '@repo/ui/components/ui/tabs'
 import { formatCount } from '@repo/ui/lib/format'
@@ -203,9 +208,16 @@ export function FilterPill({
   action?: ReactNode
 }) {
   const className = action ? 'browse-pill-action' : undefined
+  const glyph = <PillModeGlyph mode={mode} />
+  const content = (
+    <>
+      {!action && glyph}
+      <PillLabel>{label}</PillLabel>
+    </>
+  )
   const value = href ? (
     <Link href={href} title={title} prefetch={false} className={className}>
-      <PillLabel>{label}</PillLabel>
+      {content}
     </Link>
   ) : (
     <button
@@ -217,13 +229,14 @@ export function FilterPill({
       onClick={onClick}
       className={className}
     >
-      <PillLabel>{label}</PillLabel>
+      {content}
     </button>
   )
   return (
     <Pill asChild size="md" mode={mode}>
       {action ? (
         <span className="browse-filter-pill">
+          {glyph}
           {value}
           {action}
         </span>

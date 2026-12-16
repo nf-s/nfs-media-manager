@@ -25,7 +25,7 @@
   --ds-ink: #14171c; /* primary text */
   --ds-ink-2: #4a5261; /* secondary text */
   --ds-ink-3: #667080; /* labels, metadata, placeholder icons */
-  --ds-ink-4: #98a1b0; /* disabled, empty values */
+  --ds-ink-4: #98a1b0; /* disabled, decorative marks */
 
   /* Accent: slate. Used for the one primary action, focus and selection */
   --ds-accent: #334155;

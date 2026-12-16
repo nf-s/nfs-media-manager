@@ -243,6 +243,9 @@
     })
   }
 
+  const modeGlyph = (mode) =>
+    mode === 'required' ? icon('plus') : mode === 'exclude' ? icon('minus') : ''
+
   /* o.opens: the accessible name of the evidence the whole pill opens
      ('Sources for Quiet Machinery'). The pill is then one button with the
      layers mark after its label and a 40px pressable area on a phone. */
@@ -250,7 +253,7 @@
     if (o.opens)
       return `<button type="button" class="ds-pill" data-hit="touch"${attrs({ 'data-size': o.size, 'aria-expanded': 'false', 'aria-label': o.opens, title: o.opens })}><span class="ds-pill-label">${esc(label)}</span>${icon('layers')}</button>`
     const tagName = o.static ? 'span' : 'a'
-    return `<${tagName} class="ds-pill"${attrs({ href: o.static ? undefined : '#', 'data-mode': o.mode, 'data-tone': o.tone, 'data-size': o.size })}>${o.icon ? icon(o.icon) : ''}<span class="ds-pill-label">${esc(label)}</span>${o.remove ? icon('x') : ''}${o.sources ? icon('layers') : ''}</${tagName}>`
+    return `<${tagName} class="ds-pill"${attrs({ href: o.static ? undefined : '#', 'data-mode': o.mode, 'data-tone': o.tone, 'data-size': o.size })}>${o.icon ? icon(o.icon) : modeGlyph(o.mode)}<span class="ds-pill-label">${esc(label)}</span>${o.remove ? icon('x') : ''}${o.sources ? icon('layers') : ''}</${tagName}>`
   }
 
   /* Tag names show in title case, as the app's formatTagName writes them */
@@ -506,7 +509,7 @@
      and Clear all, then the count and the link to the same result in Browse. */
   function filterLine(o = {}) {
     const active = o.filters && o.filters.length
-    return `<div class="ds-filterline">${active ? `${o.filters.map((label) => pill(label, { remove: true })).join('')}${btn('Clear all', { variant: 'link', size: 'xs' })}` : ''}${o.count ? `<span class="ds-toolbar-count">${esc(o.count)}</span>` : ''}${o.link ? btn(o.link, { variant: 'link' }) : ''}</div>`
+    return `<div class="ds-filterline">${active ? `${o.filters.map((filter) => (Array.isArray(filter) ? pill(filter[0], { mode: filter[1], remove: true }) : pill(filter, { remove: true }))).join('')}${btn('Clear all', { variant: 'link', size: 'xs' })}` : ''}${o.count ? `<span class="ds-toolbar-count">${esc(o.count)}</span>` : ''}${o.link ? btn(o.link, { variant: 'link' }) : ''}</div>`
   }
 
   /* Browse toolbar. Order: actions, search, sort, direction, view, library
@@ -783,7 +786,7 @@
         r.kind === 'outside'
           ? `<span class="ds-cell-title">${esc(r.name)}</span>`
           : r.mode
-            ? `<button type="button" class="ds-pill" data-mode="${r.mode}" title="Remove this filter"><span class="ds-pill-label">${esc(r.name)}</span>${icon('x')}</button>`
+            ? `<button type="button" class="ds-pill" data-mode="${r.mode}" data-size="md" title="Remove this filter">${modeGlyph(r.mode)}<span class="ds-pill-label">${esc(r.name)}</span>${icon('x')}</button>`
             : `<button type="button" class="ds-cell-title g-tag-name" title="Match any: show ${plural} with ${esc(r.name)}">${esc(r.name)}</button>`
       const subtags = r.subtags
         ? `<span class="ds-muted ds-num" title="${r.subtags} subtags in these results">${r.subtags}</span>`
@@ -1226,7 +1229,7 @@
     const tab = ([label, ic]) =>
       navItem({ label, icon: ic, current: label === o.current }).replace(
         '<a class="ds-nav-item"',
-        `<a class="ds-nav-item" style="${TAB_STYLE}${label === o.current ? ';background:var(--ds-chip);box-shadow:none' : ''}"`,
+        `<a class="ds-nav-item" style="${TAB_STYLE}${label === o.current ? ';background:var(--ds-chip);box-shadow:inset 0 calc(var(--ds-1) * -1) 0 var(--ds-accent)' : ''}"`,
       )
     const system = tab(['System', 'activity']).replace(
       'flex:1 0 auto',

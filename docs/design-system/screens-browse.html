@@ -121,9 +121,9 @@
         library: 'Albums',
         nav: D.libraryNav('Browse'),
         chips: [
-          ['Dream Pop', 'any'],
-          ['Ambient', 'any'],
-          ['2012–2025', 'required'],
+          ['Any · Tags: Dream Pop', 'any'],
+          ['Any · Tags: Ambient', 'any'],
+          ['Required · Year: 2012–2025', 'required'],
         ],
         main:
           D.toolbar({
@@ -204,9 +204,9 @@
         library: 'Albums',
         nav: D.libraryNav('Browse'),
         chips: [
-          ['Ambient', 'any'],
-          ['Jazz', 'any'],
-          ['Post-Punk', 'exclude'],
+          ['Any · Tags: Ambient', 'any'],
+          ['Any · Tags: Jazz', 'any'],
+          ['Excluded · Tags: Post-Punk', 'exclude'],
         ],
         main:
           D.toolbar({
@@ -324,7 +324,7 @@
               g.rules([
                 '<b>Grid spacing:</b> 16px between columns, 20px between rows, 12px panel gutter on both sides. Columns fill the width; the last column is never tight against the edge.',
                 '<b>The last row is never covered.</b> Playback messages live in the dock, and the scroll area ends above it.',
-                '<b>Active filters</b> stay in the rail as removable pills, coloured by mode: any, required, excluded.',
+                '<b>Active filters</b> stay in the rail as removable pills. Keep the mode word and add a plus for Required or a minus for Excluded. Any has no mark.',
                 '<b>Count</b> reads <code>12 of 128 albums</code> when filtered.',
                 '<b>Grid size</b> (Compact, Standard, Roomy) is the first control of the View section in the Filters drawer while Grid is shown, on every Browse page and in every grid inside a detail; it is not in the toolbar. It is saved per library and kept in the URL. Every screen starts at Standard.',
                 '<b>Default views:</b> Albums, Films and Subscriptions start in Grid, Tracks in Table and Artists in List. Inside details, album and film lists start in Grid and track lists in Table.',

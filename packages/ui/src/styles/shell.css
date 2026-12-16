@@ -191,7 +191,6 @@
   }
   .shell-nav .ds-nav-item[aria-current] {
     background: var(--ds-chip);
-    box-shadow: none;
   }
   /* Activity has its own button beside System. Other counts stay by their icon. */
   .shell-nav-row > .ds-nav-item {

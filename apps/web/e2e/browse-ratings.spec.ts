@@ -639,6 +639,39 @@ test('Tracks has no Ratings link or Page select', async ({ page }) => {
   await expect(pageSelect(page)).toHaveCount(0)
 })
 
+function phoneNavigationLabels(page: Page) {
+  return page
+    .locator('select[aria-label="Library"], select[aria-label="Page"]')
+    .evaluateAll((elements) => {
+      const context = document.createElement('canvas').getContext('2d')
+      if (!context) throw new Error('Canvas unavailable')
+      return elements.map((element) => {
+        const style = getComputedStyle(element)
+        if (!(element instanceof HTMLSelectElement))
+          throw new Error('Phone navigation select missing')
+        context.font = [
+          style.fontStyle,
+          style.fontWeight,
+          style.fontSize,
+          style.fontFamily,
+        ].join(' ')
+        const available =
+          element.clientWidth -
+          parseFloat(style.paddingLeft) -
+          parseFloat(style.paddingRight)
+        const needed = context.measureText(
+          element.selectedOptions[0]?.text ?? '',
+        ).width
+        return {
+          name: element.getAttribute('aria-label'),
+          available,
+          needed,
+          overflow: document.documentElement.scrollWidth - window.innerWidth,
+        }
+      })
+    })
+}
+
 test('the results start right under the header', async ({ page }, info) => {
   test.setTimeout(120_000)
   const failures = watchFailures(page)
@@ -687,37 +720,7 @@ test('the results start right under the header', async ({ page }, info) => {
       )
       if (width !== 320) expect.soft(top, path).toBeLessThanOrEqual(limit)
       if (!phone) continue
-      const labels = await page
-        .locator('select[aria-label="Library"], select[aria-label="Page"]')
-        .evaluateAll((elements) => {
-          const context = document.createElement('canvas').getContext('2d')
-          if (!context) throw new Error('Canvas unavailable')
-          return elements.map((element) => {
-            const style = getComputedStyle(element)
-            if (!(element instanceof HTMLSelectElement))
-              throw new Error('Phone navigation select missing')
-            context.font = [
-              style.fontStyle,
-              style.fontWeight,
-              style.fontSize,
-              style.fontFamily,
-            ].join(' ')
-            const available =
-              element.clientWidth -
-              parseFloat(style.paddingLeft) -
-              parseFloat(style.paddingRight)
-            const needed = context.measureText(
-              element.selectedOptions[0]?.text ?? '',
-            ).width
-            return {
-              name: element.getAttribute('aria-label'),
-              available,
-              needed,
-              overflow:
-                document.documentElement.scrollWidth - window.innerWidth,
-            }
-          })
-        })
+      const labels = await phoneNavigationLabels(page)
       expect
         .soft(labels.map(({ name }) => name))
         .toEqual(path === '/tracks' ? ['Library'] : ['Library', 'Page'])
@@ -742,8 +745,15 @@ test('the results start right under the header', async ({ page }, info) => {
 test('the album count stays beside the controls above the first phone cover', async ({
   page,
   isMobile,
-}) => {
+}, info) => {
   test.skip(!isMobile, 'Phone grid layout')
+  page.on('console', (message) => {
+    if (message.type() === 'warning')
+      info.annotations.push({
+        type: 'Console warning',
+        description: message.text(),
+      })
+  })
   const failures = watchFailures(page)
   await page.goto('/albums')
   const dismiss = page
@@ -773,6 +783,20 @@ test('the album count stays beside the controls above the first phone cover', as
           { message: `First cover at ${width}px, prompt ${prompt}` },
         )
         .toEqual([166, Math.round((width - 40) / 2)])
+      const labels = await phoneNavigationLabels(page)
+      expect(labels.map(({ name }) => name)).toEqual(['Library', 'Page'])
+      for (const label of labels) {
+        expect(label.overflow).toBeLessThanOrEqual(0)
+        expect(
+          label.available,
+          `${width}px ${label.name} label`,
+        ).toBeGreaterThanOrEqual(label.needed)
+      }
+      const overflow = await page
+        .locator('.ds-toolbar')
+        .first()
+        .evaluate((toolbar) => toolbar.scrollWidth - toolbar.clientWidth)
+      expect(overflow, `${width}px toolbar`).toBeLessThanOrEqual(0)
     }
   }
   expect(failures).toEqual([])

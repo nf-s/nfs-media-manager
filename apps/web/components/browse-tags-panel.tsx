@@ -5,7 +5,12 @@ import { ChevronDown, ChevronRight, Maximize2, X } from 'lucide-react'
 import { useMutation } from '@tanstack/react-query'
 import { Notice, State, Skeleton } from '@repo/ui/components/ds/feedback'
 import { Meter } from '@repo/ui/components/ds/meter'
-import { Pill, PillLabel, Pills } from '@repo/ui/components/ds/pill'
+import {
+  Pill,
+  PillLabel,
+  PillModeGlyph,
+  Pills,
+} from '@repo/ui/components/ds/pill'
 import { SidePane, WorkArea } from '@repo/ui/components/ds/side-pane'
 import { TagModeButtons } from '@repo/ui/components/ds/tag-mode'
 import { Button } from '@repo/ui/components/ui/button'
@@ -317,6 +322,7 @@ export function BrowseTagsTable({
                 changeFilters(removeTagFilter(panel.filters, row.key))
               }
             >
+              <PillModeGlyph mode={row.mode} />
               <PillLabel>{row.name}</PillLabel>
               <X className="ds-i" aria-hidden="true" />
             </button>

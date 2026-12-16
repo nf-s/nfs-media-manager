@@ -818,7 +818,7 @@ test('source metadata reflects an active exclusion filter', () => {
   })
   assert.match(
     render(scrobbled, filters.toString()),
-    /class="ds-pill" data-mode="exclude"[^>]*><span class="ds-pill-label">Last.fm</,
+    /class="ds-pill" data-mode="exclude"[^>]*><svg[^>]*class="lucide lucide-minus ds-i"[^>]*aria-hidden="true"[^>]*>.*?<\/svg><span class="ds-pill-label">Last\.fm</,
   )
 })
 

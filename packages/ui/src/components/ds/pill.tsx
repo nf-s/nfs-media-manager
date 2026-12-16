@@ -5,11 +5,20 @@ import {
   type ReactNode,
 } from 'react'
 import { Slot } from '@radix-ui/react-slot'
-import { Globe2, X } from 'lucide-react'
+import { Globe2, Minus, Plus, X } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { EMPTY_VALUE } from '../../lib/format'
 
 export type PillMode = 'any' | 'required' | 'exclude'
+
+/** For asChild pills, place this before the label inside the child. */
+export function PillModeGlyph({ mode }: { mode?: PillMode }) {
+  if (mode === 'required')
+    return <Plus className="ds-i" data-size="sm" aria-hidden />
+  if (mode === 'exclude')
+    return <Minus className="ds-i" data-size="sm" aria-hidden />
+  return null
+}
 
 /**
  * One pill shape for tags, filters and small labels. Pass `asChild` to make
@@ -49,7 +58,7 @@ export function Pill({
   if (asChild) return <Slot {...shared}>{children}</Slot>
   return (
     <span {...shared}>
-      {icon}
+      {icon ?? <PillModeGlyph mode={mode} />}
       <PillLabel>{children}</PillLabel>
       {removable && <X className="ds-i" aria-hidden="true" />}
     </span>

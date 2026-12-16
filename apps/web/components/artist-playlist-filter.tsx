@@ -6,7 +6,7 @@ import { X } from 'lucide-react'
 import { BrowseCountSchema } from '@repo/schemas/browse'
 import { ArtistQuerySchema } from '@repo/schemas/creators'
 import { PlaylistBrowsePageSchema } from '@repo/schemas/tracks'
-import { Pill, PillLabel } from '@repo/ui/components/ds/pill'
+import { Pill, PillLabel, PillModeGlyph } from '@repo/ui/components/ds/pill'
 import { Notice, Skeleton, State } from '@repo/ui/components/ds/feedback'
 import { formatItemCount } from '@repo/ui/lib/format'
 import { useCountedVirtualTable } from '@/hooks/useVirtualTable'
@@ -154,6 +154,7 @@ function ArtistPlaylistChoices({
                     onChange(selected.filter((value) => value !== id))
                   }
                 >
+                  <PillModeGlyph mode="required" />
                   <PillLabel>{title}</PillLabel>
                   <X className="ds-i" aria-hidden="true" />
                 </button>

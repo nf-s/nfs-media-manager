@@ -107,7 +107,7 @@
                   ['ink', '#14171c', 'primary text'],
                   ['ink-2', '#4a5261', 'secondary text'],
                   ['ink-3', '#667080', 'labels, metadata'],
-                  ['ink-4', '#98a1b0', 'disabled, empty values'],
+                  ['ink-4', '#98a1b0', 'disabled, decorative marks'],
                   [
                     'accent',
                     '#334155',
@@ -139,12 +139,12 @@
                 ]),
               ) +
               g.rules([
-                '<b>Four inks.</b> Primary, secondary, label and disabled. Text never uses a grey outside these four.',
-                '<b>One accent.</b> Slate marks the single primary action in a view, keyboard focus, selection and chart lines. A view has at most one filled slate button.',
+                '<b>Four inks.</b> Use ink-3 for empty values, Never and field hints on white or sunken surfaces. Use ink-2 for these on page grey, for rail labels and for muted or empty text on selected rows. Reserve ink-4 for disabled controls and decorative marks.',
+                '<b>One accent.</b> Slate marks the single primary action in a view, keyboard focus, selection and chart lines. A view has at most one filled slate button. Keyboard focus and pressed marks on the dark selection bar use white.',
                 '<b>One dark surface.</b> The selection bar and tooltips. Table footers, badges and toolbars are not dark.',
                 '<b>Success is not a colour.</b> Done is a filled slate dot. Attention and failure are the only states that take colour, so they are the only things that stand out.',
                 '<b>Artwork is the only saturated colour on a page.</b> Overlays on artwork are a white pill, not dark glass.',
-                '<b>Contrast.</b> All four inks, attention text and danger text meet 4.5:1 on white except ink-4, which is reserved for disabled and empty values.',
+                '<b>Contrast.</b> Inks 1 to 3, attention text and danger text meet 4.5:1 on white. Ink-3 reaches 5.01:1 on white and 4.62:1 on sunken fills. Ink-2 reaches 6.68:1 on selected rows.',
               ]) +
               g.note(
                 'Replaces',
@@ -179,8 +179,12 @@
                     ),
                   ],
                   [
+                    'sm · 12 / 500',
+                    sample('sm', 500, 'Save as smart playlist'),
+                  ],
+                  [
                     'xs · 11 / 500',
-                    sample('xs', 500, 'Released', 'color:var(--ds-ink-3)'),
+                    sample('xs', 500, 'Filters', 'color:var(--ds-ink-2)'),
                   ],
                   [
                     'mono · 12',
@@ -201,8 +205,11 @@
                     '13',
                     'Body text, titles in rows and cards, buttons, inputs, table cells',
                   ],
-                  ['12', 'Secondary lines, pills, facts, help text'],
-                  ['11', 'Column headers, field labels, captions, counts'],
+                  [
+                    '12',
+                    'Secondary lines, pills, facts, help text, xs buttons, counts, job indicators',
+                  ],
+                  ['11', 'Column headers, field and rail labels, captions, +N'],
                 ],
               ) +
               g.rules([
@@ -355,7 +362,7 @@
                   [
                     'Phone',
                     'under 700px',
-                    'Navigation becomes a bottom tab bar. Tabs keep their label widths and scroll sideways when needed. On a short, wide screen the side navigation scrolls vertically. List is the default view. Table stays available and scrolls sideways as a whole, with no column pinned. Row actions are always visible.',
+                    'Navigation becomes a bottom tab bar with a 2px slate underline on the current tab. Tabs keep their label widths and scroll sideways when needed. On a short, wide screen the side navigation scrolls vertically. List is the default view. Table stays available and scrolls sideways as a whole, with no column pinned. Row actions are always visible.',
                   ],
                 ],
               ) +
@@ -464,7 +471,7 @@
                   ],
                   [
                     'No value',
-                    'En dash in disabled ink',
+                    'En dash in ink-3, ink-2 on selected rows',
                     D.EMPTY,
                     'Never blank, never "N/A", "-" or "Unknown"',
                   ],
@@ -531,7 +538,7 @@
                   ],
                   [
                     status('never'),
-                    'Dash, disabled ink',
+                    'Dash and label in ink-3, label in ink-2 on selected rows',
                     'No attempt yet',
                     'Never · Not scraped · Never attempted · Not synced',
                   ],
