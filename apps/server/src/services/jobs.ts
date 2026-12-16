@@ -4437,6 +4437,7 @@ function jobResultSortValue() {
   return sql`case when ${table.status} in ('failed', 'cancelled') then
     regexp_replace(coalesce(
       (select coalesce(
+         case when ${table.status} = 'cancelled' then coalesce(${table.errorMessage}, l.message) end,
          ${JSON.stringify(classificationHeadlines)}::jsonb ->> (l.metadata->>'classification'),
          case when l.metadata @> '{"error":{"diagnostics":{"spotifyLimit":"quota"}}}'
            or l.metadata @> '{"error":{"causes":[{"diagnostics":{"spotifyLimit":"quota"}}]}}'
@@ -4445,7 +4446,7 @@ function jobResultSortValue() {
            l.metadata #>> '{error,code}',
            jsonb_path_query_first(l.metadata, '$.error.causes[*].code') #>> '{}'),
          ${table.errorMessage}, l.message)
-       from scrape_job_log l where l.job_id = ${table.id} and ${table.status} = 'failed'
+       from scrape_job_log l where l.job_id = ${table.id}
          and l.level = 'error' and jsonb_typeof(l.metadata->'error') = 'object'
        order by l.created_at desc limit 1),
       ${table.errorMessage},

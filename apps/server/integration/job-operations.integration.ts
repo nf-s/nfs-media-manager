@@ -574,6 +574,33 @@ describe('why queued jobs wait', () => {
         },
       })
     }
+    await seedJob('interrupted', 'fixture-open', 'cancelled')
+    await databaseClient.insert(schema.scrapeJobLog).values([
+      {
+        id: 'interrupted-error',
+        jobId: 'interrupted',
+        level: 'error',
+        message: 'Cancelled during sync',
+        createdAt: new Date(base + 1000),
+        metadata: {
+          error: {
+            name: 'Error',
+            message: 'Sync interrupted',
+            stack: null,
+            code: 'access-denied',
+            causes: [],
+          },
+        },
+      },
+      {
+        id: 'interrupted-warning',
+        jobId: 'interrupted',
+        level: 'warn',
+        message: 'Waiting for cleanup',
+        createdAt: new Date(base + 2000),
+      },
+    ])
+    cases.push(['interrupted', 'Cancelled during sync'])
     const { listJobs } = await import('@/services/jobs')
     const { listJobEntries } = await import('@/services/job-entries')
     const query = JobListQuerySchema.parse({
