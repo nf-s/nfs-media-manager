@@ -154,13 +154,19 @@ test('Tags virtual rows reach the last source and resize with the viewport', asy
   }
   await region.evaluate((e) => (e.scrollTop = e.scrollHeight))
   await checkTarget(source(totalCount), isMobile, 24)
+  const rowOffset = (height: number) =>
+    region.evaluate((e, size) => (e.scrollTop - 28) / size, height)
+  const before = await rowOffset(isMobile ? 40 : 32)
   await page.setViewportSize(
     isMobile ? { width: 844, height: 390 } : { width: 375, height: 812 },
   )
-  await checkTarget(source(totalCount), true, 24)
   await expect
     .poll(() => region.evaluate((e) => e.scrollHeight))
     .toBe(28 + totalCount * 40)
+  // Resizing preserves the top row. Fewer rows can now fit below it.
+  await expect.poll(() => rowOffset(40)).toBeCloseTo(before, 1)
+  await region.evaluate((e) => (e.scrollTop = e.scrollHeight))
+  await checkTarget(source(totalCount), true, 24)
   await region.evaluate((e) => (e.scrollTop = 0))
   await checkTarget(source(1), true, 24)
 })
