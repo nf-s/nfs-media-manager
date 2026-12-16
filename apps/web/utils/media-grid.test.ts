@@ -3,7 +3,6 @@ import { test } from 'node:test'
 import {
   cardGrid,
   defaultBrowseView,
-  defaultGridDensity,
   formatCardDetails,
   gridCardMin,
   gridDensities,
@@ -16,6 +15,7 @@ import {
   readNestedView,
   browsePreferences,
   restoreSavedBrowse,
+  saveBrowsePreferences,
   type GridDensity,
   type GridKind,
 } from './media-grid'
@@ -343,6 +343,27 @@ test('a view saved under the old defaults is dropped once; later choices and oth
   }
 })
 
+test('a view chosen on a first direct link survives the first restore', () => {
+  for (const library of ['albums', 'films', 'tracks']) {
+    const storage = memoryStorage()
+    const view = library === 'tracks' ? 'grid' : 'table'
+    const settings = new URLSearchParams({
+      q: 'night',
+      view,
+      density: 'compact',
+    })
+    saveBrowsePreferences(storage, library, settings)
+    assert.equal(
+      restoreSavedBrowse(storage, library),
+      `view=${view}&density=compact`,
+    )
+    assert.equal(
+      restoreSavedBrowse(storage, library, 'q=night'),
+      settings.toString(),
+    )
+  }
+})
+
 test('a Browse page restores its tab query with the preferences every tab shares', () => {
   const storage = memoryStorage({
     'browse-view-version:tracks': '2',
@@ -404,16 +425,12 @@ test('a nested view stored under the old key is discarded for the new default', 
   assert.equal(readNestedView(storage, 'collection-films', 'grid'), 'grid')
 })
 
-test('phones start compact and wider screens standard unless a density is named', () => {
-  assert.equal(defaultGridDensity(true), 'compact')
-  assert.equal(defaultGridDensity(false), 'standard')
-  assert.equal(parseGridDensity(null, defaultGridDensity(true)), 'compact')
-  assert.equal(parseGridDensity('bogus', defaultGridDensity(true)), 'compact')
-  assert.equal(parseGridDensity('roomy', defaultGridDensity(true)), 'roomy')
-  assert.equal(
-    parseGridDensity('standard', defaultGridDensity(true)),
-    'standard',
-  )
+test('grids start at Standard at any width, with a named size ahead of the saved size', () => {
+  assert.equal(parseGridDensity(null), 'standard')
+  assert.equal(parseGridDensity('bogus'), 'standard')
+  assert.equal(parseGridDensity(null, 'compact'), 'compact')
+  assert.equal(parseGridDensity('roomy', 'compact'), 'roomy')
+  assert.equal(parseGridDensity('compact'), 'compact')
   assert.deepEqual(gridDensities, ['compact', 'standard', 'roomy'])
 })
 

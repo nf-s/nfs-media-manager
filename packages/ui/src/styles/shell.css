@@ -172,6 +172,7 @@
   .shell-nav-row {
     display: flex;
     flex: 1 0 auto;
+    min-width: 0;
   }
   .shell-nav .ds-nav-item {
     position: relative;
@@ -192,25 +193,20 @@
     background: var(--ds-chip);
     box-shadow: none;
   }
-  /* A count sits on the corner of its tab; the System count opens Activity.
-     A tab wider than a narrow one, as in a bar of one or two, keeps its count
-     as near its icon as a narrow tab does. */
-  .shell-nav .ds-nav-item > .ds-count,
-  .shell-activity {
+  /* Activity has its own button beside System. Other counts stay by their icon. */
+  .shell-nav-row > .ds-nav-item {
+    flex: 1 1 auto;
+  }
+  .shell-nav .ds-nav-item > .ds-count {
     position: absolute;
     top: 0;
     right: max(0px, calc(50% - var(--ds-h-touch) / 2 - var(--ds-3)));
     bottom: auto;
     margin: 0;
   }
-  /* Only the count opens Activity, so the rest of System stays a tab */
-  .shell-nav .shell-activity .shell-activity-trigger {
-    min-width: 0;
-    height: auto;
-    padding: 0;
-  }
-  .shell-activity-trigger:hover {
-    background: none;
+  .shell-activity {
+    position: static;
+    flex: none;
   }
   /* Second-level pages are chosen in the top row */
   .shell-nav .ds-nav-item[data-level='2'],

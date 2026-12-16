@@ -903,6 +903,7 @@ export default function ArtistBrowser() {
         >
           {view === 'grid' ? (
             <VirtualCards
+              density={density}
               height={query.height}
               padTop={padTop}
               columns={grid.columns}

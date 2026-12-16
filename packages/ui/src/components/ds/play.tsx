@@ -1,5 +1,7 @@
 import {
+  createContext,
   forwardRef,
+  useContext,
   type ComponentPropsWithoutRef,
   type ReactNode,
 } from 'react'
@@ -12,6 +14,9 @@ type PlayFeedback = {
   playDisabled?: boolean
   queueDisabled?: boolean
 }
+
+/** The grid sets the size once for play pairs, menus and links on its artwork. */
+export const TilePlaySize = createContext<'touch' | undefined>(undefined)
 
 /**
  * Actions on Browse artwork or at the end of a row's identity. An item that
@@ -30,8 +35,13 @@ export function BrowseActions({
   size?: 'touch'
   children: ReactNode
 }) {
+  const tileSize = useContext(TilePlaySize)
   return (
-    <span className="ds-play" data-place={place} data-size={size}>
+    <span
+      className="ds-play"
+      data-place={place}
+      data-size={size ?? (place === 'tile' ? tileSize : undefined)}
+    >
       {children}
     </span>
   )

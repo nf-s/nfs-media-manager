@@ -7,11 +7,7 @@ export const gridDensities = GridDensitySchema.options
 /** The width at which the interface switches to its phone layout. */
 export const phoneMediaQuery = '(max-width: 700px)'
 
-/** Phones start compact so more of the library fits; wider screens start standard. */
-export function defaultGridDensity(phone: boolean): GridDensity {
-  return phone ? 'compact' : 'standard'
-}
-
+/** Every screen starts at Standard unless the URL or a saved choice sets the size. */
 export function parseGridDensity(
   value: unknown,
   fallback: GridDensity = 'standard',
@@ -98,17 +94,31 @@ export function browsePreferences(settings: URLSearchParams) {
   return preferences.toString()
 }
 
+function browseViewVersionKey(library: string) {
+  return librariesWithNewDefaults.includes(library)
+    ? `browse-view-version:${library}`
+    : null
+}
+
+/** A direct link can skip restoration, so its first new choice needs the current version. */
+export function saveBrowsePreferences(
+  storage: BrowseStorage,
+  library: string,
+  settings: URLSearchParams,
+) {
+  storage.setItem(`browse:${library}`, browsePreferences(settings))
+  const versionKey = browseViewVersionKey(library)
+  if (versionKey) storage.setItem(versionKey, savedViewVersion)
+}
+
 function savedPreferences(
   storage: BrowseStorage,
   library: string,
 ): string | null {
   const key = `browse:${library}`
-  const versionKey = `browse-view-version:${library}`
+  const versionKey = browseViewVersionKey(library)
   const saved = storage.getItem(key)
-  if (
-    !librariesWithNewDefaults.includes(library) ||
-    storage.getItem(versionKey) === savedViewVersion
-  )
+  if (!versionKey || storage.getItem(versionKey) === savedViewVersion)
     return saved
   storage.setItem(versionKey, savedViewVersion)
   if (saved === null) return null

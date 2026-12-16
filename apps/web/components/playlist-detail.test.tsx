@@ -1201,6 +1201,7 @@ test('playlist grid and list keep artwork, playback, navigation, and the visible
           rowHeight: 64,
           height: 684 * 64,
           columns: view === 'grid' ? 2 : 1,
+          density: 'standard',
           gap: 0,
           padTop: 0,
           padBottom: 0,

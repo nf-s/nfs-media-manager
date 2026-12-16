@@ -7,7 +7,7 @@ import {
   useEffect,
   type RefObject,
 } from 'react'
-import { browsePreferences, restoreSavedBrowse } from '@/utils/media-grid'
+import { restoreSavedBrowse, saveBrowsePreferences } from '@/utils/media-grid'
 import {
   composeSharedBrowse,
   sharedBrowseKey,
@@ -94,10 +94,7 @@ export function useRememberBrowse() {
     (collection: string, settings: URLSearchParams) => {
       navigation.remember(collection, settings.toString())
       try {
-        window.localStorage.setItem(
-          `browse:${collection}`,
-          browsePreferences(settings),
-        )
+        saveBrowsePreferences(window.localStorage, collection, settings)
       } catch {
         /* The URL and the tab keep the settings when storage is unavailable. */
       }

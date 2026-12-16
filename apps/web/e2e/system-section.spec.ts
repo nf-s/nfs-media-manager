@@ -169,39 +169,37 @@ test('System keeps the rail on Tracks and the Tags library in its own links', as
   )
 })
 
-test('the System count stays on the System icon in a short bottom bar', async ({
+test('Activity has its own phone button beside System in full and short bars', async ({
   page,
   isMobile,
 }) => {
   test.skip(!isMobile, 'The bottom bar is the phone layout')
-  // Three pages: Albums, Artists and Search.
   test.setTimeout(180_000)
   await busyActivity(page)
   const nav = page.getByRole('navigation', { name: 'Main navigation' })
-  // From the icon's centre to the count's left edge, and the count's right
-  // edge inside the bar.
-  const offset = async (path: string) => {
+  const system = nav.getByRole('link', { name: 'System', exact: true })
+  const activity = nav.getByRole('button', { name: /^Job activity:/ })
+  const panel = page.getByRole('region', { name: 'Activity', exact: true })
+  // Artists has Browse and System. Search has System alone.
+  for (const path of ['/albums', '/artists', '/search']) {
     await page.goto(path)
-    const count = nav.getByRole('button', { name: /^Job activity:/ })
-    await expect(count).toBeVisible()
-    const icon = nav
-      .getByRole('link', { name: 'System' })
-      .locator('svg')
-      .boundingBox()
-    const badge = await count.boundingBox()
-    const iconBox = await icon
-    if (!iconBox || !badge) throw new Error('System icon or count not laid out')
-    return {
-      fromIcon: Math.round(badge.x - (iconBox.x + iconBox.width / 2)),
-      inBar: badge.x + badge.width <= (page.viewportSize()?.width ?? 0),
-    }
-  }
-  const full = await offset('/albums')
-  // Artists has Browse and System; Search has System alone.
-  for (const path of ['/artists', '/search']) {
-    const short = await offset(path)
-    expect(short.inBar).toBe(true)
-    expect(Math.abs(short.fromIcon - full.fromIcon)).toBeLessThanOrEqual(3)
+    await expect(activity).toBeVisible()
+    const bar = await nav.boundingBox()
+    const tab = await system.boundingBox()
+    const button = await activity.boundingBox()
+    if (!bar || !tab || !button) throw new Error('Missing navigation control')
+    expect(button).toMatchObject({ width: 40, height: 40 })
+    expect(button.x).toBeGreaterThanOrEqual(tab.x + tab.width)
+    expect(button.x + button.width).toBeLessThanOrEqual(bar.x + bar.width)
+    expect(button.y).toBeGreaterThanOrEqual(bar.y)
+    expect(button.y + button.height).toBeLessThanOrEqual(bar.y + bar.height)
+    await activity.tap({ position: { x: 3, y: 20 } })
+    await expect(panel).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(activity).toBeFocused()
+    await system.getByText('System', { exact: true }).tap()
+    await expect(page).toHaveURL((url) => url.pathname === '/jobs')
+    await expect(panel).toBeHidden()
   }
 })
 

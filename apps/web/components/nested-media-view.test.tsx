@@ -17,6 +17,7 @@ function list(compactList: boolean, props: Partial<Cards> = {}) {
         height: 48,
         rowHeight: 48,
         columns: 1,
+        density: 'standard',
         gap: 0,
         compactList,
         scroller: () => undefined,

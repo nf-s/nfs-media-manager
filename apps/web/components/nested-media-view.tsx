@@ -7,7 +7,7 @@ import {
   type ReactNode,
   type UIEvent,
 } from 'react'
-import { Card, CardGrid, CardTitle } from '@repo/ui/components/ds/card'
+import { Card, CardTitle } from '@repo/ui/components/ds/card'
 import { List, ListRow, RowTitle } from '@repo/ui/components/ds/list-row'
 import { Skeleton, State } from '@repo/ui/components/ds/feedback'
 import {
@@ -15,8 +15,10 @@ import {
   nestedViewKey,
   readNestedView,
   type BrowseView,
+  type GridDensity,
 } from '@/utils/media-grid'
 import type { DetailTarget } from '@/utils/detail-inspector'
+import { BrowseCardGrid } from './browse-items'
 import { DetailLink } from './detail-link'
 import {
   MediaArt,
@@ -71,6 +73,7 @@ export type NestedMediaWindow<Item> = {
   height: number
   rowHeight: number
   columns: number
+  density: GridDensity
   gap: number
   /** Whether a Browse List here has compact rows (`useVirtualTable`). */
   compactList?: boolean
@@ -220,7 +223,8 @@ export function NestedMediaCards<Item>({
         }}
       >
         {grid ? (
-          <CardGrid
+          <BrowseCardGrid
+            density={window.density}
             className="browse-slots"
             role="presentation"
             style={{
@@ -234,7 +238,7 @@ export function NestedMediaCards<Item>({
               <div aria-hidden style={{ gridColumn: `span ${offset}` }} />
             )}
             {slots}
-          </CardGrid>
+          </BrowseCardGrid>
         ) : (
           <List
             className="browse-slots"

@@ -2336,6 +2336,7 @@ function TrackBrowse({
             >
               {view === 'grid' && similarEntries ? (
                 <VirtualCards
+                  density={density}
                   height={
                     Math.ceil(similarEntries.length / grid.columns) *
                     grid.rowHeight
@@ -2348,6 +2349,7 @@ function TrackBrowse({
                 </VirtualCards>
               ) : view === 'grid' ? (
                 <VirtualCards
+                  density={density}
                   height={query.height}
                   padTop={padTop}
                   columns={grid.columns}

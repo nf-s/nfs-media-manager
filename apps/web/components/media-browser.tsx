@@ -73,7 +73,6 @@ import {
   TableSelectionPosition,
   columnsWidth,
 } from '@repo/ui/components/ui/table'
-import { CardGrid } from '@repo/ui/components/ds/card'
 import { List, ListHead, RowValue } from '@repo/ui/components/ds/list-row'
 import { EmptyValue, Pill } from '@repo/ui/components/ds/pill'
 import { Notice, Skeleton, State } from '@repo/ui/components/ds/feedback'
@@ -222,7 +221,12 @@ import {
   parseColumnOrder,
   parseTagLevelsParam,
 } from '@/utils/browse-items'
-import { ClearableFilters, ColumnChoices, PlacedFilters } from './browse-items'
+import {
+  BrowseCardGrid,
+  ClearableFilters,
+  ColumnChoices,
+  PlacedFilters,
+} from './browse-items'
 import {
   MergeBar,
   RowSelectAll,
@@ -2035,9 +2039,9 @@ function MediaBrowse({
                         : 0,
                   }}
                 >
-                  <CardGrid
+                  <BrowseCardGrid
                     className="browse-slots"
-                    data-density={density}
+                    density={density}
                     style={{
                       top: padTop,
                       gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))`,
@@ -2099,7 +2103,7 @@ function MediaBrowse({
                         />
                       )
                     })}
-                  </CardGrid>
+                  </BrowseCardGrid>
                 </div>
               ) : view === 'list' ? (
                 <List compact={grid.mobile}>

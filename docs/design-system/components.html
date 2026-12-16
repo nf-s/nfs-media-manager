@@ -1244,6 +1244,10 @@
                       'after typing',
                     ),
                     g.item(D.sortList([], { query: 'bpm' }), 'nothing matches'),
+                    g.item(
+                      `<div class="g-phone" style="height:360px"><div class="g-phone-scroll">${D.sortPick('Added')}</div><div class="g-phone-scrim"></div>${D.sortList(sortFields, { active: 0 }).replace('style="position:static"', 'data-sheet style="width:auto;max-height:70%;display:flex;flex-direction:column"')}</div>`,
+                      'phone · 40px rows',
+                    ),
                   ],
                   { top: true },
                 ),
@@ -1253,7 +1257,7 @@
                 '<b>Ratings tag selection</b> uses the same searchable list (<code>SearchSelect</code>). The button shows Any or the selected tag. Typing searches the tag vocabulary. Choosing a result applies the filter, with artist tags identified separately. Choosing Any clears it.',
                 '<b>It opens every sortable field</b> under the button, with a search field above the list that has focus on opening. The chosen field carries the check mark.',
                 '<b>Typing narrows the list:</b> names that start with the text come first, then names with a word that starts with it, then the rest. Enter picks the first match, the Up and Down keys move through the list, and Escape closes the list and nothing else.',
-                '<b>On a phone</b> the list is a sheet from the bottom edge over a scrim, and the search field waits for a tap so the keyboard does not cover the list.',
+                '<b>On a phone</b> the list opens as a bottom sheet with 40px rows. The search field waits for a tap so the keyboard does not cover the list.',
               ]) +
               g.note(
                 'Replaces',
@@ -1320,7 +1324,7 @@
                 '<b>One button</b> holds everything a list keeps off its toolbar: filters, columns and grid size. It carries the number of filters that are on, and its accessible name says what it holds.',
                 '<b>Full or short.</b> A Browse page shows the name, <code>Filters · 2</code>. A list inside a detail shows the icon and the count, and so does every toolbar on a phone. With no filter on, the short button is the icon alone.',
                 '<b>The drawer</b> is titled Filters and view. Its sections are, in order: View, Columns (Table view only), then the active filters, Tag location (Tracks and Albums), Ranges, Listening and the rest.',
-                '<b>View</b> starts with Grid size (Compact, Standard, Roomy) while the Grid view is on, then the list’s own view options: what cards show, Include archived imports, Group recordings. Grid size is saved per library and kept in the URL. Phones start compact; wider screens start standard.',
+                '<b>View</b> starts with Grid size (Compact, Standard, Roomy) while the Grid view is on, then the list’s own view options: what cards show, Include archived imports, Group recordings. Grid size is saved per library and kept in the URL. Every screen starts at Standard.',
                 '<b>The filter line</b> sits under the toolbar of a Browse list inside a detail: an artist’s Albums and Tracks, a person’s Films, a channel’s or show’s items. It holds the active filters as removable pills and Clear all, then, at the right, the count and the link to the same result in Browse (Show in Albums, Show in Tracks). It is there even when no filter is on.',
                 '<b>Other lists inside a detail</b> that have only a count, such as a playlist’s tracks, keep the count in the toolbar, use the short button and have no filter line.',
               ]),

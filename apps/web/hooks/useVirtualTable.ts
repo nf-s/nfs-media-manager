@@ -225,6 +225,7 @@ function useTableViewport(
 
   return {
     scroller,
+    density,
     viewportHeight: viewport.height,
     /** Whether a Browse List here has compact rows (BROWSE-13). */
     compactList,

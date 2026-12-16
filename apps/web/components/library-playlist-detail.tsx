@@ -663,6 +663,7 @@ function LibraryPlaylistTrackEntries({
         rowHeight: entries.rowHeight,
         height: entries.height,
         columns: entries.columns,
+        density: entries.density,
         gap: entries.gap,
         padTop: entries.padTop,
         padBottom: entries.padBottom,

@@ -2,7 +2,6 @@
 
 import { useSyncExternalStore } from 'react'
 import {
-  defaultGridDensity,
   nestedGridDensityKey,
   parseGridDensity,
   phoneMediaQuery,
@@ -32,9 +31,9 @@ export function usePhoneWidth() {
   return useSyncExternalStore(subscribePhone, phoneSnapshot, () => false)
 }
 
-/** The density `value` names, else compact on phones and standard elsewhere. */
+/** The density `value` names, otherwise Standard at any width. */
 export function useGridDensity(value: string | null | undefined) {
-  return parseGridDensity(value, defaultGridDensity(usePhoneWidth()))
+  return parseGridDensity(value)
 }
 
 /*
@@ -78,7 +77,7 @@ export function useNestedGridDensity(
     () => readStored(key),
     () => null,
   )
-  const fallback = parseGridDensity(stored, defaultGridDensity(usePhoneWidth()))
+  const fallback = parseGridDensity(stored)
   const density = parseGridDensity(urlValue, fallback)
   function change(next: GridDensity) {
     unsaved.set(key, next)

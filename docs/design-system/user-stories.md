@@ -35,7 +35,7 @@ Each story gives the path before the design system, the path now and the mockup 
 > I want to browse, open and play from my phone with nothing cut off.
 
 - **Before.** The rail's status lines and filter chips disappear, and tables scroll sideways.
-- **Now.** A bottom tab bar, a two-column grid or list rows, Play, Queue and More always visible, toolbars that wrap with the search on its own line, and the drawer as a sheet. Filters open in the same sheet. System carries the job activity count on the corner of its tab, and the count opens Activity above the bar.
+- **Now.** A bottom tab bar, a two-column grid or list rows, Play, Queue and More always visible, toolbars that wrap with the search on its own line, and the drawer as a sheet. Filters open in the same sheet. The whole System tab opens Jobs. When jobs are active or need attention, a separate 40 × 40 count button beside System opens Activity above the bar.
 - **See.** [Phone](screens-browse.html#phone).
 
 ## Understand an item

@@ -2608,7 +2608,7 @@ a:focus-visible > .ds-logo[data-none] {
     max-height: none;
   }
   .ds-sortpop .ds-menu-item {
-    height: var(--ds-h-md);
+    height: var(--ds-h-touch);
   }
 }
 /* A menu or picker opened from a row's or card's play group (data-sheet):

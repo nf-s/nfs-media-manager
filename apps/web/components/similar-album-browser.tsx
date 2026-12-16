@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { BrowseField } from '@repo/schemas/browse'
-import { CardGrid } from '@repo/ui/components/ds/card'
 import { List, ListHead, RowValue } from '@repo/ui/components/ds/list-row'
 import { EmptyValue } from '@repo/ui/components/ds/pill'
 import {
@@ -26,7 +25,7 @@ import {
 import { fitDetailList } from '@/utils/detail-list-space'
 import { embeddedScrollClass } from '@/utils/embedded-browse'
 import { mediaGridGeometry, type BrowseView } from '@/utils/media-grid'
-import { BrowseItemsHead, ColumnChoices } from './browse-items'
+import { BrowseCardGrid, BrowseItemsHead, ColumnChoices } from './browse-items'
 import { GridSizePicker } from './browse-filter-panel'
 import BrowseToolbar, { BrowseColumnsSection } from './browse-toolbar'
 import { DetailListFrame } from './detail-list-frame'
@@ -328,8 +327,8 @@ export function SimilarAlbumBrowser({
           aria-label={`${label} ${view}`}
         >
           {view === 'grid' ? (
-            <CardGrid
-              data-density={density}
+            <BrowseCardGrid
+              density={density}
               style={{
                 gridTemplateColumns: `repeat(${grid.columns}, minmax(0, 1fr))`,
                 gridAutoRows: grid.cardHeight,
@@ -360,7 +359,7 @@ export function SimilarAlbumBrowser({
                   }
                 />
               ))}
-            </CardGrid>
+            </BrowseCardGrid>
           ) : view === 'list' ? (
             <List compact={mobile}>
               {!mobile && (

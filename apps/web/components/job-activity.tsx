@@ -219,7 +219,7 @@ export default function JobActivity() {
         aria-expanded={open}
         aria-controls={id}
         title={summary}
-        className="shell-activity-trigger"
+        className="shell-activity-trigger ds-nav-activity"
       >
         {failed > 0 ? (
           <Count tone="danger">{formatCompactCount(failed)}</Count>

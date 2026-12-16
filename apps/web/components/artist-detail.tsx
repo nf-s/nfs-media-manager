@@ -32,7 +32,6 @@ import {
 } from '@repo/schemas/subscriptions'
 import { formatTagName } from '@repo/schemas/tags'
 import type { TrackListItem } from '@repo/schemas/tracks'
-import { CardGrid } from '@repo/ui/components/ds/card'
 import {
   DetailActionsSpacer,
   DetailHeader,
@@ -86,6 +85,7 @@ import {
 } from './artist-profile-sources'
 import { ArtistAlbums } from './artist-albums'
 import { ArtistMergePicker } from './artist-merge-picker'
+import { BrowseCardGrid } from './browse-items'
 import { artistMergeAdapter } from './artist-merge-review'
 import { CatalogDiscoveries, useCatalogLibraryAddition } from './catalog-detail'
 import { CreatorDetailState } from './creator-detail-state'
@@ -443,8 +443,8 @@ function OverviewAlbums({
   })
   return (
     <div ref={scroller}>
-      <CardGrid
-        data-density={density}
+      <BrowseCardGrid
+        density={density}
         style={{
           gridTemplateColumns: `repeat(${grid.columns}, minmax(0, 1fr))`,
         }}
@@ -509,7 +509,7 @@ function OverviewAlbums({
             />
           )
         })}
-      </CardGrid>
+      </BrowseCardGrid>
     </div>
   )
 }

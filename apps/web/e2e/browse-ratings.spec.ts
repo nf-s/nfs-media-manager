@@ -815,6 +815,10 @@ test('the carried selection is intersected with the arriving results in both dir
     evidence.getByRole('cell', { name: 'pv-album-19', exact: true }),
   ).toBeVisible()
   await evidence.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(browseView(page, 'Table')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
   await expectTicked(page, ['/albums/pv-album-19'])
   expect(candidateIds).toEqual([
     ['pv-album-36', 'pv-album-19', 'pv-album-35'],

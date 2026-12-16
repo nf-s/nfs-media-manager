@@ -2,7 +2,12 @@
 
 import { ReadButton } from '@/components/read-button'
 import { useResultAction } from './result-feedback'
-import { type CSSProperties, type HTMLAttributes, type ReactNode } from 'react'
+import {
+  type ComponentProps,
+  type CSSProperties,
+  type HTMLAttributes,
+  type ReactNode,
+} from 'react'
 import { createPortal } from 'react-dom'
 import { Filter, RefreshCw } from 'lucide-react'
 import type { BrowseField } from '@repo/schemas/browse'
@@ -10,9 +15,12 @@ import { Button } from '@repo/ui/components/ui/button'
 import { TableHead, TableSortButton } from '@repo/ui/components/ui/table'
 import { Art, Thumb, type ArtRatio } from '@repo/ui/components/ds/artwork'
 import { CardGrid } from '@repo/ui/components/ds/card'
+import { TilePlaySize } from '@repo/ui/components/ds/play'
 import { Notice, Skeleton, State } from '@repo/ui/components/ds/feedback'
 import { List } from '@repo/ui/components/ds/list-row'
 import { formatItemCount } from '@repo/ui/lib/format'
+import { usePhoneWidth } from '@/hooks/useGridDensity'
+import type { GridDensity } from '@/utils/media-grid'
 import type { DetailTarget } from '@/utils/detail-inspector'
 import { itemGridHeight } from '@/utils/browse-items'
 import { browseColumnAlign } from '@/utils/similar-track-browse'
@@ -407,8 +415,24 @@ export function ItemThumb({
   )
 }
 
+/** Only phone grids at Standard and Roomy have space for touch-sized actions. */
+export function BrowseCardGrid({
+  density,
+  ...props
+}: ComponentProps<typeof CardGrid> & { density: GridDensity }) {
+  const phone = usePhoneWidth()
+  return (
+    <TilePlaySize.Provider
+      value={phone && density !== 'compact' ? 'touch' : undefined}
+    >
+      <CardGrid data-density={density} {...props} />
+    </TilePlaySize.Provider>
+  )
+}
+
 /** The virtual card grid: only the cards near the viewport are mounted. */
 export function VirtualCards({
+  density,
   height,
   padTop,
   columns,
@@ -416,6 +440,7 @@ export function VirtualCards({
   rowTemplate,
   children,
 }: {
+  density: GridDensity
   height: number
   padTop: number
   columns: number
@@ -431,9 +456,9 @@ export function VirtualCards({
   }
   return (
     <div className="bi-virtual" style={{ height: itemGridHeight(height) }}>
-      <CardGrid className="bi-window" style={layout}>
+      <BrowseCardGrid density={density} className="bi-window" style={layout}>
         {children}
-      </CardGrid>
+      </BrowseCardGrid>
     </div>
   )
 }
