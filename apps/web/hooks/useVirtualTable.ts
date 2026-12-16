@@ -7,10 +7,12 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type UIEvent,
 } from 'react'
 import {
   mediaGridGeometry,
+  phoneMediaQuery,
   preserveGridScroll,
   type BrowseView,
   type GridDensity,
@@ -35,6 +37,32 @@ import {
 /** The one table's row and header heights (--ds-row, --ds-head). */
 export const tableRowHeight = 32
 export const tableHeaderHeight = 28
+
+const touchTableQuery = `${phoneMediaQuery}, (pointer: coarse)`
+
+function subscribeTouchTable(notify: () => void) {
+  if (typeof window.matchMedia !== 'function') return () => {}
+  const media = window.matchMedia(touchTableQuery)
+  media.addEventListener('change', notify)
+  return () => media.removeEventListener('change', notify)
+}
+
+/** Match the table's --ds-h-touch rows to the virtual window, including in landscape. */
+export function useEvidenceTableRows(hasEvidence: boolean) {
+  const touch = useSyncExternalStore(
+    subscribeTouchTable,
+    () =>
+      hasEvidence &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia(touchTableQuery).matches,
+    () => false,
+  )
+  return {
+    dataTouch: touch ? '' : undefined,
+    rowHeight: touch ? 40 : tableRowHeight,
+  }
+}
+
 /** A list row with 40px artwork (--ds-row-media). */
 export const listRowHeight = 48
 /** Browse's list rows are compact on phones and at this width and below. */

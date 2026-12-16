@@ -242,6 +242,7 @@ import {
   type BrowseView,
 } from '@/utils/media-grid'
 import { useGridDensity, usePhoneWidth } from '@/hooks/useGridDensity'
+import { useEvidenceTableRows } from '@/hooks/useVirtualTable'
 import { useBrowseViewport } from '@/hooks/useBrowseViewport'
 import { useColumnWidths } from '@/hooks/useColumnWidths'
 import { DetailLink } from './detail-link'
@@ -1037,6 +1038,11 @@ function TrackBrowse({
   const columns = orderedFields.filter((field) =>
     columnKeys.includes(field.key),
   )
+  const tableRows = useEvidenceTableRows(
+    Boolean(explore) &&
+      !recommendations?.playlistExplore &&
+      columnKeys.includes(similarEvidenceField.key),
+  )
   const widths = useColumnWidths<BrowseField>(
     host.storage,
     (field) =>
@@ -1097,7 +1103,7 @@ function TrackBrowse({
       ? grid.rowHeight
       : view === 'list'
         ? listRowHeight
-        : tableRowHeight
+        : tableRows.rowHeight
   const previousScrollTop = scroll.identity === scrollIdentity ? scroll.top : 0
   const scrollTop =
     view === 'grid' && gridLayout?.identity === scrollIdentity
@@ -2406,6 +2412,7 @@ function TrackBrowse({
               ) : (
                 <table
                   className="ds-table"
+                  data-touch={tableRows.dataTouch}
                   data-layout="fixed"
                   data-rows={
                     recommendations?.playlist?.twoLineRows ? 'two' : undefined

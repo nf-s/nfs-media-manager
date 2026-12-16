@@ -27,7 +27,7 @@ import {
   formatDateTime,
   formatItemCount,
 } from '@repo/ui/lib/format'
-import { useVirtualTable } from '@/hooks/useVirtualTable'
+import { useEvidenceTableRows, useVirtualTable } from '@/hooks/useVirtualTable'
 import { fetchApiData } from '@/utils/api'
 import { itemAppearancesKey } from '@/utils/item-appearances'
 import type { LibraryScopeState } from '@/utils/library-scope'
@@ -367,7 +367,12 @@ export function ItemAppearances({
   const shown = columns.filter((column) => table.visible(column.key))
   const layout = table.layout(shown.map((column) => column.key))
   const filters = { libraryScope: scope.scope, q, sortBy, direction }
+  // Album and film memberships carry their evidence; tracks and artists
+  // reach theirs through the album.
+  const media = subject === 'album' || subject === 'film' ? subject : null
+  const rows = useEvidenceTableRows(media !== null && table.visible('name'))
   const query = useVirtualTable({
+    rowHeight: rows.rowHeight,
     queryKey: [...itemAppearancesKey(subject, id), filters],
     pageSize: PAGE_SIZE,
     // As tall as the detail's spare room, as its other lists are: a table
@@ -384,9 +389,6 @@ export function ItemAppearances({
       ),
   })
   const counts = query.firstPage?.scopeCounts
-  // Album and film memberships carry their evidence; tracks and artists
-  // reach theirs through the album.
-  const media = subject === 'album' || subject === 'film' ? subject : null
   const evidence = useCollectionMemberships(
     media ?? 'album',
     id,
@@ -472,6 +474,7 @@ export function ItemAppearances({
       >
         <table
           className="ds-table"
+          data-touch={rows.dataTouch}
           aria-label="Appears in"
           aria-rowcount={query.hasTotal ? query.total + 1 : undefined}
           {...layout.table}

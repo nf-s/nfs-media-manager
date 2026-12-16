@@ -26,6 +26,7 @@ function response<T>(data: T) {
 
 test('album appearances retain collection links and open stored series membership evidence', async ({
   page,
+  isMobile,
 }) => {
   const requestedPages = new Set<number>()
   const requestedSourcePages = new Set<string>()
@@ -209,6 +210,9 @@ test('album appearances retain collection links and open stored series membershi
   const badges = page.getByRole('table', { name: 'Appears in' })
   const ordinary = badges.getByRole('link', { name: ordinaryName })
   await expect(ordinary).toBeVisible()
+  await expect(
+    badges.getByRole('row').filter({ hasText: ordinaryName }),
+  ).toHaveCSS('height', isMobile ? '40px' : '32px')
   const series = badges.getByRole('link', { name: seriesName })
   await expect(series).toHaveAttribute(
     'data-workspace-href',

@@ -14,7 +14,7 @@ import { ReadButton } from '@/components/read-button'
 import { Fragment, useDeferredValue, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { ListFilter } from 'lucide-react'
-import { useVirtualTable } from '@/hooks/useVirtualTable'
+import { useEvidenceTableRows, useVirtualTable } from '@/hooks/useVirtualTable'
 import { useTagDetailParam } from '@/hooks/useTagDetailParam'
 import {
   formatTagName,
@@ -124,7 +124,9 @@ export default function TagsPageClient({
     placement,
     ...(withItems ? { withItems: 'true' } : {}),
   })
+  const rows = useEvidenceTableRows(columns.visible('sourceCount'))
   const tags = useVirtualTable({
+    rowHeight: rows.rowHeight,
     queryKey: [
       'tags',
       'virtual',
@@ -227,7 +229,12 @@ export default function TagsPageClient({
           role="region"
           aria-label="Tags table"
         >
-          <table className="ds-table" aria-label="Tags" {...layout.table}>
+          <table
+            className="ds-table"
+            data-touch={rows.dataTouch}
+            aria-label="Tags"
+            {...layout.table}
+          >
             {layout.colgroup}
             <thead>
               <tr>

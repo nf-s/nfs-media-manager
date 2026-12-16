@@ -1632,8 +1632,28 @@
                 )}</div>`,
                 { flush: true },
               ) +
+              g.spec(
+                `<div class="ds-table-wrap">${table(
+                  [
+                    { h: 'Title', c: (r) => D.idCell(r, { phone: true }) },
+                    {
+                      h: 'Shared lists',
+                      sort: 'descending',
+                      w: 140,
+                      c: (r, i) =>
+                        pill(8 - i + ' shared lists', {
+                          opens: 'Sources for ' + r.title,
+                        }),
+                    },
+                  ],
+                  A.slice(0, 3),
+                  { touch: true, label: 'Similar albums' },
+                )}</div>`,
+                { flush: true },
+              ) +
               g.rules([
                 '<b>Measurements.</b> Header 28px with 11px labels, rows 32px, cell padding 10px, and the panel gutter (12px) at both edges.',
+                '<b>Evidence on touch screens.</b> In Similar, album and film Appears in, and Tags, use <code>data-touch</code> on the table when its evidence column is visible and the screen is at most 700px wide or the primary pointer is coarse. Rows are 40px high (<code>--ds-h-touch</code>). A shared-list pill stays 20px high and a sources button stays 24px square. Use the same row height for the virtual window.',
                 '<b>Column order</b> is the same for every resource: identity, creator, parent, properties, dates, counts, ratings, then pill columns. See Browse screens for each resource.',
                 '<b>One table per kind.</b> Tracks, albums, films, artists, subscriptions and mixes use their Browse table wherever they are listed: Browse, a detail’s lists, Appears in, Similar and Search, with the same columns, widths, density, artwork, badges and play group. A list adds the columns its items have and Browse does not, such as playlist position, date added, similarity, shared lists or subscribers, to that table and keeps its own order; it never draws its own cells. Tracks: <code>TrackTableTitle</code> and <code>TrackBrowseValue</code>. Albums and films: <code>MediaTableTitle</code>; collection members add Stored position or Series position, Source number, Duration, Source and Album match. An album’s Tracks table uses <code>TrackBrowseCell</code> with the track number and leaves out a cover that is the album’s (below), and a mix’s tracklist <code>TrackBrowseRow</code> with its position. Playlists, collections, people and channels use their directory’s identity cell; the Playlists table’s cells are <code>PlaylistNameCell</code> and <code>PlaylistColumnValue</code>, which Appears in uses too.',
                 'Collection Grid keeps the checkbox beside the title on the Albums Browse card during Spotify selection. <b>Still to convert:</b> manual add results, album listening names, recording versions, duplicate review, the track match pickers (Spotify, TIDAL, Sonovault), provider results on the Search page, and Search results for directory-only kinds (playlists, collections, people, channels, shows). The MusicBrainz series members table on a collection’s Series tab stays as it is: its rows are series entries of mixed types (release groups, releases, recordings, artists, works, events, series) with no Browse row.',

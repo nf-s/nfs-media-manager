@@ -593,7 +593,7 @@
           : `<tr${attrs(o.row ? o.row(r, i) : {})}>${cols.map((c) => `<td${attrs({ 'data-align': c.end ? 'end' : undefined, ...stick(c) })}>${c.c(r, i)}</td>`).join('')}</tr>`,
       )
       .join('')
-    return `<table class="ds-table${o.cls ? ` ${o.cls}` : ''}"${attrs({ 'data-layout': o.layout, 'data-rows': o.rows, 'data-density': o.density, 'aria-label': o.label, style: o.style })}><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`
+    return `<table class="ds-table${o.cls ? ` ${o.cls}` : ''}"${attrs({ 'data-layout': o.layout, 'data-rows': o.rows, 'data-touch': o.touch, 'data-density': o.density, 'aria-label': o.label, style: o.style })}><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`
   }
 
   const checkCol = (isChecked, o = {}) => ({

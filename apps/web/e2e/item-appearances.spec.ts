@@ -97,6 +97,9 @@ test('keeps the Appears in table one view tall while it loads and reads further 
   const region = page.getByRole('region', { name: 'Appears in' })
   const table = page.getByRole('table', { name: 'Appears in' })
   await expect(table.getByText('Synthetic list 001')).toBeVisible()
+  await expect(
+    table.getByRole('row').filter({ hasText: 'Synthetic list 001' }),
+  ).toHaveCSS('height', '32px')
   const measure = () =>
     region.evaluate((element) => ({
       height: element.getBoundingClientRect().height,

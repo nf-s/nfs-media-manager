@@ -128,6 +128,17 @@ async function openExplore(page: Page, hops = () => emptyHops, merged = false) {
   ).toBeVisible()
 }
 
+test('Explore gives source buttons a full touch row', async ({
+  page,
+  isMobile,
+}) => {
+  await openExplore(page)
+  const row = page.getByRole('row').filter({
+    has: page.getByRole('button', { name: 'Sources for Blocked recording' }),
+  })
+  await expect(row).toHaveCSS('height', isMobile ? '40px' : '32px')
+})
+
 test('Explore follows saved recommendations and only reads a missing list on request', async ({
   page,
 }) => {

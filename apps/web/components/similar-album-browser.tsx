@@ -17,6 +17,7 @@ import { formatCount, formatPartialDate } from '@repo/ui/lib/format'
 import { useBrowseViewport } from '@/hooks/useBrowseViewport'
 import { useColumnWidths } from '@/hooks/useColumnWidths'
 import { useNestedGridDensity } from '@/hooks/useGridDensity'
+import { useEvidenceTableRows } from '@/hooks/useVirtualTable'
 import {
   columnOrderParam,
   hasCustomColumnOrder,
@@ -154,6 +155,7 @@ export function SimilarAlbumBrowser({
   const { keys: order, save: setOrder } = useStoredKeys(saved.order)
   const orderedFields = orderColumns(fields, order, 'title')
   const shownKeys = columnKeys ?? fields.map((column) => column.key)
+  const rows = useEvidenceTableRows(lists && shownKeys.includes('sharedLists'))
   const columns = orderedFields.filter((column) =>
     shownKeys.includes(column.key),
   )
@@ -395,6 +397,7 @@ export function SimilarAlbumBrowser({
           ) : (
             <table
               className="ds-table"
+              data-touch={rows.dataTouch}
               data-layout="fixed"
               aria-label={label}
               style={{ width: `calc(${tableWidths.join(' + ')})` }}

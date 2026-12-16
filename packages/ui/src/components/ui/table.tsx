@@ -4,8 +4,9 @@ import { cn } from '../../lib/utils'
 import { Button, ButtonFeedbackLabel, type ButtonFeedback } from './button'
 
 /**
- * The one table. Header 28px, rows 32px, identity column first, numbers
- * right-aligned. `align="end"` right-aligns a column; `sticky` pins it at the
+ * The one table. Header 28px, rows 32px (40px with data-touch for evidence),
+ * identity column first, numbers right-aligned. `align="end"` right-aligns
+ * a column; `sticky` pins it at the
  * given left offset and `stickyEdge` marks the last left-pinned column.
  * `stickyEnd` pins a trailing action column to the right. All three options
  * apply only above 700px with a fine primary pointer.

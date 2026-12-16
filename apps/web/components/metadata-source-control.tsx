@@ -78,6 +78,15 @@ function tagSourceExplanation(
   }
 }
 
+function focusSourcesOnRetryRemoval(action: HTMLSpanElement | null) {
+  if (!action) return
+  return () => {
+    if (!action.contains(document.activeElement)) return
+    const panel = action.closest<HTMLElement>('[popover]')
+    if (panel?.matches(':popover-open')) panel.focus({ preventScroll: true })
+  }
+}
+
 function TagSources({
   mediaType,
   name,
@@ -134,9 +143,11 @@ function TagSources({
         <Notice
           tone="danger"
           action={
-            <ReadButton size="xs" read={query.retry}>
-              Retry
-            </ReadButton>
+            <span className="ds-actions" ref={focusSourcesOnRetryRemoval}>
+              <ReadButton size="xs" read={query.retry}>
+                Retry
+              </ReadButton>
+            </span>
           }
         >
           Could not load sources.
