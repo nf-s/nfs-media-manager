@@ -715,8 +715,10 @@
     .media-detail [data-state='active'][role='tabpanel'] {
       margin-top: 12px;
     }
-    .media-detail [role='tablist'] {
+    .media-detail :is(.ds-tabstrip, [role='tablist']) {
       max-width: 100%;
+    }
+    .media-detail [role='tablist'] {
       overflow-x: auto;
       justify-content: flex-start;
       scrollbar-width: none;
@@ -831,7 +833,7 @@
     }
     .media-inspector > :not(.inspector-resize-handle),
     .media-inspector .inspector-scroll > *,
-    .media-inspector :is(.table-scroll, pre, [role='tablist']) {
+    .media-inspector :is(.table-scroll, pre, .ds-tabstrip, [role='tablist']) {
       min-width: 0;
       max-width: 100%;
     }

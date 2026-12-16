@@ -197,7 +197,7 @@
 }
 
 /* Job detail */
-.ops-job .ds-tabs {
+.ops-job .ds-tabstrip {
   margin-top: var(--ds-6);
 }
 .ops-job .ds-notice + .ds-notice {

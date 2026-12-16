@@ -72,7 +72,8 @@ export function fitDetailList(element: HTMLElement) {
   const tabs =
     element
       .closest('.dtl-tabs')
-      ?.querySelector<HTMLElement>(':scope > .ds-tabs') ?? null
+      ?.querySelector<HTMLElement>(':scope > :is(.ds-tabstrip, .ds-tabs)') ??
+    null
   // Sticky tabs cover the top of the view once the list scrolls under them.
   const cover = () =>
     tabs && getComputedStyle(tabs).position === 'sticky'

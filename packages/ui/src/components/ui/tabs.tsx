@@ -45,8 +45,13 @@ export const TabsList = React.forwardRef<
 )
 TabsList.displayName = TabsPrimitive.List.displayName
 
-/** Scrolls a tab into view inside its row, clear of the row's scroll padding. */
-function revealTab(list: HTMLElement, tab: Element) {
+/** Keeps the selected tab clear of the row's edge controls. */
+function revealSelectedTab(list: HTMLElement) {
+  const tab =
+    list.scrollWidth > list.clientWidth
+      ? list.querySelector('[role="tab"][aria-selected="true"]')
+      : null
+  if (!tab) return
   const style = getComputedStyle(list)
   const start = parseFloat(style.scrollPaddingInlineStart) || 0
   const end = parseFloat(style.scrollPaddingInlineEnd) || 0
@@ -62,8 +67,8 @@ function revealTab(list: HTMLElement, tab: Element) {
 /**
  * The tablist in a `ds-tabstrip`, with the two edge controls. It marks the
  * sides with tabs out of view after each render, scroll and change of the
- * row's width, and brings the selected tab into view when it mounts and when
- * `selected` changes. The controls are for pointer and touch only: they are
+ * row's width, and brings the selected tab into view on mount, resize and
+ * changes to `selected`. The controls are for pointer and touch only: they are
  * not Tab stops, do not take focus and are hidden from screen readers, which
  * reach every tab through the tablist.
  */
@@ -96,18 +101,26 @@ const TabStrip = React.forwardRef<
 
   React.useLayoutEffect(() => {
     const list = listRef.current
-    const tab = list?.querySelector('[role="tab"][aria-selected="true"]')
-    if (list && tab) revealTab(list, tab)
+    if (list) revealSelectedTab(list)
   }, [selected])
 
   // A tab's label or count can change its width on any render.
   React.useLayoutEffect(measure)
 
-  // A narrower row fires no scroll event.
+  // Resizing the drawer or loading a wider font can hide the selection
+  // without firing a scroll event. Font changes need not resize the list.
   React.useLayoutEffect(() => {
     const list = listRef.current
     if (!list) return
-    const resize = new ResizeObserver(measure)
+    const refresh = () => {
+      if (listRef.current !== list) return
+      revealSelectedTab(list)
+      measure()
+    }
+    if (document.fonts?.status === 'loading')
+      void document.fonts.ready.then(refresh)
+    if (typeof ResizeObserver === 'undefined') return
+    const resize = new ResizeObserver(refresh)
     resize.observe(list)
     return () => resize.disconnect()
   }, [measure])

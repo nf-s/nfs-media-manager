@@ -74,11 +74,14 @@
 .dtl-tabs {
   min-width: 0;
 }
-.dtl-body .dtl-tabs > .ds-tabs {
+.dtl-tabs > .ds-tabstrip {
   position: sticky;
-  top: calc(var(--ds-6) * -1);
+  top: 0;
   z-index: 3;
   background: var(--ds-surface);
+}
+.dtl-body .dtl-tabs > .ds-tabstrip {
+  top: calc(var(--ds-6) * -1);
 }
 .dtl-text {
   margin: 0;

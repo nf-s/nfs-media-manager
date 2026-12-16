@@ -128,7 +128,7 @@ export function DetailTabs<Tab extends string>({
   const view = useDetailView()
   return (
     <Tabs value={value} onValueChange={onChange} className="dtl-tabs">
-      <TabsList aria-label={label}>
+      <TabsList aria-label={label} edges selected={value}>
         {tabs.map((tab) => (
           <TabsTrigger
             key={tab.value}

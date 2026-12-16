@@ -426,7 +426,7 @@ export function JobDetail({
         value={tab}
         onValueChange={(value) => view.replace(tabParams(value))}
       >
-        <TabsList aria-label="Job details">
+        <TabsList aria-label="Job details" edges selected={tab}>
           {tabs.map(({ value, label }) => (
             <TabsTrigger
               key={value}
