@@ -546,8 +546,8 @@ test('the standalone saved series reaches the end and keeps search, sort and sco
 
   await page.getByRole('button', { name: 'Table view', exact: true }).click()
   const table = members.getByRole('table', { name: 'Collection albums' })
-  const albumSort = table.getByRole('button', { name: 'Album', exact: true })
-  await albumSort.click()
+  const titleSort = table.getByRole('button', { name: 'Title', exact: true })
+  await titleSort.click()
   await expect(page).toHaveURL(/sortBy=title/)
   await expect(table.getByRole('row').nth(1)).toContainText(lastSeriesTitle)
 

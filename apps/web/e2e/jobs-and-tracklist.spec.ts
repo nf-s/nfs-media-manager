@@ -56,6 +56,56 @@ test('Jobs exposes the reason and keeps the original error in the log', async ({
   )
 })
 
+test('a narrow album drawer reveals Edit on a wide touch or mouse screen', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(
+    isMobile ? { width: 844, height: 390 } : { width: 1440, height: 900 },
+  )
+  await page.goto('/albums?view=table')
+  await page
+    .locator('a[data-workspace-href^="/albums/pv-album-"]:visible')
+    .first()
+    .click()
+  const drawer = page.getByRole('complementary', { name: 'Album details' })
+  const tabs = drawer.getByRole('tablist', { name: 'Album details' })
+  const edit = tabs.getByRole('tab', { name: 'Edit' })
+  const later = drawer.getByTitle('Show later tabs', { exact: true })
+  const earlier = drawer.getByTitle('Show earlier tabs', { exact: true })
+  const handle = drawer.getByRole('separator', { name: 'Resize details panel' })
+  async function expectEditRevealed() {
+    await expect(earlier).toBeVisible()
+    await expect(later).toBeHidden()
+    // The tab overlaps the strip's bottom border. Check both horizontal edges.
+    await expect(edit).toBeInViewport()
+    const exposed = await edit.evaluate((tab) => {
+      const box = tab.getBoundingClientRect()
+      return [box.left + 1, box.right - 1].every((x) =>
+        tab.contains(document.elementFromPoint(x, box.top + box.height / 2)),
+      )
+    })
+    expect(exposed).toBe(true)
+  }
+  await expect(edit).toBeVisible()
+  await expect(later).toBeHidden()
+  await handle.press('Home')
+  await expect(handle).toHaveAttribute('aria-valuenow', '360')
+  await expect(later).toBeVisible()
+  const size = isMobile ? '40px' : '32px'
+  await expect(later).toHaveCSS('width', size)
+  await expect(tabs).toHaveCSS('scroll-padding-inline-start', size)
+  if (isMobile) await later.tap()
+  else await later.click()
+  await expectEditRevealed()
+  await edit.click()
+  await expect(edit).toHaveAttribute('aria-selected', 'true')
+  await handle.press('End')
+  await expect(earlier).toBeHidden()
+  await handle.press('Home')
+  await expectEditRevealed()
+})
+
 test('the album drawer fits Scrobbles and remembers column resizing', async ({
   page,
   isMobile,

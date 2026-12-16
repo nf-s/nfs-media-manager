@@ -808,7 +808,7 @@ a:focus-visible > .ds-logo[data-none] {
 [data-touch] .ds-tabstrip > .ds-btn.ds-tabstrip-edge {
   width: var(--ds-h-touch);
 }
-@media (max-width: 700px) {
+@media (max-width: 700px), (pointer: coarse) {
   .ds-tabstrip > .ds-tabs {
     scroll-padding-inline: var(--ds-h-touch);
   }
