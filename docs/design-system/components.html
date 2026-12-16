@@ -1100,7 +1100,7 @@
               ) +
               g.rules([
                 '<b>For a row of tabs that may not fit</b> (<code>TabsList edges</code>, <code>ds-tabstrip</code>): the tabs of every detail drawer, sheet and page. The row keeps the item’s tab order and scrolls sideways; swiping still works.',
-                '<b>An edge control on each side that has tabs out of view,</b> and none when every tab fits. Pressing it scrolls the row three quarters of its width that way. It is a ghost icon button with a chevron, 40px wide on a phone and 32px elsewhere, with the pinned table column’s edge shadow.',
+                '<b>An edge control on each side that has tabs out of view,</b> and none when every tab fits. Pressing it scrolls the row three quarters of its width that way. It is a ghost icon button with a chevron, 40px wide on a phone or touch device and 32px with a mouse on wider screens, with the pinned table column’s edge shadow.',
                 '<b>The selected tab is brought into view</b> when the detail opens, when the tab changes by a link, Back or Forward, and when you return to the detail: pass the selected value as <code>selected</code>. Scroll padding keeps a selected or focused tab clear of a control.',
                 '<b>Keyboard and screen readers use the tablist.</b> Tab reaches the selected tab; Left and Right move to the next tab and select it; Home and End go to the first and last. The edge controls are not Tab stops and are hidden from screen readers.',
                 '<b>Never</b> put another tab, a count or an action in a control’s place, move tabs into a menu, or shorten the gaps to make a row fit.',
@@ -1220,7 +1220,7 @@
                 ]),
               ) +
               g.rules([
-                '<b>One toolbar order</b> on every Browse page and every Browse list inside a detail: actions, search, sort picker, direction, view switch, Filters button, count. Grid size and columns are in the Filters drawer, not in the row. Tables without a view switch drop the sort picker and view switch and keep their Columns button.',
+                '<b>One toolbar order</b> on every Browse page and every Browse list inside a detail: actions, search, sort picker, direction, view switch, Filters button, count. The Filters drawer holds Grid size and columns. In Similar albums, Grid size appears beside the count when it is the only setting. Tables without a view switch drop the sort picker and view switch and keep their Columns button.',
                 '<b>Every control is 28px.</b> Native selects use the same border, radius and chevron as buttons; the sort picker uses the select’s box.',
                 '<b>Include outside library</b> is an icon toggle in the toolbar actions. Its pressed state shows All known. Filters also offers Outside library and lets the owner choose which discovery sources to include.',
                 '<b>A radio</b> is the checkbox’s box on <code>input type="radio"</code> (<code>ds-check</code>). It picks one row of a table, in a column of its own, such as the version a track is shown as.',
@@ -1761,7 +1761,7 @@
               g.rules([
                 '<b>A row that needs attention</b> says why on its second line, in place of its description (<code>ds-cell-sub</code> with <code>data-tone</code>), and ends its identity cell with its one fix (<code>ds-cell-fix</code>, an extra-small button). Rows that need nothing keep their description and no fix.',
                 '<b>Tone by kind.</b> Use danger for a missing key or sign-in, a stopped queue and unresolved jobs. Use attention for a held queue (paused, cooling down, budget used). Name the problem and how many jobs the queue holds (<code>Cooldown · 16 held</code>). When unresolved jobs are the only problem, count both failures and cancellations (<code>2 jobs need attention</code>). The tooltip gives the full reason.',
-                '<b>One fix per row:</b> Add key, Sign in, Clear cooldown, Resume or Show jobs, whichever clears the reason. On that row it leaves the Actions column, so a phone reaches it without scrolling sideways. Keyboard order follows: title, then fix.',
+                '<b>One fix per row:</b> Add key, Sign in, Settings, Clear cooldown, Resume or Show jobs, whichever clears the reason. On that row it leaves the Actions column, so a phone reaches it without scrolling sideways. Keyboard order follows: title, then fix.',
                 '<b>Never a notice per row.</b> Above such a table the page shows one neutral summary line and a Needs attention filter in the toolbar (<a class="g-link" href="screens-ops.html#providers">Providers</a>).',
               ]) +
               g.sub('An album’s own tracklist') +
