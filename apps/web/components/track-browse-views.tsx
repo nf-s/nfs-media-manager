@@ -1,6 +1,7 @@
 'use client'
 
 import type { HTMLAttributes, ReactNode } from 'react'
+import { ThumbSlot } from '@repo/ui/components/ds/artwork'
 import { Card, CardTitle } from '@repo/ui/components/ds/card'
 import {
   ListHead,
@@ -66,19 +67,31 @@ function trackThumb(track: TrackIdentity) {
   )
 }
 
+/** Album tracklists can omit the thumbnail or reserve its place. */
+export type TrackTableCover = 'slot' | 'none'
+
 export function TrackTableTitle({
   track,
+  cover,
   titleActions,
   play,
   match,
   disclosure,
   subtitle,
-}: TrackViewProps & { disclosure?: ReactNode; subtitle?: ReactNode }) {
+}: TrackViewProps & {
+  cover?: TrackTableCover
+  disclosure?: ReactNode
+  subtitle?: ReactNode
+}) {
   const actions = useTrackRowMatch(match, usePhoneWidth(), play)
   return (
     <span className="ds-cell-id">
       {disclosure}
-      {trackThumb(track)}
+      {cover === 'slot' ? (
+        <ThumbSlot />
+      ) : cover === 'none' ? null : (
+        trackThumb(track)
+      )}
       {subtitle ? (
         <span className="ds-cell-two">
           {trackTitle(track, 'ds-cell-title')}

@@ -18,6 +18,8 @@ import {
   type ButtonFeedback,
 } from '@repo/ui/components/ui/button'
 import { Count } from '@repo/ui/components/ds/pill'
+import { gridDensities, type GridDensity } from '@/utils/media-grid'
+import { ActionMenu } from './action-menu'
 import { ResultLineSlot } from './result-line'
 
 const FilterPanelVisibility = createContext(true)
@@ -172,6 +174,38 @@ export function FilterDialog({
       </div>
     </dialog>,
     document.body,
+  )
+}
+
+/** A grid with no other view settings needs only the size choices. */
+export function GridSizePicker({
+  value,
+  onChange,
+}: {
+  value: GridDensity
+  onChange: (density: GridDensity) => void
+}) {
+  return (
+    <ActionMenu
+      label="Grid size"
+      className="dtl-more-pop"
+      items={[
+        {
+          group: 'Grid size',
+          choices: gridDensities.map((density) => ({
+            label: density.charAt(0).toUpperCase() + density.slice(1),
+            checked: density === value,
+            onSelect: () => onChange(density),
+          })),
+        },
+      ]}
+      trigger={(trigger) => (
+        <Button type="button" size="xs" {...trigger}>
+          Grid size
+          <ChevronDown className="ds-i" data-size="sm" aria-hidden />
+        </Button>
+      )}
+    />
   )
 }
 

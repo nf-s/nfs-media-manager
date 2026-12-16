@@ -26,6 +26,7 @@ import { fitDetailList } from '@/utils/detail-list-space'
 import { embeddedScrollClass } from '@/utils/embedded-browse'
 import { mediaGridGeometry, type BrowseView } from '@/utils/media-grid'
 import { BrowseItemsHead, ColumnChoices } from './browse-items'
+import { GridSizePicker } from './browse-filter-panel'
 import BrowseToolbar, { BrowseColumnsSection } from './browse-toolbar'
 import { DetailListFrame } from './detail-list-frame'
 import { MediaCard, MediaListRow, MediaTableTitle } from './media-browse-views'
@@ -285,7 +286,11 @@ export function SimilarAlbumBrowser({
         }}
         view={view}
         onViewChange={changeView}
-        density={{ value: density, onChange: changeDensity }}
+        countAction={
+          view === 'grid' && (
+            <GridSizePicker value={density} onChange={changeDensity} />
+          )
+        }
         filters={
           view === 'table' && (
             <BrowseColumnsSection>

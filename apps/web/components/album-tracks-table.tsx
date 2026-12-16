@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { BrowseField } from '@repo/schemas/browse'
 import type { AlbumDetail } from '@repo/schemas/media'
@@ -21,6 +21,7 @@ import { Button } from '@repo/ui/components/ui/button'
 import { formatCount } from '@repo/ui/lib/format'
 import { tableHeaderHeight, tableRowHeight } from '@/hooks/useVirtualTable'
 import { observeDetailListSpace } from '@/utils/detail-list-space'
+import { phoneMediaQuery } from '@/utils/media-grid'
 import { sortTableRows } from '@/utils/secondary-table'
 import {
   orderedTrackBrowseFields,
@@ -54,6 +55,7 @@ import {
   type TrackBrowseFiltering,
 } from './track-browse-items'
 import type { LocalTracks } from './track-merge-bar'
+import type { TrackTableCover } from './track-browse-views'
 import { ScrobbleShare, shareColumn } from './listening-meters'
 
 type TrackEntry = Extract<PlaylistEntry, { kind: 'track' }>
@@ -87,11 +89,23 @@ function browseColumn(
     : []
 }
 
+function subscribeTitleWidth(onChange: () => void) {
+  window.addEventListener('resize', onChange)
+  return () => window.removeEventListener('resize', onChange)
+}
+
+/** Apply the table's phone cap (--ds-col-max: 66vw) before removing the cover. */
+function albumTitleWidth() {
+  return window.matchMedia(phoneMediaQuery).matches
+    ? Math.min(248, Math.round(window.innerWidth * 0.66))
+    : 280
+}
+
 /**
  * The track number, then the Tracks Browse columns: Title, Artists on a
  * compilation, Duration and Scrobbles. Another column joins this list.
  */
-function albumTrackColumns(compilation: boolean): Column[] {
+function albumTrackColumns(compilation: boolean, titleWidth: number): Column[] {
   return [
     {
       key: 'position',
@@ -100,7 +114,7 @@ function albumTrackColumns(compilation: boolean): Column[] {
       resizable: false,
       sortLabel: 'Track number',
     },
-    ...browseColumn('title', 'title', { fill: true }),
+    ...browseColumn('title', 'title', { fill: true, width: titleWidth }),
     ...(compilation ? browseColumn('artists', 'artist') : []),
     ...browseColumn('duration', 'durationSec', { width: 84 }),
     ...browseColumn('scrobbles', 'scrobbles', { width: 96 }),
@@ -158,6 +172,7 @@ export function albumIsCompilation(album: AlbumDetail) {
 
 function AlbumTrackRow({
   entry,
+  cover,
   most,
   columns,
   source,
@@ -165,6 +180,7 @@ function AlbumTrackRow({
   filtering,
 }: {
   entry: TrackEntry
+  cover?: TrackTableCover
   most: number
   columns: readonly Column[]
   source: () => PlaybackSource
@@ -191,6 +207,7 @@ function AlbumTrackRow({
           {column.field ? (
             <TrackBrowseCell
               track={track}
+              cover={cover}
               field={column.field}
               play={
                 <LibraryTrackPlayButton
@@ -279,7 +296,18 @@ export default function AlbumTracksTable({ album }: { album: AlbumDetail }) {
   const [expanded, setExpanded] = useState(false)
   const view = albumTrackView(detail.params.get('albumTrackView'), album.id)
   const filtering = useDetailListFiltering('/tracks')
-  const columns = albumTrackColumns(albumIsCompilation(album))
+  const hasCover = ({ track }: Pick<TrackEntry, 'track'>) =>
+    Boolean(track.artworkUrl && track.artworkUrl !== album.artworkUrl)
+  const anyCover = album.tracks.some(hasCover)
+  const titleWidth = useSyncExternalStore(
+    subscribeTitleWidth,
+    albumTitleWidth,
+    () => 280,
+  )
+  const columns = albumTrackColumns(
+    albumIsCompilation(album),
+    anyCover ? titleWidth : titleWidth - 32,
+  )
   const widths = useTableWidths('album-overview-tracks', columns)
   const layout = widths.layout([
     rowSelectionWidth,
@@ -400,6 +428,7 @@ export default function AlbumTracksTable({ album }: { album: AlbumDetail }) {
             <AlbumTrackRow
               key={`${entry.position}:${entry.track.id}`}
               entry={entry}
+              cover={hasCover(entry) ? undefined : anyCover ? 'slot' : 'none'}
               most={most}
               columns={columns}
               tracks={tracks}

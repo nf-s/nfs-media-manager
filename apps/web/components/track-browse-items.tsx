@@ -16,7 +16,12 @@ import {
   TrackBrowseTags,
   TrackBrowseValue,
 } from './track-browse-cells'
-import { TrackCard, TrackListRow, TrackTableTitle } from './track-browse-views'
+import {
+  TrackCard,
+  TrackListRow,
+  TrackTableTitle,
+  type TrackTableCover,
+} from './track-browse-views'
 import { formatCount } from '@repo/ui/lib/format'
 import { formatTrackDuration } from '@/utils/track-browse'
 
@@ -250,15 +255,20 @@ export function TrackBrowseRow({
 /** One cell of the Tracks Browse table: the title cell, or a field's value. */
 export function TrackBrowseCell({
   track,
+  cover,
   field,
   play,
   titleActions,
   onFilter,
   filterHref,
-}: Omit<TrackBrowseItemProps, 'selected' | 'index'> & { field: BrowseField }) {
+}: Omit<TrackBrowseItemProps, 'selected' | 'index'> & {
+  field: BrowseField
+  cover?: TrackTableCover
+}) {
   return field.key === 'title' ? (
     <TrackTableTitle
       track={track}
+      cover={cover}
       match={{ track }}
       titleActions={titleActions}
       play={play}

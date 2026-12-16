@@ -103,12 +103,12 @@ const router = {
   prefetch: noNavigation,
 }
 
-async function render(search: URLSearchParams, detail = false) {
+async function render(search: URLSearchParams, detail = false, record = album) {
   const Detail = detail ? (await import('./media-detail')).default : null
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  client.setQueryData(['album', album.id], album)
+  client.setQueryData(['album', record.id], record)
   try {
     return renderToStaticMarkup(
       <QueryClientProvider client={client}>
@@ -125,9 +125,9 @@ async function render(search: URLSearchParams, detail = false) {
             >
               <AppRouterContext.Provider value={router}>
                 {Detail ? (
-                  <Detail mediaType="album" id={album.id} />
+                  <Detail mediaType="album" id={record.id} />
                 ) : (
-                  <AlbumTracksTable album={album} />
+                  <AlbumTracksTable album={record} />
                 )}
               </AppRouterContext.Provider>
             </PlaybackViewContext.Provider>
@@ -199,11 +199,12 @@ test('album track rows use Browse cells with both numeric headers inside the def
     html,
     /<th scope="col" data-align="end" data-sticky="" style="--ds-sticky-left:36px" aria-sort="ascending"><button type="button" class="ds-th-sort" aria-label="Track number">#<svg/,
   )
-  assert.match(html, /aria-valuenow="280"[^>]*><\/span><\/th>/)
-  // The Browse title cell: thumb, title, then the play group with More.
+  assert.match(html, /aria-valuenow="248"[^>]*><\/span><\/th>/)
+  assert.doesNotMatch(html, /ds-thumb|bi-thumb-link/)
+  // Without a cover the title comes first, then the play group with More.
   assert.match(
     html,
-    /<td class="ds-muted" data-align="end" data-sticky="" style="--ds-sticky-left:36px">1<\/td><td data-sticky="edge" style="--ds-sticky-left:92px"><span class="ds-cell-id"><a [^>]*class="bi-thumb-link" aria-label="Open details for Song A"[^>]*><span class="ds-thumb">.*?<\/a><a class="ds-cell-title" title="Song A" href="\/tracks\/fixture-track-1">Song A<\/a><span class="ds-play" data-place="row"><button[^>]*aria-label="Play Song A"/,
+    /<td class="ds-muted" data-align="end" data-sticky="" style="--ds-sticky-left:36px">1<\/td><td data-sticky="edge" style="--ds-sticky-left:92px"><span class="ds-cell-id"><a class="ds-cell-title" title="Song A" href="\/tracks\/fixture-track-1">Song A<\/a><span class="ds-play" data-place="row"><button[^>]*aria-label="Play Song A"/,
   )
   assert.match(html, /aria-label="More actions for Song A"/)
   assert.match(html, /aria-label="No tracks played"/)
@@ -218,10 +219,57 @@ test('album track rows use Browse cells with both numeric headers inside the def
   assert.ok(html.indexOf('Play Song Z') < html.indexOf('Play Instrumental'))
 })
 
-test('a compilation shows Artists as the Browse artist value', async () => {
-  const compilation = AlbumDetailSchema.parse({
+const albumCover = 'https://example.com/album.jpg'
+
+function withCovers(covers: (string | null)[]) {
+  return {
     ...album,
-    tracks: album.tracks.map((entry, index) =>
+    artworkUrl: albumCover,
+    tracks: album.tracks.map(({ track, ...entry }, index) => ({
+      ...entry,
+      track: { ...track, artworkUrl: covers[index] ?? null },
+    })),
+  }
+}
+
+test('repeated album covers take no space in the title column', async () => {
+  const html = await render(
+    new URLSearchParams(),
+    false,
+    withCovers([albumCover, albumCover, albumCover]),
+  )
+  assert.doesNotMatch(html, /ds-thumb|bi-thumb-link/)
+  assert.match(html, /aria-label="Resize Title"[^>]*aria-valuenow="248"/)
+})
+
+test('one distinct cover keeps the Browse width and aligns missing and repeated covers', async () => {
+  const html = await render(
+    new URLSearchParams(),
+    false,
+    withCovers([albumCover, albumCover + '?edition=2', null]),
+  )
+  assert.match(html, /aria-label="Resize Title"[^>]*aria-valuenow="280"/)
+  assert.equal(html.match(/class="bi-thumb-link"/g)?.length, 1)
+  assert.match(
+    html,
+    /class="bi-thumb-link" aria-label="Open details for Song Z"/,
+  )
+  assert.equal(
+    html.match(/class="ds-thumb-slot" aria-hidden="true"/g)?.length,
+    2,
+  )
+  assert.doesNotMatch(html, />Artists</)
+})
+
+test('a compilation shows Artists as the Browse artist value', async () => {
+  const compilationTracks = withCovers([
+    'https://example.com/a.jpg',
+    albumCover,
+    'https://example.com/b.jpg',
+  ])
+  const compilation = AlbumDetailSchema.parse({
+    ...compilationTracks,
+    tracks: compilationTracks.tracks.map((entry, index) =>
       index === 1
         ? { ...entry, track: { ...entry.track, artists: ['Guest artist'] } }
         : index === 2
@@ -245,6 +293,11 @@ test('a compilation shows Artists as the Browse artist value', async () => {
     ),
   )
   assert.match(html, /<button type="button" class="ds-th-sort">Artists</)
+  assert.equal(html.match(/class="bi-thumb-link"/g)?.length, 2)
+  assert.match(
+    html,
+    /class="ds-thumb-slot" aria-hidden="true"><\/span><a class="ds-cell-title" title="Song Z"/,
+  )
   assert.doesNotMatch(html, /Outside library/)
   assert.match(html, />Instrumental<\/a><span class="ds-play"/)
   // Without a page of its own, the artist opens Tracks filtered to it.
