@@ -676,6 +676,10 @@ test('an album filter pill outside Albums Browse opens Albums through the router
     event: undefined,
     document: testDocument,
     location,
+    // The album tracklist reads the phone width and listens for resizes.
+    matchMedia: () => ({ matches: false }),
+    addEventListener() {},
+    removeEventListener() {},
     setTimeout,
     clearTimeout,
   }

@@ -76,7 +76,6 @@ import {
   noRecentSources,
   readRecentSources,
   subscribeRecentSources,
-  type RecentSource,
 } from '@/utils/recently-played'
 import {
   ProviderSearchSection,
@@ -146,17 +145,6 @@ function RecentSources({ phone }: { phone: boolean }) {
     readRecentSources,
     noRecentSources,
   )
-  if (!sources.length) return null
-  return <RecentSourceList sources={sources} phone={phone} />
-}
-
-function RecentSourceList({
-  sources,
-  phone,
-}: {
-  sources: RecentSource[]
-  phone: boolean
-}) {
   const { apiBaseUrl } = useConfig()
   const ids = sources.flatMap(({ kind, itemId }) =>
     itemId ? [{ kind, itemId }] : [],
@@ -166,14 +154,16 @@ function RecentSourceList({
     enabled: ids.length > 0,
     staleTime: 0,
     retry: false,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         '/api/v1/recent-sources/resolve?' +
           new URLSearchParams({ sources: JSON.stringify(ids) }),
         ExistingSourcesSchema,
+        { signal },
       ),
   })
+  if (!sources.length) return null
   return (
     <Section title="Recently played from" flush>
       {existing.isError && (
