@@ -1701,7 +1701,7 @@
                     },
                     {
                       p: 'lastfm',
-                      sub: '2 failed jobs',
+                      sub: '2 jobs need attention',
                       tone: 'danger',
                       fix: 'Show jobs',
                       conn: ['done', 'Connected'],
@@ -1720,7 +1720,7 @@
               ) +
               g.rules([
                 '<b>A row that needs attention</b> says why on its second line, in place of its description (<code>ds-cell-sub</code> with <code>data-tone</code>), and ends its identity cell with its one fix (<code>ds-cell-fix</code>, an extra-small button). Rows that need nothing keep their description and no fix.',
-                '<b>Tone by kind.</b> Danger for a missing key or sign-in, a stopped queue and failed jobs; attention for a held queue (paused, cooling down, budget used). The reason names the problem, then how many jobs a held queue holds (<code>Cooldown · 16 held</code>), or how many failed when that is the only problem (<code>2 failed jobs</code>). The full reason is its tooltip.',
+                '<b>Tone by kind.</b> Use danger for a missing key or sign-in, a stopped queue and unresolved jobs. Use attention for a held queue (paused, cooling down, budget used). Name the problem and how many jobs the queue holds (<code>Cooldown · 16 held</code>). When unresolved jobs are the only problem, count both failures and cancellations (<code>2 jobs need attention</code>). The tooltip gives the full reason.',
                 '<b>One fix per row:</b> Add key, Sign in, Clear cooldown, Resume or Show jobs, whichever clears the reason. On that row it leaves the Actions column, so a phone reaches it without scrolling sideways. Keyboard order follows: title, then fix.',
                 '<b>Never a notice per row.</b> Above such a table the page shows one neutral summary line and a Needs attention filter in the toolbar (<a class="g-link" href="screens-ops.html#providers">Providers</a>).',
               ]) +
