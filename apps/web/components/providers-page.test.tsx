@@ -128,7 +128,7 @@ function row(html: string, name: string) {
 }
 
 test('the overview lists every provider once, grouped into accounts and metadata', () => {
-  const html = render()
+  const html = render('attention=all')
   assert.match(html, /<h1>Providers<\/h1><p>2 need attention<\/p>/)
   assert.match(html, /3 providers/)
   const accounts = html.indexOf('<td colSpan="11">Accounts</td>')
@@ -149,7 +149,7 @@ test('the overview lists every provider once, grouped into accounts and metadata
 })
 
 test('rows show connection, queue with its reason, counts, last success and requests', () => {
-  const html = render()
+  const html = render('attention=all')
   const waiting = row(html, 'Fixture Ratings')
   assert.match(waiting, /data-status="done"[^>]*>Key set</)
   assert.match(
@@ -169,7 +169,8 @@ test('rows show connection, queue with its reason, counts, last success and requ
   )
   assert.match(waiting, />3 h ago</)
   assert.match(waiting, /aria-label="83 requests in the last 24 hours"/)
-  assert.match(waiting, />Album ratings</)
+  assert.match(waiting, />Cooldown · 38 held</)
+  assert.doesNotMatch(waiting, />Album ratings</)
   assert.match(waiting, />Server</)
   assert.match(waiting, />Clear cooldown</)
 
@@ -242,7 +243,7 @@ test('connection states use the connection wording', () => {
 })
 
 test('budget shows used of limit with its reset, or no limit', () => {
-  const html = render()
+  const html = render('attention=all')
   const waiting = row(html, 'Fixture Ratings')
   assert.match(
     waiting,
@@ -251,41 +252,143 @@ test('budget shows used of limit with its reset, or no limit', () => {
   assert.match(row(html, 'Fixture Films'), />No limit</)
 })
 
-test('problems rise to the top with the action that fixes them', () => {
-  const html = render()
-  const notices = html.slice(
-    html.indexOf('providers-notices'),
-    html.indexOf('<table'),
-  )
+test('the filter, heading, summary and fixes count each affected provider once', () => {
+  const failed = provider({
+    id: 'fixture-failed',
+    name: 'Fixture Failed',
+    jobs: { queued: 0, running: 0, failed: 1, attention: 1 },
+  })
+  const setup = (client: QueryClient) =>
+    client.setQueryData(
+      ['providers', 'overview', 'all'],
+      overview([account, films, ratings, failed]),
+    )
+  const html = render('', setup)
+  assert.match(html, /3 need attention/)
   assert.match(
-    notices,
-    /data-tone="attention"[^>]*>.*Fixture Ratings: Cooling down: Provider rate limit reached \(HTTP 429\) 38 jobs are queued\./,
+    html,
+    /aria-pressed="true"[^>]*>Needs attention<span class="ds-count">3</,
   )
-  assert.match(notices, /href="\/providers\/fixture-ratings">Open</)
+  assert.match(html, />3 of 4 providers</)
+  assert.match(html, /class="ds-notice" role="status"/)
   assert.match(
-    notices,
-    /data-tone="danger"[^>]*>.*Fixture Account: Sign in to the account/,
+    html,
+    /1 needs a key or sign-in · 1 has a held queue · 1 has only failed jobs\. Held: jobs waiting on the problem\./,
   )
-  const keyNeeded = render('', (client) =>
+  assert.match(html, />Show all 4</)
+  assert.doesNotMatch(html, /Fixture Films/)
+  const all = render('attention=all', setup)
+  assert.match(all, /aria-pressed="false"/)
+  assert.match(all, />4 providers</)
+  assert.match(all, /Fixture Films/)
+  assert.doesNotMatch(all, /ds-notice/)
+  for (const page of [html, all]) {
+    const signIn = row(page, 'Fixture Account')
+    assert.match(
+      signIn,
+      /data-tone="danger" title="Sign in to the account">Sign in to the account</,
+    )
+    assert.match(
+      signIn,
+      /href="\/providers\/fixture-account\?tab=settings">Sign in</,
+    )
+    const waiting = row(page, 'Fixture Ratings')
+    assert.match(
+      waiting,
+      /data-tone="attention" title="Cooldown · 38 held">Cooldown · 38 held</,
+    )
+    assert.match(
+      waiting,
+      /ds-cell-fix"><button[^>]*>Clear cooldown<\/button><\/span><\/span><\/td>/,
+    )
+    assert.equal(waiting.match(/Clear cooldown/g)?.length, 1)
+    const jobs = row(page, 'Fixture Failed')
+    assert.match(jobs, /data-tone="danger" title="1 failed job">1 failed job</)
+    assert.match(
+      jobs,
+      /href="\/jobs\?provider=fixture-failed&amp;status=attention">Show jobs</,
+    )
+  }
+})
+
+test('jobs needing attention can include cancellations without failures', () => {
+  const html = render('', (client) =>
+    client.setQueryData(
+      ['providers', 'overview', 'all'],
+      overview([provider({ jobs: { ...films.jobs, attention: 1 } })]),
+    ),
+  )
+  assert.match(html, /1 has jobs needing attention/)
+  assert.match(html, />1 job needs attention</)
+  assert.doesNotMatch(html, /failed job/)
+  assert.match(html, /status=attention">Show jobs</)
+})
+
+test('missing access takes priority over a stopped queue and failed jobs', () => {
+  const html = render('', (client) =>
     client.setQueryData(
       ['providers', 'overview', 'all'],
       overview([
         provider({
           connection: { state: 'needs-key', method: 'key', detail: null },
+          queue: {
+            state: 'stopped',
+            reason: 'access-denied',
+            until: null,
+            detail: null,
+          },
+          jobs: { ...ratings.jobs, queued: 2 },
         }),
       ]),
     ),
   )
+  assert.match(html, /1 needs attention/)
+  assert.match(html, /1 needs a key or sign-in\. Held:/)
+  assert.match(html, /data-tone="danger" title="Access denied · 2 held"/)
   assert.match(
-    keyNeeded,
+    html,
     /href="\/providers\/fixture-ratings\?tab=settings">Add key</,
   )
-  assert.doesNotMatch(
-    render('', (client) =>
-      client.setQueryData(['providers', 'overview', 'all'], overview([films])),
-    ),
-    /providers-notices/,
+  assert.doesNotMatch(html, /Show jobs|Resume|has a held queue/)
+})
+
+test('queue fixes use Settings or the held jobs when dispatch is unavailable', () => {
+  const reasons: NonNullable<ProviderOverviewItem['queue']['reason']>[] = [
+    'not-configured',
+    'worker-offline',
+    'rate-limit',
+    'budget',
+    'stopped',
+    'paused',
+  ]
+  for (const reason of reasons) {
+    const item = provider({
+      queue: {
+        state: reason === 'stopped' || reason === 'paused' ? reason : 'waiting',
+        reason,
+        until: null,
+        detail: null,
+      },
+    })
+    const html = render('', (client) =>
+      client.setQueryData(['providers', 'overview', 'all'], overview([item])),
+    )
+    assert.match(
+      row(html, item.name),
+      reason === 'not-configured' || reason === 'worker-offline'
+        ? /href="\/providers\/fixture-ratings\?tab=settings">Settings</
+        : /href="\/jobs\?provider=fixture-ratings&amp;status=queued">Show jobs</,
+    )
+  }
+})
+
+test('no problems leaves the toggle released with no count or summary', () => {
+  const html = render('', (client) =>
+    client.setQueryData(['providers', 'overview', 'all'], overview([films])),
   )
+  assert.match(html, /aria-pressed="false"[^>]*>Needs attention<\/button>/)
+  assert.doesNotMatch(html, /ds-notice|ds-cell-fix|needs attention<\/p>/)
+  assert.match(row(html, films.name), />Films</)
 })
 
 test('the library filter reads the mediaType of old links', () => {

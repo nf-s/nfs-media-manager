@@ -4,90 +4,45 @@ import { ReadButton } from '@/components/read-button'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { useQuery } from '@tanstack/react-query'
-import { z } from 'zod'
-import {
-  ProviderSummarySchema,
-  type ProviderOverviewItem,
-} from '@repo/schemas/provider'
+import { providerListOptions } from '@/utils/provider-health'
 import { Notice, State } from '@repo/ui/components/ds/feedback'
 import {
   PageHead,
   Select,
   Toolbar,
   ToolbarCount,
+  ToolbarToggle,
 } from '@repo/ui/components/ds/toolbar'
 import { Button } from '@repo/ui/components/ui/button'
 import { formatCount, formatItemCount } from '@repo/ui/lib/format'
-import { fetchApiData } from '@/utils/api'
+import { replaceWorkspaceUrl } from '../detail-inspector-context'
 import {
-  connectionNeedsAction,
-  connectionStatus,
   parseProviderLibrary,
-  providerHref,
+  providerAttentionSummary,
   providerLibraryOptions,
   providerNeedsAttention,
   providerOverviewQuery,
-  queueBlocked,
-  queueStatus,
 } from '@/utils/provider-overview'
 import { useConfig } from '../providers'
 import { detailLocation } from '@/utils/detail-inspector'
 import { ProviderOverviewTable } from '../provider-overview-table'
-
-/** A provider that needs the owner, with the sentence that says why. */
-function ProviderProblem({ item }: { item: ProviderOverviewItem }) {
-  const blocked = queueBlocked(item.queue)
-  const signIn = connectionNeedsAction(item.connection)
-  const reason = blocked
-    ? (item.queue.detail ?? queueStatus(item.queue).label)
-    : (item.connection.detail ?? connectionStatus(item.connection).label)
-  const queued =
-    blocked && item.jobs.queued > 0
-      ? ` ${formatItemCount(item.jobs.queued, { one: 'job is', other: 'jobs are' })} queued.`
-      : ''
-  return (
-    <Notice
-      tone={signIn || item.queue.state === 'stopped' ? 'danger' : 'attention'}
-      action={
-        <Button size="xs" asChild>
-          <Link
-            href={providerHref(
-              item.id,
-              item.connection.state === 'needs-key' ? 'settings' : 'overview',
-            )}
-          >
-            {item.connection.state === 'needs-key' ? 'Add key' : 'Open'}
-          </Link>
-        </Button>
-      }
-    >
-      {item.name}: {reason}
-      {queued}
-    </Notice>
-  )
-}
 
 export default function ProvidersPageClient() {
   const { apiBaseUrl } = useConfig()
   const search = useSearchParams()
   const library = parseProviderLibrary(search.get('mediaType'))
   const overview = useQuery(providerOverviewQuery(apiBaseUrl, library))
-  const summaries = useQuery({
-    queryKey: ['providers'],
-    queryFn: ({ signal }) =>
-      fetchApiData(
-        apiBaseUrl,
-        '/api/v1/providers',
-        z.array(ProviderSummarySchema),
-        { signal },
-      ),
-  })
+  const summaries = useQuery(providerListOptions(apiBaseUrl))
   const items = overview.data?.providers ?? []
-  const problems = items.filter(
-    (item) =>
-      connectionNeedsAction(item.connection) || queueBlocked(item.queue),
-  )
-  const attention = items.filter(providerNeedsAttention).length
+  const problems = items.filter(providerNeedsAttention)
+  const attention = problems.length
+  const filtered = attention > 0 && search.get('attention') !== 'all'
+  function filterAttention(pressed: boolean) {
+    const params = new URLSearchParams(search)
+    if (pressed) params.delete('attention')
+    else params.set('attention', 'all')
+    replaceWorkspaceUrl(detailLocation('/providers', params), true)
+  }
   function libraryHref(value: string) {
     const params = new URLSearchParams(search)
     const next = parseProviderLibrary(value)
@@ -99,18 +54,20 @@ export default function ProvidersPageClient() {
     <section className="providers-overview" aria-label="Providers">
       <PageHead
         title="Providers"
-        note={attention > 0 && `${formatCount(attention)} need attention`}
+        note={
+          attention > 0 &&
+          formatItemCount(attention, {
+            one: 'needs attention',
+            other: 'need attention',
+          })
+        }
       />
       <Toolbar>
         <Select
           aria-label="Library"
           value={library ?? ''}
           onChange={(event) =>
-            window.history.replaceState(
-              null,
-              '',
-              libraryHref(event.target.value),
-            )
+            replaceWorkspaceUrl(libraryHref(event.target.value), true)
           }
         >
           {providerLibraryOptions.map((option) => (
@@ -119,8 +76,18 @@ export default function ProvidersPageClient() {
             </option>
           ))}
         </Select>
+        <ToolbarToggle
+          icon={null}
+          pressed={filtered}
+          count={attention || undefined}
+          disabled={!attention}
+          onPressedChange={filterAttention}
+        >
+          Needs attention
+        </ToolbarToggle>
         {overview.data && (
           <ToolbarCount>
+            {filtered && `${formatCount(attention)} of `}
             {formatItemCount(items.length, {
               one: 'provider',
               other: 'providers',
@@ -128,11 +95,18 @@ export default function ProvidersPageClient() {
           </ToolbarCount>
         )}
       </Toolbar>
-      {problems.length > 0 && (
+      {filtered && (
         <div className="providers-notices">
-          {problems.map((item) => (
-            <ProviderProblem key={item.id} item={item} />
-          ))}
+          <Notice
+            action={
+              <Button size="xs" onClick={() => filterAttention(false)}>
+                Show all {formatCount(items.length)}
+              </Button>
+            }
+          >
+            {providerAttentionSummary(problems)}. Held: jobs waiting on the
+            problem.
+          </Notice>
         </div>
       )}
       {overview.isError && !overview.data ? (
@@ -161,6 +135,7 @@ export default function ProvidersPageClient() {
       ) : (
         <ProviderOverviewTable
           items={items}
+          filtered={filtered}
           summaries={summaries.data ?? []}
           loading={overview.isPending}
         />

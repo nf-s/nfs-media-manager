@@ -7,7 +7,7 @@ import {
   type ProviderWaitReason,
 } from '@repo/schemas/provider'
 import type { StatusState } from '@repo/ui/components/ds/status'
-import { formatUntil } from '@repo/ui/lib/format'
+import { formatCount, formatItemCount, formatUntil } from '@repo/ui/lib/format'
 import { fetchApiData } from './api'
 import { detailLocation } from './detail-inspector'
 
@@ -215,6 +215,119 @@ export function providerNeedsAttention(item: ProviderOverviewItem) {
     queueBlocked(item.queue) ||
     item.jobs.attention > 0
   )
+}
+
+/** Count a provider once, giving access problems priority over a held queue. */
+function attentionKind(item: ProviderOverviewItem) {
+  if (!providerNeedsAttention(item)) return null
+  if (connectionNeedsAction(item.connection)) return 'access'
+  return queueBlocked(item.queue) ? 'queue' : 'jobs'
+}
+
+/** Jobs also counts unresolved cancellations, which are not failures. */
+function hasNonFailedJobs({ jobs }: ProviderOverviewItem) {
+  return jobs.attention > jobs.failed
+}
+
+export function providerAttentionSummary(
+  items: readonly ProviderOverviewItem[],
+) {
+  const counts = { access: 0, queue: 0, jobs: 0 }
+  let includesCancellations = false
+  for (const item of items) {
+    const kind = attentionKind(item)
+    if (kind) counts[kind]++
+    if (kind === 'jobs' && hasNonFailedJobs(item)) includesCancellations = true
+  }
+  return [
+    counts.access &&
+      formatItemCount(counts.access, {
+        one: 'needs a key or sign-in',
+        other: 'need a key or sign-in',
+      }),
+    counts.queue &&
+      formatItemCount(counts.queue, {
+        one: 'has a held queue',
+        other: 'have a held queue',
+      }),
+    counts.jobs &&
+      formatItemCount(
+        counts.jobs,
+        includesCancellations
+          ? {
+              one: 'has jobs needing attention',
+              other: 'have jobs needing attention',
+            }
+          : {
+              one: 'has only failed jobs',
+              other: 'have only failed jobs',
+            },
+      ),
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
+type ProviderProblem = {
+  reason: string
+  tone: 'attention' | 'danger'
+  fix:
+    | 'Sign in'
+    | 'Add key'
+    | 'Settings'
+    | 'Clear cooldown'
+    | 'Resume'
+    | 'Show jobs'
+}
+
+export function providerProblem(
+  item: ProviderOverviewItem,
+  cooldownUntil: string | null,
+  canResume: boolean,
+): ProviderProblem | null {
+  const kind = attentionKind(item)
+  if (!kind) return null
+  if (kind === 'jobs')
+    return {
+      reason: formatItemCount(
+        item.jobs.attention,
+        hasNonFailedJobs(item)
+          ? {
+              one: 'job needs attention',
+              other: 'jobs need attention',
+            }
+          : {
+              one: 'failed job',
+              other: 'failed jobs',
+            },
+      ),
+      tone: 'danger',
+      fix: 'Show jobs',
+    }
+  const { queue, connection, jobs } = item
+  const label = queue.reason
+    ? reasonLabels[queue.reason]
+    : queueStatus(queue).label
+  const reason = queueBlocked(queue)
+    ? `${label.charAt(0).toUpperCase()}${label.slice(1)} · ${formatCount(jobs.queued)} held`
+    : (connection.detail ?? connectionStatus(connection).label)
+  if (kind === 'access')
+    return {
+      reason,
+      tone: 'danger',
+      fix: connection.state === 'needs-key' ? 'Add key' : 'Sign in',
+    }
+  const tone = queue.state === 'stopped' ? 'danger' : 'attention'
+  if (cooldownUntil) return { reason, tone, fix: 'Clear cooldown' }
+  if (canResume && (queue.reason === 'paused' || queue.reason === 'stopped'))
+    return { reason, tone, fix: 'Resume' }
+  if (
+    queue.reason === 'worker-offline' ||
+    queue.reason === 'not-configured' ||
+    queue.reason === 'access-denied'
+  )
+    return { reason, tone, fix: 'Settings' }
+  return { reason, tone, fix: 'Show jobs' }
 }
 
 /** The cooldown end the clear request must name, while one is active. */

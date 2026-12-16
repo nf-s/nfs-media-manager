@@ -8,6 +8,15 @@
 .providers-overview > .providers-notices {
   padding: 0 var(--ds-gutter) var(--ds-4);
 }
+/* The action summary spans the table, but its controls must fit the scrollport. */
+.providers-overview .ds-table-wrap {
+  container-type: inline-size;
+}
+.providers-overview .providers-row-notes > * {
+  position: sticky;
+  left: var(--ds-gutter);
+  max-width: calc(100cqi - var(--ds-gutter) * 2 - var(--ds-7));
+}
 .providers-row-skeleton {
   height: var(--ds-h-xs);
 }

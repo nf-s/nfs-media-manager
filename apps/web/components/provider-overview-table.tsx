@@ -1,6 +1,9 @@
 'use client'
 
 import Link from 'next/link'
+import { useState } from 'react'
+import { useColumnWidths } from '@/hooks/useColumnWidths'
+import { defaultColumnWidth, tableWidthLimits } from '@/utils/column-widths'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import type {
   ProviderOverviewItem,
@@ -11,7 +14,7 @@ import { Meter } from '@repo/ui/components/ds/meter'
 import { Count, EmptyValue, ProviderMark } from '@repo/ui/components/ds/pill'
 import { Status } from '@repo/ui/components/ds/status'
 import { Sparkline } from '@repo/ui/components/ds/trend-chart'
-import { Button } from '@repo/ui/components/ui/button'
+import { Button, mutationFeedback } from '@repo/ui/components/ui/button'
 import {
   Table,
   TableBody,
@@ -32,7 +35,10 @@ import {
   connectionStatus,
   providerHref,
   providerJobsHref,
+  providerNeedsAttention,
+  providerProblem,
   providerPurpose,
+  queueBlocked,
   queueStatus,
   runsOnLabel,
 } from '@/utils/provider-overview'
@@ -46,7 +52,7 @@ import {
   ProviderDispatchReview,
   useProviderDispatch,
 } from './provider-job-dispatch'
-import { useTableWidths } from './secondary-table'
+import { fixedTableLayout } from './secondary-table'
 
 type Column = {
   key: string
@@ -57,7 +63,7 @@ type Column = {
 }
 
 const columns: readonly Column[] = [
-  { key: 'provider', label: 'Provider', width: 240, fill: true },
+  { key: 'provider', label: 'Provider', width: 264, fill: true },
   { key: 'connection', label: 'Connection', width: 128 },
   { key: 'queue', label: 'Queue', width: 196 },
   { key: 'queued', label: 'Queued', width: 72, end: true },
@@ -78,20 +84,36 @@ const groups: { key: ProviderOverviewItem['group']; label: string }[] = [
 /** Every provider in one table, grouped into accounts and metadata. */
 export function ProviderOverviewTable({
   items,
+  filtered,
   summaries,
   loading = false,
   now = new Date(),
 }: {
   items: readonly ProviderOverviewItem[]
+  filtered: boolean
   summaries: readonly ProviderSummary[]
   loading?: boolean
   now?: Date
 }) {
-  const widths = useTableWidths('provider-overview', columns)
-  const layout = widths.layout(
+  // Keep the stored width, but leave room for the mark, name and Clear cooldown.
+  const widths = useColumnWidths(
+    'table:provider-overview',
+    (column: Column) => column.width,
+    items.some(providerNeedsAttention) ? { provider: 200 } : {},
+    tableWidthLimits,
+  )
+  // A successful fix can remove its own provider from the filter before
+  // the mutation finishes. Keep the reviewed action's result in its place.
+  const [reviewed, setReviewed] = useState<string>()
+  const layout = fixedTableLayout(
     columns.map((column) =>
       column.key === 'actions' ? column.width : column.key,
     ),
+    (key) => {
+      const column = columns.find((item) => item.key === key)
+      return column ? widths.widthFor(column) : defaultColumnWidth
+    },
+    columns.find((item) => item.fill)?.key,
   )
   return (
     <Table aria-label="Providers" rows="two" {...layout.table}>
@@ -105,9 +127,7 @@ export function ProviderOverviewTable({
               sticky={index === 0 ? 0 : undefined}
               stickyEdge={index === 0}
               resizer={
-                column.key === 'actions'
-                  ? undefined
-                  : widths.resizer(column.key)
+                column.key === 'actions' ? undefined : widths.resizer(column)
               }
             >
               {column.key === 'actions' ? (
@@ -129,16 +149,28 @@ export function ProviderOverviewTable({
               </TableRow>
             ))
           : groups.map((group) => {
-              const rows = items.filter((item) => item.group === group.key)
+              const rows = items.filter(
+                (item) =>
+                  item.group === group.key &&
+                  (!filtered ||
+                    providerNeedsAttention(item) ||
+                    reviewed === item.id),
+              )
               if (!rows.length) return null
               return [
-                <TableRow key={group.key} group>
-                  <TableCell colSpan={columns.length}>{group.label}</TableCell>
-                </TableRow>,
+                (!filtered || rows.some(providerNeedsAttention)) && (
+                  <TableRow key={group.key} group>
+                    <TableCell colSpan={columns.length}>
+                      {group.label}
+                    </TableCell>
+                  </TableRow>
+                ),
                 ...rows.map((item) => (
                   <ProviderOverviewRow
                     key={item.id}
                     item={item}
+                    resultOnly={filtered && !providerNeedsAttention(item)}
+                    onReview={setReviewed}
                     summary={summaries.find(
                       (summary) => summary.id === item.id,
                     )}
@@ -180,10 +212,14 @@ function JobCount({
 
 function ProviderOverviewRow({
   item,
+  resultOnly,
+  onReview,
   summary,
   now,
 }: {
   item: ProviderOverviewItem
+  resultOnly: boolean
+  onReview: (id: string) => void
   summary: ProviderSummary | undefined
   now: Date
 }) {
@@ -195,11 +231,80 @@ function ProviderOverviewRow({
       supportsJobDispatchControl: false,
     },
   )
+  if (resultOnly) {
+    const result = cooldown.clear.isSuccess
+      ? 'Cooldown cleared'
+      : dispatch.update.isSuccess && dispatch.update.variables === 'resume'
+        ? 'Restart requested'
+        : null
+    return (
+      result && (
+        <TableRow child>
+          <TableCell colSpan={columns.length} className="providers-row-notes">
+            <div role="status">
+              {item.name} · {result}
+            </div>
+          </TableCell>
+        </TableRow>
+      )
+    )
+  }
   const connection = connectionStatus(item.connection)
   const queue = queueStatus(item.queue, now)
   const cooldownUntil = activeCooldownUntil(item.queue, now)
   const requests = item.requests24h.reduce((sum, count) => sum + count, 0)
-  const purpose = providerPurpose(item)
+  const problem = providerProblem(
+    item,
+    cooldownUntil,
+    Boolean(summary?.supportsJobDispatchControl && dispatch.data),
+  )
+  const description = problem?.reason ?? providerPurpose(item)
+  const fix = problem?.fix
+  const clear = cooldownUntil && !cooldown.confirming && (
+    <Button
+      size="xs"
+      variant={fix === 'Clear cooldown' ? 'default' : 'ghost'}
+      onClick={() => {
+        onReview(item.id)
+        cooldown.start(cooldownUntil)
+      }}
+    >
+      Clear cooldown
+    </Button>
+  )
+  const action =
+    fix === 'Clear cooldown' ? (
+      clear
+    ) : fix === 'Resume' ? (
+      !dispatch.reviewing && (
+        <Button
+          size="xs"
+          title={dispatch.resumeLabel}
+          disabled={dispatch.waitingToResume || dispatch.update.isPending}
+          onClick={() => {
+            onReview(item.id)
+            dispatch.startReview('resume')
+          }}
+        >
+          Resume
+        </Button>
+      )
+    ) : fix ? (
+      <Button size="xs" asChild>
+        <Link
+          href={
+            fix === 'Show jobs'
+              ? providerJobsHref(
+                  item.id,
+                  queueBlocked(item.queue) ? 'queued' : 'attention',
+                )
+              : providerHref(item.id, 'settings')
+          }
+        >
+          {fix}
+        </Link>
+      </Button>
+    ) : null
   const confirming =
     cooldown.confirming !== null ||
     cooldown.clear.isError ||
@@ -222,10 +327,17 @@ function ProviderOverviewRow({
               <Link className="ds-cell-title" href={providerHref(item.id)}>
                 {item.name}
               </Link>
-              <span className="ds-cell-sub" title={purpose}>
-                {purpose}
+              <span
+                className="ds-cell-sub"
+                data-tone={problem?.tone}
+                title={description}
+              >
+                {description}
               </span>
             </span>
+            {action && (
+              <span className="ds-cell-actions ds-cell-fix">{action}</span>
+            )}
           </span>
         </TableCell>
         <TableCell>
@@ -320,16 +432,33 @@ function ProviderOverviewRow({
         <TableCell>{runsOnLabel(item)}</TableCell>
         <TableCell align="end">
           <span className="ds-cell-actions">
-            {cooldownUntil && !cooldown.confirming && (
-              <Button
-                size="xs"
-                variant="ghost"
-                onClick={() => cooldown.start(cooldownUntil)}
-              >
-                Clear cooldown
-              </Button>
+            {fix !== 'Clear cooldown' && clear}
+            {fix !== 'Resume' ? (
+              <ProviderDispatchActions dispatch={dispatch} compact />
+            ) : (
+              dispatch.data &&
+              (!dispatch.data.paused ||
+                dispatch.update.variables === 'pause') &&
+              !dispatch.reviewing && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={dispatch.update.isPending || dispatch.data.paused}
+                  feedback={
+                    dispatch.update.variables === 'pause'
+                      ? mutationFeedback(dispatch.update, {
+                          pending: 'Pausing…',
+                          success: 'Queue paused',
+                          error: 'Pause unconfirmed',
+                        })
+                      : undefined
+                  }
+                  onClick={() => dispatch.startReview('pause')}
+                >
+                  Pause queue
+                </Button>
+              )
             )}
-            <ProviderDispatchActions dispatch={dispatch} compact />
           </span>
         </TableCell>
       </TableRow>
