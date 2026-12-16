@@ -19,6 +19,7 @@ import {
   type PlaybackCatalogInput,
 } from '@repo/schemas/playback'
 import { env } from '@/env'
+import { createStableId } from '@/lib/media-utils'
 import { logApiRequest, requestQueryLogger } from '@/lib/request-log'
 import { parseSpotifyArtistAlbumPage } from '@/lib/spotify-artist-albums'
 import { spotifyTokenFixture } from '@/plugins/builtin/__tests__/fixtures/spotify'
@@ -1135,12 +1136,12 @@ it('saves a full playback queue and an overlapping observation with one lock acq
       end
       $$;
       create trigger wait_for_playback_queue_fixture before insert on media_item
-        for each row when (new.title in ('Contended queue album 00', 'Contended queue album 01'))
+        for each row when (new.title in ('Contended queue album 00', 'Contended queue track 01'))
         execute function wait_for_playback_queue_fixture()
     `)
     await fixture.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(6049652)`)
-      // The second album insert fails after the first track and album are saved.
+      // The second track fails after the album batch and first track are saved.
       expect((await send(batch)).status).toBe(500)
       expect(await countQueueMedia()).toBe(0)
     })
@@ -1191,12 +1192,14 @@ it('saves a full playback queue and an overlapping observation with one lock acq
     expect(replay.status).toBe(200)
     expect(await replay.json()).toEqual(initial)
     expect(await countQueueMedia()).toBe(100)
+    const logged = info.mock.calls
+      .map(([line]) => JSON.parse(line))
+      .filter(({ event }) => event === 'api.request')
     expect(
-      info.mock.calls
-        .map(([line]) => JSON.parse(line))
-        .filter(({ event }) => event === 'api.request')
-        .map(({ phases }) => phases.catalogWriteLock.drizzleStatementCount),
+      logged.map(({ phases }) => phases.catalogWriteLock.drizzleStatementCount),
     ).toEqual([1, 1, 1, 1])
+    for (const { drizzleStatementCount } of logged)
+      expect(drizzleStatementCount).toBeLessThan(400)
   } finally {
     await Promise.allSettled(requests)
     await fixture.execute(sql`
@@ -1206,6 +1209,139 @@ it('saves a full playback queue and an overlapping observation with one lock acq
     info.mockRestore()
   }
 }, 25_000)
+
+it('keeps the first queue album, fills its missing artwork and respects a rejected release', async () => {
+  const spotifyId = 'queueSharedAlbum'.padEnd(22, '0')
+  const artworkUrl = 'https://example.test/queue-art'
+  const credit = {
+    name: 'Queue credit',
+    spotifyId: 'queueArtist'.padEnd(22, '0'),
+  }
+  const items = ['First title', 'Later title'].map(
+    (title, index): PlaybackCatalogInput['items'][number] => ({
+      kind: 'track',
+      spotifyId: `queueSibling${index}`.padEnd(22, '0'),
+      title: `Sibling ${index}`,
+      album: { spotifyId, title },
+      artists: [credit],
+      isrc: `USABC123456${index}`,
+      artworkUrl: index ? artworkUrl : undefined,
+    }),
+  )
+  const result = await observePlaybackCatalog({
+    operation: 'playback-queue',
+    items,
+  })
+  const parent = result.items[0]?.album
+  if (!parent) throw new Error('Expected a queue album.')
+  expect(result.items[1]?.album).toEqual(parent)
+  for (const row of result.items) {
+    expect(row.artists).toMatchObject([credit])
+    expect(row.libraryTrackId).toBeUndefined()
+    expect(
+      await fixture.$count(
+        schema.providerReference,
+        and(
+          eq(schema.providerReference.mediaItemId, row.item.id),
+          eq(schema.providerReference.referenceType, 'isrc'),
+        ),
+      ),
+    ).toBe(0)
+  }
+  expect(
+    await fixture.query.mediaItem.findFirst({
+      where: eq(schema.mediaItem.id, parent.id),
+    }),
+  ).toMatchObject({ title: 'First title', artworkUrl, inLibrary: false })
+  const rejected = 'queueRejectedAlbum'.padEnd(22, '0')
+  const id = await seedParentAlbum('queue-rejected-member', rejected)
+  await fixture.insert(schema.providerReference).values({
+    id: 'rejected-queue-reference',
+    mediaItemId: id,
+    provider: 'spotify',
+    referenceType: 'spotify',
+    externalId: rejected,
+    metadata: { rejected: true },
+  })
+  const retry = await observePlaybackCatalog({
+    operation: 'playback-queue',
+    items: items.map((item, index) => ({
+      ...item,
+      spotifyId: `queueRejected${index}`.padEnd(22, '0'),
+      album: { spotifyId: rejected, title: 'Other edition' },
+    })),
+  })
+  expect(retry.items[0]?.album).toMatchObject({ inLibrary: false })
+  expect(retry.items[0]?.album?.id).not.toBe(id)
+  expect(retry.items[1]?.album).toEqual(retry.items[0]?.album)
+})
+
+it('resolves URL-only and competing queue album owners in order', async () => {
+  const unique = 'queueUrlOnly'.padEnd(22, '0')
+  const shared = 'queueAmbiguousUrl'.padEnd(22, '0')
+  const owner = await seedParentAlbum('queue-url-only', unique)
+  await seedParentAlbum('queue-url-a', shared)
+  await seedParentAlbum('queue-url-b', shared)
+  const items = [unique, shared, shared].map(
+    (spotifyId, index): PlaybackCatalogInput['items'][number] => ({
+      kind: 'track',
+      spotifyId: `queueUrlTrack${index}`.padEnd(22, '0'),
+      title: `URL track ${index}`,
+      album: { spotifyId, title: 'URL parent' },
+      artists: [],
+    }),
+  )
+  const observe = () =>
+    observePlaybackCatalog({ operation: 'playback-queue', items })
+  const result = await observe()
+  expect(result.items[0]?.album).toEqual({ id: owner, inLibrary: true })
+  expect(result.items[1]?.album).toMatchObject({ inLibrary: false })
+  expect(result.items[2]?.album).toEqual(result.items[1]?.album)
+  expect(await observe()).toEqual(result)
+})
+
+it('rechecks an occupied album address after the first queue track supplies its native reference', async () => {
+  for (const operation of [
+    'playback-recovery',
+    'playback-queue',
+  ] satisfies PlaybackCatalogInput['operation'][]) {
+    const prefix = operation === 'playback-queue' ? 'queued' : 'ordered'
+    const spotifyId = `${prefix}Unclaimed`.padEnd(22, '0')
+    const key = ['spotify', 'spotify', spotifyId]
+    const id = createStableId('catalog-album', JSON.stringify(key))
+    const separate = createStableId(
+      'catalog-album',
+      JSON.stringify([...key, 'separate']),
+    )
+    await seedParentAlbum(id, undefined, false)
+    await fixture.insert(schema.mediaOverride).values({
+      id: `${prefix}-rejection`,
+      mediaItemId: id,
+      field: 'albumMatchRejection',
+      value: {
+        provider: 'spotify',
+        sourceProvider: 'spotify',
+        snapshotId: 'fixture-rejected-snapshot',
+        referenceType: 'url',
+        identifier: `https://open.spotify.com/album/${spotifyId}`,
+      },
+    })
+    const { items } = await observePlaybackCatalog({
+      operation,
+      items: [1, 2].map((index) => ({
+        kind: 'track',
+        spotifyId: `${prefix}Recording${index}`.padEnd(22, '0'),
+        title: `Recording ${index}`,
+        album: { spotifyId, title: 'Former album' },
+        artists: [],
+      })),
+    })
+    expect(
+      items.map((item) => item.album?.id),
+      operation,
+    ).toEqual([id, separate])
+  }
+})
 
 it('writes a new and repeated 20-entry artist release page in bounded database work', async () => {
   const sourceId = 'artist-page-writer'

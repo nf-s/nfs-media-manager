@@ -7,10 +7,18 @@ import type {
 import { db } from '@/lib/db'
 import { artist, libraryTrack, mediaCredit, mediaItem } from '@/schemas/db'
 import { observeNamedArtistIdentities } from './catalog-artist-identities'
-import { observeCatalogMedia } from './catalog-discoveries'
+import {
+  observeCatalogMedia,
+  observeResolvedCatalogBatch,
+  resolveCatalogObservation,
+  resolveCatalogReferences,
+} from './catalog-discoveries'
 import { lockInteractiveCatalogWrites } from './catalog-write-lock'
 import type { CatalogLockWriter } from './catalog-write-diagnostics'
-import { observeSpotifyTrackAndAlbum } from './music-catalog-observations'
+import {
+  observeSpotifyTrackAndAlbum,
+  spotifyTrackAndAlbumObservations,
+} from './music-catalog-observations'
 import { playbackRecordingMembers } from './playback-recording-membership'
 import { readPlaybackAlbumParent } from './spotify-album-reference'
 
@@ -19,6 +27,43 @@ const playbackWriters = {
   'playback-queue': 'playback-queue',
   'playback-recovery': 'playback-recovery',
 } satisfies Record<PlaybackCatalogInput['operation'], CatalogLockWriter>
+
+async function observeQueueAlbums(
+  tx: Parameters<typeof observeCatalogMedia>[0],
+  entries: { track?: ReturnType<typeof spotifyTrackAndAlbumObservations> }[],
+) {
+  const parents = entries.flatMap(({ track }) =>
+    track?.album?.media.externalId ? [track.album] : [],
+  )
+  if (parents.length !== entries.length) return
+  // Playback resolves native identities only. A new reference can change
+  // an ambiguous or URL-based match for a later row, so keep those ordered.
+  const matches = await resolveCatalogReferences(
+    tx,
+    parents.map(({ media }) => media),
+  )
+  if (
+    [...matches.values()].some(
+      (m) => m.usedAlbumUrl || m.references.size > 1 || m.blocked.size,
+    )
+  )
+    return
+  const batch = parents.map(({ media, origin }) =>
+    resolveCatalogObservation(media, origin, matches),
+  )
+  // A first reference at an occupied address can reveal an earlier rejection.
+  // Resolve the next occurrence after that write, just as playlist imports do.
+  const unclaimed = batch.flatMap(({ existingId, id }) =>
+    existingId ? [] : [id],
+  )
+  if (
+    unclaimed.length &&
+    (await tx.$count(mediaItem, inArray(mediaItem.id, unclaimed)))
+  )
+    return
+  await observeResolvedCatalogBatch(tx, batch)
+  return new Map(batch.map(({ media, id }) => [media.externalId, id]))
+}
 
 /** Store the public catalog item only. No player commands or listening events. */
 export async function observePlaybackCatalog(
@@ -49,21 +94,46 @@ export async function observePlaybackCatalog(
         : item,
     )
   }
+  const entries = Array.from(unique.values(), (item) => {
+    const { spotifyId, kind, title, artworkUrl } = item
+    // A name from the device can label playback. Only provider IDs identify artists.
+    const credits = item.artists.flatMap(({ spotifyId: id, name }) =>
+      id ? [{ id, name }] : [],
+    )
+    const key = `${kind}:${spotifyId}`
+    const spotifyUrl = `https://open.spotify.com/${kind}/${spotifyId}`
+    const track =
+      kind === 'track'
+        ? spotifyTrackAndAlbumObservations(
+            {
+              spotifyTrackId: spotifyId,
+              title,
+              durationSec: item.durationSec,
+              spotifyAlbumId: item.album?.spotifyId ?? null,
+              albumName: item.album?.title ?? null,
+              artworkUrl: artworkUrl ?? null,
+              artists: credits.map(({ name }) => name),
+              artistCredits: credits,
+              spotifyUrl,
+            },
+            { operation, key, position: 1 },
+          )
+        : undefined
+    return { item, credits, key, spotifyUrl, track }
+  })
   return db.transaction(async (tx) => {
     await lockInteractiveCatalogWrites(tx, {
       writer:
         source === 'server' ? 'server-playback' : playbackWriters[operation],
     })
+    const savedAlbums =
+      operation === 'playback-queue' && entries.length > 1
+        ? await observeQueueAlbums(tx, entries)
+        : undefined
     const identities = []
-    for (const item of unique.values()) {
+    for (const { item, credits, key, spotifyUrl, track } of entries) {
       const { spotifyId, kind, title, artworkUrl } = item
-      // A name from the device can label playback. Only provider IDs identify artists.
-      const credits = item.artists.flatMap(({ spotifyId: id, name }) =>
-        id ? [{ id, name }] : [],
-      )
-      const key = `${kind}:${spotifyId}`
-      const spotifyUrl = `https://open.spotify.com/${kind}/${spotifyId}`
-      if (kind === 'album') {
+      if (!track) {
         const id = await observeCatalogMedia(
           tx,
           {
@@ -87,18 +157,8 @@ export async function observePlaybackCatalog(
 
       const { trackId, albumId } = await observeSpotifyTrackAndAlbum(
         tx,
-        {
-          spotifyTrackId: spotifyId,
-          title,
-          durationSec: item.durationSec,
-          spotifyAlbumId: item.album?.spotifyId ?? null,
-          albumName: item.album?.title ?? null,
-          artworkUrl: artworkUrl ?? null,
-          artists: credits.map(({ name }) => name),
-          artistCredits: credits,
-          spotifyUrl,
-        },
-        { operation, key, position: 1 },
+        track,
+        savedAlbums?.get(item.album?.spotifyId),
       )
       // An exact device track can supply a missing native parent reference.
       if (item.album?.spotifyId)

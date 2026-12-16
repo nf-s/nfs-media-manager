@@ -174,13 +174,20 @@ export function spotifyTrackAndAlbumObservations(
 
 export async function observeSpotifyTrackAndAlbum(
   tx: Transaction,
-  track: Parameters<typeof spotifyTrackAndAlbumObservations>[0],
-  origin: MusicObservationOrigin,
+  {
+    album,
+    recording,
+    isrc,
+  }: ReturnType<typeof spotifyTrackAndAlbumObservations> & {
+    isrc?: string | null
+  },
+  savedAlbumId?: string,
 ) {
-  const { album, recording } = spotifyTrackAndAlbumObservations(track, origin)
-  const albumId = album
-    ? await observeCatalogMedia(tx, album.media, album.origin)
-    : undefined
+  const albumId =
+    savedAlbumId ??
+    (album
+      ? await observeCatalogMedia(tx, album.media, album.origin)
+      : undefined)
   const trackId = await observeCatalogMedia(
     tx,
     { ...recording.media, albumId },
@@ -190,7 +197,7 @@ export async function observeSpotifyTrackAndAlbum(
     {
       mediaItemId: trackId,
       kind: 'track',
-      value: track.isrc,
+      value: isrc,
       origin: recording.origin,
     },
   ])
@@ -199,10 +206,15 @@ export async function observeSpotifyTrackAndAlbum(
 
 export async function observeSpotifySearchTrack(
   tx: Transaction,
-  track: Parameters<typeof observeSpotifyTrackAndAlbum>[1],
+  track: Parameters<typeof spotifyTrackAndAlbumObservations>[0],
   origin: MusicObservationOrigin,
 ) {
-  return (await observeSpotifyTrackAndAlbum(tx, track, origin)).trackId
+  return (
+    await observeSpotifyTrackAndAlbum(tx, {
+      ...spotifyTrackAndAlbumObservations(track, origin),
+      isrc: track.isrc,
+    })
+  ).trackId
 }
 
 export async function observeSpotifySearchResults(

@@ -1143,7 +1143,7 @@ export function resolveCatalogObservation(
   }
 }
 
-/** Store TIDAL suggestions or CSV albums after resolving identities under the catalogue lock. */
+/** Store TIDAL suggestions or album batches after resolving identities under the catalogue lock. */
 export async function observeResolvedCatalogBatch(
   tx: Transaction,
   entries: ReturnType<typeof resolveCatalogObservation>[],
@@ -1179,6 +1179,7 @@ export async function observeResolvedCatalogBatch(
       first
         ? {
             ...first,
+            artworkUrl: first.artworkUrl ?? media.artworkUrl,
             spotifyUrl: first.spotifyUrl ?? media.spotifyUrl,
             releaseDate: first.releaseDate ?? media.releaseDate,
             durationSec: first.durationSec ?? media.durationSec,
