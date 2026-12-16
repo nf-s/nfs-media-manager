@@ -186,6 +186,7 @@ const facetBudgets: Record<string, { blocks: number; temp: number }> = {
   'stress videos typed': { blocks: 52_000, temp: 0 },
   'stress mixes broad': { blocks: 130_000, temp: 5_000 },
   'stress mixes typed': { blocks: 110_000, temp: 5_000 },
+  'stress mixes miss': { blocks: 110_000, temp: 5_000 },
   'stress mixes outside': { blocks: 110_000, temp: 2_000 },
 }
 
@@ -404,6 +405,11 @@ it('reads suggestions with individually tagged videos and Mixes with inherited t
       from generate_series(1, 2000) n;
     insert into artist_provider_current_state (artist_id, provider, latest_snapshot_id)
       select 'stress-artist-' || n, 'lastfm', 'stress-profile-' || n from generate_series(1, 2000) n;
+    -- Canonical tags and identities exercise the artist label lookup at library scale.
+    insert into tag (id, media_type, name)
+      select 'style-' || n, 'album', 'Fixture style ' || n from generate_series(0, 3999) n;
+    insert into tag_identity (media_type, normalized_name, kind, tag_id)
+      select 'album', 'fixture style ' || n, 'general', 'style-' || n from generate_series(0, 3999) n;
     insert into tag (id, media_type, name) values ('stress-tag-track', 'album', 'Track synth');
     insert into track_tag (media_item_id, tag_id, owner)
       select 'stress-track-' || n, 'stress-tag-track', 'added' from generate_series(1, 2000) n;
@@ -433,6 +439,8 @@ it('reads suggestions with individually tagged videos and Mixes with inherited t
     'media_credit',
     'artist_provider_snapshot',
     'artist_provider_current_state',
+    'tag',
+    'tag_identity',
     'track_tag',
     'catalog_observation',
   ])
@@ -485,6 +493,13 @@ it('reads suggestions with individually tagged videos and Mixes with inherited t
     await request('facets', outside, options, 'stress mixes outside'),
   ).toEqual(archive)
   expect(
+    await request('facets', { ...typed, libraryScope: 'all' }, options),
+  ).toEqual([
+    tag('Inherited synth', 24_000),
+    tag('Track synth', 12_000),
+    tag('Station synth', 9_000),
+  ])
+  expect(
     await request(
       'facets',
       {
@@ -495,6 +510,15 @@ it('reads suggestions with individually tagged videos and Mixes with inherited t
       options,
     ),
   ).toEqual([tag('Inherited synth', 1)])
+
+  expect(
+    await request(
+      'facets',
+      { ...mixes, q: 'absent-style' },
+      options,
+      'stress mixes miss',
+    ),
+  ).toEqual([])
 
   const writer = await pool.connect()
   try {

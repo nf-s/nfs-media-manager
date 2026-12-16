@@ -1295,9 +1295,11 @@ async function queryFacets(query: SubscriptionFacetQuery) {
     if (!arrays) return []
     const mixGenres = key === 'genre' && query.library === 'mixes'
     const tags = mixGenres ? sql`coalesce(fallback.tags, ${arrays})` : arrays
+    // Suggestions span the library. Resolve canonical tags once instead of
+    // scanning the tag table again for each distinct artist label.
     const fallback = mixGenres
       ? sql`left join (select id, jsonb_agg(name) as tags
-        from (${inheritedMixTags(visibility)}) inherited group by id) fallback on fallback.id = i.id`
+        from (${inheritedMixTags(visibility, 'all')}) inherited group by id) fallback on fallback.id = i.id`
       : sql``
     // Items with identical arrays contribute the same values. Expand each
     // array once and count the items behind it once per case-insensitive value.

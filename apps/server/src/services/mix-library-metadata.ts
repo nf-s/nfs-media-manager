@@ -5,12 +5,12 @@ import { artistTagLabels } from './music-tags'
 import { normalizedTagSql } from './tag-state'
 
 /** Read the same billing and displayed tag sources for a page or a genre filter. */
-function mixMetadataCtes(rows: SQL) {
+function mixMetadataCtes(rows: SQL, lookup: 'page' | 'all' = 'page') {
   const artistTags = artistTagLabels(
     sql`select state.artist_id, state.latest_snapshot_id
     from artist_provider_current_state state
     where state.artist_id in (select artist_id from fallback_artists)`,
-    'page',
+    lookup,
   )
   return sql`mix_rows as materialized (${rows}),
     names as materialized (
@@ -85,11 +85,14 @@ export function mixPageMetadata(ids: SQL) {
 }
 
 /** Only station-untagged rows need library evidence for filters and facets. */
-export function inheritedMixTags(visibility?: SQL) {
-  return sql`with ${mixMetadataCtes(sql`
+export function inheritedMixTags(visibility?: SQL, lookup?: 'page' | 'all') {
+  return sql`with ${mixMetadataCtes(
+    sql`
     select i.id, i.tags, i.artists, s.title as show_title
     from subscription_item i join subscription_source s on s.id = i.source_id
     where i.type in ('rinse','nts','lotradio') and i.tags = '[]'::jsonb
-    ${visibility ? sql`and (${visibility})` : sql``}`)}
+    ${visibility ? sql`and (${visibility})` : sql``}`,
+    lookup,
+  )}
     select id, name from inherited`
 }

@@ -574,9 +574,11 @@ describe('mix rows', () => {
     const id = 'lotradio.tag-fallback'
     await pool.query(`
       insert into artist (id, name, merged_into_id) values ('former-fixture', 'Former Fixture', 'artist-dj');
-      insert into tag(id,media_type,name) values ('tag-foxtrot','album','Foxtrot');
+      insert into tag(id,media_type,name) values
+        ('tag-foxtrot','album','Foxtrot'), ('tag-fox','album','Fox');
+      insert into tag_alias(source_tag_id, target_tag_id) values ('tag-fox','tag-foxtrot');
       insert into artist_provider_snapshot (id, artist_id, provider, normalized_data, payload)
-        values ('fallback-profile', 'artist-dj', 'lastfm', '{"tags":["Foxtrot","foxtrot","Minimal"]}', '{}');
+        values ('fallback-profile', 'artist-dj', 'lastfm', '{"tags":["Fox","Foxtrot","foxtrot","Minimal"]}', '{}');
       insert into artist_provider_current_state (artist_id, provider, latest_snapshot_id)
         values ('artist-dj','lastfm','fallback-profile');
       insert into subscription_item (id, source_id, type, title, published_at, artists, search)
@@ -607,14 +609,17 @@ describe('mix rows', () => {
       expect(
         (await listSubscriptionBrowsePage(query(filter('Foxtrot')))).items,
       ).toMatchObject([expected])
+      // A hidden profile tag does not add to the two explicit station tags.
       expect(
-        await listSubscriptionFacets({ library: 'mixes', q: 'Foxtrot' }),
-      ).toContainEqual({
-        field: 'genre',
-        value: 'Foxtrot',
-        count: 1,
-        label: 'Tags: Foxtrot',
-      })
+        await listSubscriptionFacets({ library: 'mixes', q: 'Minimal' }),
+      ).toEqual([
+        { field: 'genre', value: 'Minimal', count: 2, label: 'Tags: Minimal' },
+      ])
+      expect(
+        await listSubscriptionFacets({ library: 'mixes', q: 'Fox' }),
+      ).toEqual([
+        { field: 'genre', value: 'Foxtrot', count: 1, label: 'Tags: Foxtrot' },
+      ])
       await pool.query(`
         insert into media_item(id,slug,title,media_type) values ('tagged-track','tagged-track','Fixture','track');
         insert into library_track(media_item_id) values ('tagged-track');
@@ -667,7 +672,8 @@ describe('mix rows', () => {
         delete from artist_provider_current_state where artist_id = 'artist-dj' and provider = 'lastfm';
         delete from artist_provider_snapshot where id='fallback-profile';
         delete from artist where id='former-fixture';
-        delete from tag where id='tag-foxtrot'`)
+        delete from tag_alias where source_tag_id='tag-fox';
+        delete from tag where id in ('tag-fox','tag-foxtrot')`)
     }
   })
 
