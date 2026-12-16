@@ -27,6 +27,7 @@ import { PageHead, Select } from '@repo/ui/components/ds/toolbar'
 import { formatCount, formatDateTime } from '@repo/ui/lib/format'
 import { useConfig } from '../providers'
 import ExternalLink from '../external-link'
+import SignOutButton from '../sign-out-button'
 import { SecondaryCell, SecondaryDataTable } from '../secondary-table'
 import {
   ApiKeyRateLimitFields,
@@ -268,11 +269,14 @@ export default function UserPageClient() {
       <PageHead
         title="User"
         actions={
-          <Button asChild>
-            <ExternalLink href={`${apiBaseUrl}/api/v1/scalar`}>
-              API documentation
-            </ExternalLink>
-          </Button>
+          <>
+            <Button asChild>
+              <ExternalLink href={`${apiBaseUrl}/api/v1/scalar`}>
+                API documentation
+              </ExternalLink>
+            </Button>
+            <SignOutButton />
+          </>
         }
       />
       <div className="ds-panelpad sec-stack">

@@ -628,9 +628,7 @@ test('each Browse and Ratings page has one hidden h1', async ({ page }) => {
   expect(failures).toEqual([])
 })
 
-test('Tracks offers Browse alone in the phone Page select', async ({
-  page,
-}) => {
+test('Tracks has no Ratings link or Page select', async ({ page }) => {
   await page.goto('/tracks')
   await expect(page.locator('.browse-scroll').first()).toBeVisible()
   await expect(
@@ -638,12 +636,7 @@ test('Tracks offers Browse alone in the phone Page select', async ({
       .getByRole('navigation', { name: 'Main navigation' })
       .getByRole('link', { name: 'Ratings', exact: true }),
   ).toHaveCount(0)
-  if (phoneLayout(page)) {
-    await expect(pageSelect(page)).toHaveValue('/tracks')
-    await expect(pageSelect(page).locator('option')).toHaveText(['Browse'])
-  } else {
-    await expect(page.locator('select[aria-label="Page"]')).toBeHidden()
-  }
+  await expect(pageSelect(page)).toHaveCount(0)
 })
 
 test('the results start right under the header', async ({ page }, info) => {
@@ -725,7 +718,9 @@ test('the results start right under the header', async ({ page }, info) => {
             }
           })
         })
-      expect.soft(labels.map(({ name }) => name)).toEqual(['Library', 'Page'])
+      expect
+        .soft(labels.map(({ name }) => name))
+        .toEqual(path === '/tracks' ? ['Library'] : ['Library', 'Page'])
       for (const label of labels) {
         expect.soft(label.overflow, path).toBeLessThanOrEqual(0)
         expect
@@ -774,6 +769,13 @@ test('the carried selection is intersected with the arriving results in both dir
   await expect(selected(page, 1)).toBeVisible()
   await goToLibraryPage(page, 'Browse')
   await expect(selected(page, 1)).toBeVisible()
+  // The selection's evidence identifies the record in any Browse layout.
+  await selected(page, 1).click()
+  const evidence = page.getByRole('dialog', { name: '1 selected', exact: true })
+  await expect(
+    evidence.getByRole('cell', { name: 'pv-album-19', exact: true }),
+  ).toBeVisible()
+  await evidence.getByRole('button', { name: 'Close', exact: true }).click()
   await expectTicked(page, ['/albums/pv-album-19'])
   expect(candidateIds).toEqual([
     ['pv-album-36', 'pv-album-19', 'pv-album-35'],
@@ -789,7 +791,15 @@ test('the shared query and carried selection stay in their own workspace tab', a
   const failures = watchFailures(page)
   await page.goto('/albums?q=a')
   await browseView(page, 'Table').click()
-  await selectRows(page, 1)
+  // The first album has no score and is excluded on Ratings.
+  await page
+    .locator('table tbody tr[data-item-index]')
+    .filter({
+      has: page.locator('a[data-workspace-href="/albums/pv-album-19"]'),
+    })
+    .getByRole('checkbox')
+    .check()
+  await expect(selected(page, 1)).toBeVisible()
   await page.getByRole('button', { name: 'New tab' }).click()
   await expect(page).toHaveURL(/\/search$/)
   // Open Browse without reloading the workspace that owns the two tabs.

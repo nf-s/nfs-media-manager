@@ -405,30 +405,10 @@
     border-top-color: transparent;
   }
   .rail-foot {
-    display: flex;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     align-items: center;
-    justify-content: space-between;
-    gap: 4px;
-    padding-top: 8px;
-    border-top: 1px solid var(--line);
-  }
-  .rail-foot > button,
-  .rail-user-actions > :is(button, a) {
-    height: 28px;
-    padding: 0 8px;
-    font-size: 11px;
-    flex-shrink: 0;
-  }
-  .rail-foot {
-    flex-wrap: wrap;
-  }
-  .rail-user-actions {
-    display: flex;
-    flex: 1 0 100%;
-    gap: 4px;
-  }
-  .rail-user-actions > :is(button, a) {
-    flex: 1;
+    gap: var(--ds-2);
   }
   .rail-foot .job-activity {
     flex: 1 1 100%;
@@ -759,16 +739,13 @@
     }
     .rail-foot {
       grid-area: 1 / 2;
-      flex-wrap: nowrap;
+      display: flex;
       min-width: 0;
       padding: var(--ds-2) var(--ds-4);
       border-top: 0;
     }
     .rail-foot .job-activity {
       flex: 0 1 auto;
-    }
-    .rail-user-actions {
-      flex: 0 0 auto;
     }
     .rail-section {
       display: none;

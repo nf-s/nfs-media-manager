@@ -172,7 +172,7 @@ test('Ratings is the second-level item directly under Browse in Films and Albums
   assert.doesNotMatch(tracks, />Ratings<|data-level/)
 })
 
-test('the Page select also offers Ratings for Films and Albums', () => {
+test('the Page select appears only for Films and Albums Browse and Ratings', () => {
   const albums = render('/albums', 'q=fixture', <LibraryPageSelector />)
   assert.match(albums, /<select[^>]+aria-label="Page"/)
   assert.match(albums, /<option value="\/albums" selected="">Browse<\/option>/)
@@ -183,11 +183,7 @@ test('the Page select also offers Ratings for Films and Albums', () => {
     films,
     /<option value="\/films\/ratings" selected="">Ratings<\/option>/,
   )
-  const tracks = render('/tracks', 'q=fixture', <LibraryPageSelector />)
-  assert.match(tracks, /<select[^>]+aria-label="Page"/)
-  assert.deepEqual(tracks.match(/<option[^>]*>[^<]*<\/option>/g), [
-    '<option value="/tracks" selected="">Browse</option>',
-  ])
+  assert.equal(render('/tracks', 'q=fixture', <LibraryPageSelector />), '')
   for (const path of [
     '/tracks/matches',
     '/tracks/changes',

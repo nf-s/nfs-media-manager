@@ -239,6 +239,9 @@
   gap: var(--ds-4);
   min-width: 0;
 }
+.sec-user > .ds-pagehead {
+  flex-wrap: wrap;
+}
 
 @media (max-width: 700px) {
   .sec-drawer {

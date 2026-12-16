@@ -1,6 +1,5 @@
 import { WorkspaceFrame } from './workspace-frame'
 import AppNavigation, { LibraryPageSelector } from './app-navigation'
-import SignOutButton from './sign-out-button'
 import UserLink from './user-link'
 import RefreshDataButton from './refresh-data-button'
 import { LibrarySelector, MediaScopeContent } from './media-scope'
@@ -39,10 +38,7 @@ export default function AppShell({
                     <div className="rail-foot">
                       <RefreshDataButton />
                       <PlayerPromptRestore />
-                      <div className="rail-user-actions">
-                        <UserLink />
-                        <SignOutButton />
-                      </div>
+                      <UserLink />
                     </div>
                   </aside>
                   <main className="app-main">

@@ -249,17 +249,6 @@ export function LibraryPageSelector() {
   const path = usePathname()
   const library = sharedBrowseLibrary(path)
   const handOver = useHandOverSharedBrowse(path)
-  // Tracks has Browse only; it is shown alone so the row reads the same.
-  if (path === '/tracks')
-    return (
-      <Select
-        aria-label="Page"
-        className="shell-page-select"
-        defaultValue={path}
-      >
-        <option value={path}>Browse</option>
-      </Select>
-    )
   if (!library) return null
   return (
     <Select

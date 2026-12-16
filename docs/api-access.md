@@ -19,7 +19,7 @@ Search the catalog by task or endpoint, then describe the matching operation to 
 
 ## API keys
 
-Open **User** beside **Sign out** to manage API keys. Choose a name, expiry and rate limit, then copy the new key. The complete key is shown only once. The list shows its prefix, status, creation time, expiry, last use and rate limit. **Revoke** asks for confirmation and stops subsequent requests immediately.
+Open **User** to manage API keys. Choose a name, expiry and rate limit, then copy the new key. The complete key is shown only once. The list shows its prefix, status, creation time, expiry, last use and rate limit. **Revoke** asks for confirmation and stops subsequent requests immediately.
 
 **Grant agent access** creates a key that expires 60 minutes after creation and shows instructions to paste into an agent. The instructions include the API URL, authentication header, expiry and documentation links. Copying uses the browser clipboard; if clipboard access is blocked, select and copy the text manually. Closing the result or leaving the page discards the displayed key. Create another grant when access expires.
 

@@ -67,7 +67,7 @@ Done when: on a disposable database with synthetic data, at 1280 and 375 wide, t
 
 ### Navigation
 
-- TAGP-30: **Ratings** is a second-level sidebar item directly under Browse for Films and Albums, in the level-2 style, without an icon, its label in line with Browse's. It is the current page on Ratings, and Browse is then not current. Tracks has no Ratings item. At 700px and below a **Page** select (Browse, Ratings) sits beside the library select in the top row on those two pages, and the bottom navigation lists no second-level items. The Page select on Tracks has Browse alone. At 340px and below the top row uses tighter spacing because Albums first clips at that width with the regular spacing. The [viewport browser check](../../apps/web/e2e/browse-ratings.spec.ts) verifies both selectors at phone widths.
+- TAGP-30: **Ratings** is a second-level sidebar item directly under Browse for Films and Albums, in the level-2 style, without an icon, its label in line with Browse's. It is the current page on Ratings, and Browse is then not current. Tracks has no Ratings item. At 700px and below a **Page** select (Browse, Ratings) sits beside the library select in the top row on those two pages, and the bottom navigation lists no second-level items. Tracks has no Page select. The [viewport browser check](../../apps/web/e2e/browse-ratings.spec.ts) verifies both selectors at phone widths.
 
 ### One query
 
