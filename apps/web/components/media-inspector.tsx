@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from 'react'
 import { z } from 'zod'
+import { TabStripContainerWidth } from '@repo/ui/components/ui/tabs'
 
 const WidthSchema = z.number().finite().min(360).max(2400)
 const storageKey = 'media-inspector:width'
@@ -189,7 +190,9 @@ export const MediaInspector = forwardRef<HTMLElement, InspectorProps>(
         >
           {header}
         </div>
-        {children}
+        <TabStripContainerWidth.Provider value={current}>
+          {children}
+        </TabStripContainerWidth.Provider>
       </aside>
     )
   },

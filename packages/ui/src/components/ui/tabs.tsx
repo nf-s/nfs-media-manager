@@ -12,6 +12,11 @@ import { Button } from './button'
  */
 export const Tabs = TabsPrimitive.Root
 
+/** A resizable panel can return to its previous width between observer callbacks. */
+export const TabStripContainerWidth = React.createContext<number | undefined>(
+  undefined,
+)
+
 type TabsListProps = React.ComponentPropsWithoutRef<
   typeof TabsPrimitive.List
 > & {
@@ -77,6 +82,7 @@ const TabStrip = React.forwardRef<
   Omit<TabsListProps, 'edges'>
 >(({ className, children, selected, onScroll, ...props }, ref) => {
   const listRef = React.useRef<HTMLDivElement | null>(null)
+  const containerWidth = React.useContext(TabStripContainerWidth)
   const [more, setMore] = React.useState({ start: false, end: false })
 
   const setListRef = React.useCallback(
@@ -102,7 +108,7 @@ const TabStrip = React.forwardRef<
   React.useLayoutEffect(() => {
     const list = listRef.current
     if (list) revealSelectedTab(list)
-  }, [selected])
+  }, [selected, containerWidth])
 
   // A tab's label or count can change its width on any render.
   React.useLayoutEffect(measure)

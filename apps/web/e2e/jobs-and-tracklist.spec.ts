@@ -104,6 +104,11 @@ test('a narrow album drawer reveals Edit on a wide touch or mouse screen', async
   await expect(earlier).toBeHidden()
   await handle.press('Home')
   await expectEditRevealed()
+  // Returning to the same width before the next paint can still reset scrollLeft.
+  await handle.press('End')
+  await handle.press('Home')
+  await expect(edit).toHaveAttribute('aria-selected', 'true')
+  await expectEditRevealed()
 })
 
 test('the album drawer fits Scrobbles and remembers column resizing', async ({
