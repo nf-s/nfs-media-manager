@@ -108,15 +108,18 @@ it('bounds cold Tracks autocomplete with redundant listening rows and overlappin
     { q: 'f', blocks: 42_000, maxCreditSets: 9_000 },
     { q: 'fixture genre 17', blocks: 42_000, maxCreditSets: 3 },
   ]
-  const cold = []
-  for (const { q, blocks, maxCreditSets } of cases) {
-    const label = q ? `cold facets for ${q}` : 'cold facets on focus'
+  const measure = async (
+    { q, blocks, maxCreditSets }: (typeof cases)[number],
+    libraryScope?: 'all',
+  ) => {
+    const scope = libraryScope ? 'All known' : 'cold'
+    const label = q ? `${scope} facets for ${q}` : `${scope} facets on focus`
     let creditSets: number | undefined
     const suggestions = await checkBudget(
       label,
       blocks,
-      13,
-      () => listBrowseFacets('track', { q, limitPerField: 50 }),
+      libraryScope ? 7 : 13,
+      () => listBrowseFacets('track', { q, limitPerField: 50, libraryScope }),
       undefined,
       (plan) => {
         const sets = FacetPlanSchema.parse(plan).Plans.find(
@@ -158,8 +161,25 @@ it('bounds cold Tracks autocomplete with redundant listening rows and overlappin
         }),
       ]),
     )
+    return suggestions
+  }
+
+  // Every visible fixture track is still a member. A scoped live lookup
+  // must return the same ordered suggestions without expanding each credit.
+  const cold = []
+  for (const workload of cases) {
+    const suggestions = await measure(workload)
+    expect(await measure(workload, 'all')).toEqual(suggestions)
     cold.push(suggestions)
   }
+  expect(
+    await checkBudget('All known Tracks missing suggestion', 42_000, 7, () =>
+      listBrowseFacets('track', {
+        q: 'absent fixture term',
+        libraryScope: 'all',
+      }),
+    ),
+  ).toEqual([])
 
   const inherited = { q: 'fixture genre 01' }
   const combined = {
@@ -184,6 +204,9 @@ it('bounds cold Tracks autocomplete with redundant listening rows and overlappin
       ]),
     )
     beforePublish.push(suggestions)
+    expect(
+      await listBrowseFacets('track', { ...query, libraryScope: 'all' }),
+    ).toEqual(suggestions)
   }
   expect(await refreshTrackFacetVocabularyForMaintenance()).toBe(true)
   for (const [index, { q }] of cases.entries())
@@ -291,6 +314,39 @@ it('bounds cold Tracks autocomplete with redundant listening rows and overlappin
   expect(payload.parse(await current.json()).data).toMatchObject([
     { field: 'title', value: 'Hidden fixture 1', count: 1 },
   ])
+
+  // Two tracks are outside, and one shares an origin with a member.
+  await pool.query(`
+    update media_item set in_library = false where id in ('track-2', 'track-4');
+    insert into catalog_observation (id, media_item_id, target_kind, target_id, provider, operation)
+    select 'origin-' || id, id, 'track', id, 'fixture', 'fixture-source'
+    from media_item where id in ('track-2', 'track-6');
+  `)
+  const selected = {
+    discoverySourceScope: 'selection',
+    discoverySources: 'fixture-source',
+  } satisfies Partial<BrowseFacetQuery>
+  const scopes = [
+    { query: { libraryScope: 'outside' }, count: 2 },
+    { query: { libraryScope: 'outside', ...selected }, count: 1 },
+    { query: { libraryScope: 'all', ...selected }, count: 2 },
+    { query: selected, count: 1 },
+  ] satisfies { query: Partial<BrowseFacetQuery>; count: number }[]
+  try {
+    for (const { query, count } of scopes) {
+      const value = 'fixture genre 17'
+      const options = await listBrowseFacets('track', { q: value, ...query })
+      for (const field of ['trackTag', 'artistTag', 'genre'])
+        expect(options).toContainEqual(
+          expect.objectContaining({ field, value, count }),
+        )
+    }
+  } finally {
+    await pool.query(`
+      delete from catalog_observation where id in ('origin-track-2', 'origin-track-6');
+      update media_item set in_library = true where id in ('track-2', 'track-4');
+    `)
+  }
 })
 
 // TAGP-16 on the tag-rich profiles above: shared blocks first measured on

@@ -3666,8 +3666,7 @@ function browseFacetQuery(
   const music = mediaType === 'album' || mediaType === 'track'
   const sources: SQL[] = []
   if (mediaType === 'track' && !options.includeLastfmSourceRows) {
-    const standardScope =
-      !options.fields && !options.includeArchived && memberScope(query, 'track')
+    const standardScope = !options.fields && !options.includeArchived
     sources.push(
       options.trackVisibility ??
         redundantTrackFacetSource(query, standardScope),
@@ -3683,12 +3682,13 @@ function browseFacetQuery(
   const countOwnTrackTags =
     !singleTagLevel(query.tagLevels) &&
     musicFields.some((field) => field.key === 'genre')
+  // The membership query applies the catalogue scope before grouping credits.
+  // Equivalent artist tag sets and own-tag counts work in each live scope.
   const compactArtistProfiles =
     mediaType === 'track' &&
     !completeVocabulary &&
     !options.includeLastfmSourceRows &&
-    !options.fields &&
-    memberScope(query, 'track')
+    !options.fields
   // The live Auto and multi-level counts already deduplicate each track's
   // own tags. Reuse those counts instead of joining the catalogue again.
   const reuseOwnTrackTags =
