@@ -123,8 +123,16 @@ export function observeNamedArtistIdentitiesWithoutMerging(
   provider: string,
   names: ReadonlyMap<string, string>,
   observedIds: Map<string, string>,
+  coreEnabled = true,
 ) {
-  return observeArtistIdentities(tx, provider, names, observedIds, 'refuse')
+  return observeArtistIdentities(
+    tx,
+    provider,
+    names,
+    observedIds,
+    'refuse',
+    coreEnabled,
+  )
 }
 
 /**

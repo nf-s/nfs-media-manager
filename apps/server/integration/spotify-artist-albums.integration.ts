@@ -1083,6 +1083,218 @@ it('acquires the catalog lock once per album CSV preview transaction while playb
   }
 }, 25_000)
 
+it('only upgrades the provisional album belonging to that queue recording', async () => {
+  const title = 'Provisional queue album'
+  const items = [1, 2].map((index): PlaybackCatalogInput['items'][number] => ({
+    kind: 'track',
+    spotifyId: ('provisionalTrack' + index).padEnd(22, '0'),
+    title: 'Provisional song ' + index,
+    artists: [],
+    album: { title, spotifyId: ('provisionalAlbum' + index).padEnd(22, '0') },
+  }))
+  const [first, second] = items
+  if (!first || !second) throw new Error('Missing provisional queue tracks.')
+  const initial = await observePlaybackCatalog({
+    operation: 'playback-recovery',
+    items: [{ ...first, album: { title } }],
+  })
+  const provisional = initial.items[0]?.album?.id
+  if (!provisional) throw new Error('Missing provisional release.')
+  const sibling = await seedParentTrack('provisional-sibling', {
+    spotifyTrackId: second.spotifyId,
+    albumMediaItemId: provisional,
+    albumName: title,
+  })
+  await fixture
+    .update(schema.mediaItem)
+    .set({ inLibrary: false })
+    .where(eq(schema.mediaItem.id, sibling))
+  const { items: result } = await observePlaybackCatalog({
+    operation: 'playback-queue',
+    items,
+  })
+  for (const row of result) {
+    const track = await fixture.query.libraryTrack.findFirst({
+      where: eq(schema.libraryTrack.mediaItemId, row.item.id),
+    })
+    expect(track?.albumMediaItemId).toBe(
+      row.item.id === sibling ? provisional : row.album?.id,
+    )
+  }
+})
+
+it('refreshes mixed queue recordings without replacing native links or claiming member references', async () => {
+  const credit = {
+    name: 'Batch credit',
+    spotifyId: 'mixedCredit'.padEnd(22, '0'),
+  }
+  const items = Array.from(
+    { length: 20 },
+    (_, index): PlaybackCatalogInput['items'][number] => ({
+      kind: 'track',
+      spotifyId: 'mixedTrack' + String(index).padStart(12, '0'),
+      title: 'Mixed track ' + index,
+      artists: index % 2 ? [credit] : [{ name: credit.name }],
+      album:
+        index === 19
+          ? undefined
+          : { title: 'Mixed album', spotifyId: 'mixedAlbum'.padEnd(22, '0') },
+    }),
+  )
+  const [first, second, third] = items
+  if (!first?.album || !second || !third)
+    throw new Error('Missing mixed tracks.')
+  const kept = 'keptAlbum'.padEnd(22, '0')
+  const linked = await seedParentTrack('mixed-linked', {
+    spotifyTrackId: first.spotifyId,
+    spotifyAlbumId: kept,
+  })
+  const missing = await seedParentTrack('mixed-missing', {
+    spotifyTrackId: second.spotifyId,
+  })
+  const alias = await seedParentTrack('mixed-alias', {
+    spotifyTrackId: 'mixedNative'.padEnd(22, '0'),
+  })
+  await fixture.insert(schema.providerReference).values({
+    id: 'mixed-reference',
+    mediaItemId: alias,
+    provider: 'spotify',
+    referenceType: 'track',
+    externalId: third.spotifyId,
+  })
+  for (const durationSec of [undefined, 182]) {
+    statements = 0
+    try {
+      const result = await observePlaybackCatalog({
+        operation: 'playback-queue',
+        items: items.map((item) => ({ ...item, durationSec })),
+      })
+      expect(statements).toBeLessThan(40)
+      expect(result.items.map((item) => item.spotifyId)).toEqual(
+        items.map((item) => item.spotifyId),
+      )
+      expect(result.items.slice(0, 3).map((item) => item.item)).toEqual(
+        [linked, missing, alias].map((id) => ({ id, inLibrary: true })),
+      )
+      expect(result.items.at(-1)).toMatchObject({
+        album: null,
+        artists: [credit],
+      })
+    } finally {
+      statements = undefined
+    }
+  }
+  for (const { id, parent } of [
+    { id: linked, parent: kept },
+    { id: missing, parent: first.album.spotifyId },
+    { id: alias, parent: null },
+  ]) {
+    expect(
+      await fixture.query.libraryTrack.findFirst({
+        where: eq(schema.libraryTrack.mediaItemId, id),
+      }),
+    ).toMatchObject({ spotifyAlbumId: parent })
+  }
+  expect(
+    await fixture.$count(
+      schema.providerReference,
+      eq(schema.providerReference.mediaItemId, missing),
+    ),
+  ).toBe(0)
+  const last = items.at(-1)
+  if (!last) throw new Error('Missing final queue track.')
+  expect(
+    await fixture.query.libraryTrack.findFirst({
+      where: eq(schema.libraryTrack.spotifyTrackId, last.spotifyId),
+    }),
+  ).toMatchObject({ durationSec: 182 })
+
+  // The browser sorts standalone albums ahead of tracks in a mixed queue.
+  if (!first.album.spotifyId) throw new Error('Missing mixed album.')
+  statements = 0
+  try {
+    const result = await observePlaybackCatalog({
+      operation: 'playback-queue',
+      items: [
+        {
+          kind: 'album',
+          spotifyId: first.album.spotifyId,
+          title: first.album.title,
+          artists: [],
+        },
+        ...items,
+      ],
+    })
+    expect(statements).toBeLessThan(40)
+    expect(result.items[0]?.item).toEqual(result.items[1]?.album)
+    expect(result.items.slice(1).map((item) => item.spotifyId)).toEqual(
+      items.map((item) => item.spotifyId),
+    )
+  } finally {
+    statements = undefined
+  }
+})
+
+it('keeps the ordered recording fallback for rejected native tracks and aliases of one member', async () => {
+  const native = 'queueRejectNative'.padEnd(22, '0')
+  const other = 'queueOtherNative'.padEnd(22, '0')
+  const alias = 'queueOtherAlias'.padEnd(22, '0')
+  const rejected = await seedParentTrack('queue-rejected-native', {
+    spotifyTrackId: native,
+  })
+  const shared = await seedParentTrack('queue-shared-native', {
+    spotifyTrackId: other,
+  })
+  await fixture.insert(schema.providerReference).values([
+    {
+      id: 'queue-rejection',
+      mediaItemId: rejected,
+      provider: 'spotify',
+      referenceType: 'spotify_track',
+      externalId: native,
+      metadata: { rejected: true },
+    },
+    {
+      id: 'queue-shared-alias',
+      mediaItemId: shared,
+      provider: 'spotify',
+      referenceType: 'track',
+      externalId: alias,
+    },
+  ])
+  const items = [native, alias, other].map(
+    (spotifyId, index): PlaybackCatalogInput['items'][number] => ({
+      kind: 'track',
+      spotifyId,
+      title: 'Queue fallback ' + index,
+      artists: [],
+      album: {
+        title: 'Queue release ' + index,
+        spotifyId: 'queueRelease' + String(index).padStart(10, '0'),
+      },
+    }),
+  )
+  const save = () =>
+    observePlaybackCatalog({ operation: 'playback-queue', items })
+  const result = await save()
+  expect(result.items[0]?.item.id).not.toBe(rejected)
+  expect(result.items.slice(1).map((item) => item.item.id)).toEqual([
+    shared,
+    shared,
+  ])
+  expect(await save()).toEqual(result)
+  expect(
+    await fixture.query.libraryTrack.findFirst({
+      where: eq(schema.libraryTrack.mediaItemId, shared),
+    }),
+  ).toMatchObject({ spotifyAlbumId: items[2]?.album?.spotifyId })
+  expect(
+    await fixture.query.libraryTrack.findFirst({
+      where: eq(schema.libraryTrack.mediaItemId, rejected),
+    }),
+  ).toMatchObject({ spotifyAlbumId: null })
+})
+
 it('saves a full playback queue and an overlapping observation with one lock acquisition each', async () => {
   const { default: app } = await import('@/app')
   const [trustedOrigin] = env.TRUSTED_ORIGINS
@@ -1199,7 +1411,7 @@ it('saves a full playback queue and an overlapping observation with one lock acq
       logged.map(({ phases }) => phases.catalogWriteLock.drizzleStatementCount),
     ).toEqual([1, 1, 1, 1])
     for (const { drizzleStatementCount } of logged)
-      expect(drizzleStatementCount).toBeLessThan(400)
+      expect(drizzleStatementCount).toBeLessThan(40)
   } finally {
     await Promise.allSettled(requests)
     await fixture.execute(sql`
