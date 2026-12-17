@@ -179,6 +179,8 @@ export function PlaylistNamePopover({
   useAnchoredPopover(anchor, panel, open, sheet)
   function close() {
     panel.current?.hidePopover()
+    // An immediate reopen can coalesce the close and open into one toggle event.
+    setOpen(false)
     if (anchor.current?.isConnected)
       anchor.current.focus({ preventScroll: true })
   }

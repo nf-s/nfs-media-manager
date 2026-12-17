@@ -20,7 +20,7 @@ import { ResultSection } from './result-feedback'
 import { ReadButton } from '@/components/read-button'
 import { forgetLibraryAddition } from '@/hooks/use-library-addition'
 import Link from 'next/link'
-import { useId, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { BrowseCountSchema } from '@repo/schemas/browse'
@@ -120,6 +120,8 @@ const PLAYLISTS = { one: 'playlist', other: 'playlists' }
 const TRACKS = { one: 'track', other: 'tracks' }
 /** Room for the row's menu or remove button. */
 const ACTIONS_WIDTH = 44
+// Keep the page's single trigger and its client-side portal linked across hydration.
+const newPlaylistId = 'playlists-create'
 
 export default function PlaylistsWorkspace() {
   const { apiBaseUrl } = useConfig()
@@ -174,7 +176,6 @@ export default function PlaylistsWorkspace() {
   )
   const active = filterColumns.filter(({ key }) => directory.summary(key))
   const actions = useLibraryPlaylistActions()
-  const newPlaylistId = useId()
   const newPlaylistButton = useRef<HTMLButtonElement>(null)
   const renameAnchor = useRef<HTMLElement | null>(null)
   const [renaming, setRenaming] = useState<PlaylistSummary | null>(null)

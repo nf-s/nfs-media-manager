@@ -41,12 +41,30 @@ test('imports a Discogs list on request and links to the job', async ({
 
   await page.goto('/collections?mediaType=album')
   await expect(page.getByRole('table', { name: 'Playlists' })).toBeVisible()
+  // The server-rendered actions must still target their dialogs after hydration.
+  const create = page.getByRole('button', { name: 'New playlist', exact: true })
+  await create.click()
+  const playlist = page.getByRole('dialog', {
+    name: 'New playlist',
+    exact: true,
+  })
+  await expect(playlist.getByLabel('Name', { exact: true })).toBeFocused()
+  await playlist.getByRole('button', { name: 'Cancel' }).click()
+  // Reopen from the returned focus before the browser delivers a close event.
+  await page.keyboard.press('Enter')
+  await expect(playlist.getByLabel('Name', { exact: true })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(playlist).toBeHidden()
+  await expect(create).toBeFocused()
   await trigger.click()
   const dialog = page.getByRole('dialog', { name: 'Import Discogs list' })
   await expect(dialog).toBeInViewport({ ratio: 1 })
   const url = dialog.getByLabel('Discogs list URL')
   await expect(url).toBeFocused()
   await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await page.keyboard.press('Enter')
+  await expect(url).toBeFocused()
+  await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
   await expect(trigger).toBeFocused()
 

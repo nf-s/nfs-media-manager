@@ -15,6 +15,9 @@ import { useAnchoredPopover } from './action-menu'
 import { errorMessage } from './lastfm-sync'
 import { useConfig } from './providers'
 
+// The Playlists header has one import button. Its dialog mounts in a portal.
+const dialogId = 'playlists-import-discogs'
+
 export function DiscogsListImport({
   onQueued,
   disabled,
@@ -24,7 +27,6 @@ export function DiscogsListImport({
 }) {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
-  const id = useId()
   const headingId = useId()
   const fieldId = useId()
   const errorId = useId()
@@ -45,6 +47,8 @@ export function DiscogsListImport({
   function close() {
     if (!panel.current?.matches(':popover-open')) return
     panel.current.hidePopover()
+    // An immediate reopen can coalesce the close and open into one toggle event.
+    setOpen(false)
     anchor.current?.focus({ preventScroll: true })
   }
 
@@ -76,17 +80,17 @@ export function DiscogsListImport({
         ref={anchor}
         disabled={disabled}
         type="button"
-        popoverTarget={id}
+        popoverTarget={dialogId}
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-controls={id}
+        aria-controls={dialogId}
       >
         Import Discogs list
       </Button>
       {host &&
         createPortal(
           <div
-            id={id}
+            id={dialogId}
             ref={panel}
             popover="auto"
             role="dialog"
