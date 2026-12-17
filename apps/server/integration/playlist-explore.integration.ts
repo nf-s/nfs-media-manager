@@ -27,6 +27,7 @@ import { sonovaultPlugin } from '@/plugins/builtin/sonovault'
 import { spotifyPlugin } from '@/plugins/builtin/spotify'
 import { tidalPlugin } from '@/plugins/builtin/tidal'
 import { soundchartsPlugin } from '@/plugins/builtin/soundcharts'
+import { getSoundchartsPlacements } from '@/services/soundcharts-catalogue'
 import {
   PlaylistOverlapQuerySchema,
   PLAYLIST_OVERLAP_TASK,
@@ -489,6 +490,81 @@ async function configureSoundcharts() {
 }
 
 const appParams = (id: string) => ({ kind: 'library-playlist' as const, id })
+
+it('resumes a short saved Spotify page with 100 placements per Explore request', async () => {
+  const params = appParams('placement-pages')
+  const results = () =>
+    getPlaylistOverlap(params, PlaylistOverlapQuerySchema.parse({}), userId)
+  const recording = randomUUID()
+  await playlistTrack(1, false)
+  await reference('track-1', 'soundcharts', 'track', recording)
+  await appPlaylist(params.id, ['track-1'])
+  await configureSoundcharts()
+  const items = Array.from({ length: 137 }, (_, index) => ({
+    position: index + 1,
+    playlist: {
+      uuid: randomUUID(),
+      identifier: String(index + 1).padStart(22, 'p'),
+      platform: 'spotify',
+      name: 'Placement ' + (index + 1),
+    },
+  }))
+  const offsets: number[] = []
+  let interrupt = true
+  request.mockImplementation(async (input) => {
+    const url = new URL(input instanceof Request ? input.url : String(input))
+    if (url.hostname === 'account.soundcharts.com')
+      return Response.json({
+        token_type: 'Bearer',
+        access_token: 'fixture',
+        expires_in: 3600,
+      })
+    expect(url.pathname).toContain(
+      '/' + recording + '/playlist/current/spotify',
+    )
+    expect(url.searchParams.get('limit')).toBe('100')
+    const offset = Number(url.searchParams.get('offset'))
+    offsets.push(offset)
+    if (interrupt && offset === 20) return Response.json({ invalid: true })
+    // The first response uses the old page size. The next full response
+    // omits its optional limit, so validation must use the requested size.
+    const limit = interrupt ? 20 : 100
+    return Response.json({
+      related: { uuid: recording },
+      items: items.slice(offset, offset + limit),
+      page: { offset, total: items.length, ...(interrupt && { limit }) },
+    })
+  })
+  const start = await readPlaylistOverlap(
+    params,
+    userId,
+    (await results()).confirmation,
+  )
+  await run(start.jobId, 'soundcharts')
+  expect(offsets).toEqual([0, 20])
+  const partial = await results()
+  expect(partial).toMatchObject({ totalCount: 20, pending: 1 })
+  interrupt = false
+  const resume = await readPlaylistOverlap(params, userId, partial.confirmation)
+  await run(resume.jobId, 'soundcharts')
+  expect(offsets).toEqual([0, 20, 20, 120])
+  const complete = await results()
+  expect(complete).toMatchObject({ totalCount: 137, pending: 0 })
+  const stored = await getSoundchartsPlacements('track-1', 'spotify', 20)
+  expect(stored.nextOffset).toBe(120)
+  expect(stored.items).toHaveLength(100)
+  if (!complete.refresh) throw new Error('Expected a saved result to refresh')
+  offsets.length = 0
+  const refresh = await readPlaylistOverlap(
+    params,
+    userId,
+    complete.refresh.confirmation,
+    true,
+  )
+  await run(refresh.jobId, 'soundcharts')
+  expect(offsets).toEqual([0, 100])
+  expect(await results()).toMatchObject({ totalCount: 137, pending: 0 })
+})
 
 it('checks every Spotify placement page, keeps completed work on failure and ranks distinct shared tracks with evidence', async () => {
   const params = appParams('overlap')

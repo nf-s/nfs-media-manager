@@ -221,7 +221,7 @@ describe('Soundcharts task worker', () => {
     })
     expect(mocks.request.mock.calls[1]?.[0]).toEqual(
       new URL(
-        `https://customer.api.soundcharts.com/api/v2.20/song/${recordingId}/playlist/current/spotify?currentOnly=1&type=curators_listeners&offset=20&limit=20&sortBy=subscriberCount&sortOrder=desc`,
+        `https://customer.api.soundcharts.com/api/v2.20/song/${recordingId}/playlist/current/spotify?currentOnly=1&type=curators_listeners&offset=20&limit=100&sortBy=subscriberCount&sortOrder=desc`,
       ),
     )
     expect(mocks.persistSeed).not.toHaveBeenCalled()

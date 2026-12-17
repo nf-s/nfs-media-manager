@@ -26,6 +26,7 @@ import {
   fetchSoundchartsPlacements,
   fetchSoundchartsRecording,
   fetchSoundchartsSnapshot,
+  SOUNDCHARTS_EXPLORE_PLACEMENT_LIMIT,
   SOUNDCHARTS_PROVIDER,
   soundchartsPlugin,
   soundchartsToken,
@@ -295,6 +296,7 @@ async function readPlacementPage(
         platform,
         offset,
         sort,
+        singleJob ? undefined : SOUNDCHARTS_EXPLORE_PLACEMENT_LIMIT,
       )
       const responseId = await capturedResponse()
       if (responseId === lookupResponseId)
