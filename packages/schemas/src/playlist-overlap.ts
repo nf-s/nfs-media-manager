@@ -20,6 +20,7 @@ export type PlaylistOverlapQuery = z.infer<typeof PlaylistOverlapQuerySchema>
 
 export const PlaylistOverlapReadSchema = z.object({
   confirmation: z.string().min(1).max(100),
+  refresh: z.boolean().optional(),
 })
 
 const count = z.number().int().nonnegative()
@@ -64,6 +65,14 @@ export const PlaylistOverlapPageSchema = PaginatedDataSchema(
     }),
   ),
   confirmation: PlaylistOverlapReadSchema.shape.confirmation,
+  refresh: z
+    .object({
+      confirmation: PlaylistOverlapReadSchema.shape.confirmation,
+      pending: count,
+      lookups: count,
+      resume: z.boolean().optional(),
+    })
+    .optional(),
   configured: z.boolean(),
   budget: PlaylistExploreBudgetSchema.nullable().default(null),
   job: TidalSimilarJobSchema.nullable(),

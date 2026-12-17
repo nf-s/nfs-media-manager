@@ -2,11 +2,13 @@
 
 import Link from 'next/link'
 import { useDeferredValue, useState } from 'react'
+import type { z } from 'zod'
 import { providerHref } from '@/utils/provider-overview'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   PlaylistOverlapPageSchema,
   PlaylistOverlapJobSchema,
+  type PlaylistOverlapReadSchema,
   type PlaylistOverlap,
   type PlaylistOverlapPage,
   type PlaylistOverlapQuery,
@@ -52,9 +54,11 @@ import { isActiveSimilarJob } from './similar-items'
 
 type Track = PlaylistOverlapPage['tracks'][number]
 type OverlapRow = PlaylistOverlap & { tracks: Track[] }
+type OverlapRead = z.input<typeof PlaylistOverlapReadSchema>
+const findLabel = 'Find Spotify playlists'
 const reasons = {
   read: 'Checked',
-  stale: 'Saved results need a refresh',
+  stale: 'Refresh to complete these saved results',
   missing: 'Not checked',
   partial: 'More placements to check',
   unavailable: 'No usable recording ID, Spotify track ID or ISRC',
@@ -136,33 +140,51 @@ function OverlapControls({
   data,
   read,
   busy,
+  showCoverage,
 }: {
   data: PlaylistOverlapPage
-  read: () => void
+  showCoverage: () => void
+  read: (input: OverlapRead) => void
   busy: boolean
 }) {
-  const [dialog, setDialog] = useState<'confirm' | 'coverage' | null>(null)
-  const { tracks, job, pending, configured, lookups } = data
+  const [dialog, setDialog] = useState<'find' | 'refresh' | null>(null)
+  const { tracks, job, pending, configured, refresh } = data
+  const refreshLabel = refresh?.resume
+    ? 'Resume refresh'
+    : 'Refresh saved results'
   const active = isActiveSimilarJob(job)
+  const disabled = !configured || active || busy
   const skipped = tracks.filter((track) => track.state === 'unavailable').length
   const unmatched = tracks.filter((track) => track.state === 'unmatched').length
-  const checked = tracks.length - pending - skipped + unmatched
+  const checked =
+    tracks.filter((track) => track.state === 'read').length + unmatched
   const summary = `${formatCount(checked)} of ${formatCount(tracks.length)} tracks checked`
+  const refreshing = dialog === 'refresh'
+  const quote = refreshing ? refresh : dialog === 'find' ? data : undefined
   return (
     <>
       <FilterLine>
         <Button
           size="xs"
-          disabled={!configured || active || busy || !pending}
-          onClick={() => setDialog('confirm')}
+          disabled={disabled || !pending}
+          onClick={() => setDialog('find')}
         >
-          Find Spotify playlists
+          {findLabel}
         </Button>
+        {refresh && (
+          <Button
+            size="xs"
+            disabled={disabled || !refresh.pending}
+            onClick={() => setDialog('refresh')}
+          >
+            {refreshLabel}
+          </Button>
+        )}
         <Button
           size="xs"
           variant="link"
           disabled={!tracks.length}
-          onClick={() => setDialog('coverage')}
+          onClick={showCoverage}
         >
           {[
             summary,
@@ -176,12 +198,12 @@ function OverlapControls({
           <JobStatusIndicator
             job={job}
             provider="soundcharts"
-            name="Find Spotify playlists"
+            name="Spotify playlist results"
             count={active ? summary : undefined}
           />
         )}
       </FilterLine>
-      {!configured && pending > 0 && (
+      {!configured && (pending > 0 || refresh) && (
         <Notice>
           Enable scraping and configure Soundcharts in{' '}
           <Link href={providerHref('soundcharts', 'settings')}>Providers</Link>{' '}
@@ -191,21 +213,24 @@ function OverlapControls({
       {job?.status === 'failed' && (
         <Notice tone="danger">
           {job.errorMessage || 'Could not finish reading Spotify playlists.'}{' '}
-          Read again to continue from saved pages.
+          {refresh?.resume
+            ? 'Resume refresh to check the remaining results.'
+            : pending > 0
+              ? `Use ${findLabel} to continue from saved pages.`
+              : refresh
+                ? `Use ${refreshLabel} to try again.`
+                : null}
         </Notice>
       )}
-      {dialog === 'coverage' && (
-        <TrackEvidence tracks={tracks} onClose={() => setDialog(null)} />
-      )}
-      {dialog === 'confirm' && (
+      {quote && (
         <BrowseSelectionDialog
-          title="Find Spotify playlists"
+          title={refreshing ? refreshLabel : findLabel}
           onClose={() => setDialog(null)}
         >
           <p>
-            {formatItemCount(pending, { one: 'track', other: 'tracks' })} to
-            check. Soundcharts needs at least{' '}
-            {formatItemCount(pending + lookups, {
+            {formatItemCount(quote.pending, { one: 'track', other: 'tracks' })}{' '}
+            {refreshing ? 'to refresh' : 'to check'}. Soundcharts needs at least{' '}
+            {formatItemCount(quote.pending + quote.lookups, {
               one: 'request',
               other: 'requests',
             })}{' '}
@@ -224,13 +249,16 @@ function OverlapControls({
             )}
             <Button onClick={() => setDialog(null)}>Cancel</Button>
             <Button
-              disabled={busy || active || !configured || !pending}
+              disabled={disabled || !quote.pending}
               onClick={() => {
                 setDialog(null)
-                read()
+                read({
+                  confirmation: quote.confirmation,
+                  ...(refreshing && { refresh: true }),
+                })
               }}
             >
-              Confirm read
+              {refreshing ? 'Confirm refresh' : 'Confirm read'}
             </Button>
           </FilterLine>
         </BrowseSelectionDialog>
@@ -248,6 +276,7 @@ export function PlaylistOverlaps({ path, id }: { path: string; id: string }) {
   const [sort, setSort] = useState<
     Pick<PlaylistOverlapQuery, 'sortBy' | 'direction'>
   >({ sortBy: 'links', direction: 'desc' })
+  const [coverage, setCoverage] = useState(false)
   const [evidence, setEvidence] = useState<{
     row: PlaylistOverlap
     tracks: Track[]
@@ -279,12 +308,12 @@ export function PlaylistOverlaps({ path, id }: { path: string; id: string }) {
     },
   })
   const read = useMutation({
-    mutationFn: (confirmation: string) =>
+    mutationFn: (input: OverlapRead) =>
       fetchApiData(
         apiBaseUrl,
         path + '/playlists/read',
         PlaylistOverlapJobSchema,
-        { method: 'POST', body: JSON.stringify({ confirmation }) },
+        { method: 'POST', body: JSON.stringify(input) },
       ),
     retry: false,
     onSettled: () => client.invalidateQueries({ queryKey: key }),
@@ -309,9 +338,10 @@ export function PlaylistOverlaps({ path, id }: { path: string; id: string }) {
     <>
       {data && (
         <OverlapControls
-          key={data.confirmation}
+          key={JSON.stringify([data.confirmation, data.refresh?.confirmation])}
           data={data}
-          read={() => read.mutate(data.confirmation)}
+          showCoverage={() => setCoverage(true)}
+          read={(input) => read.mutate(input)}
           busy={read.isPending || query.isError}
         />
       )}
@@ -464,6 +494,12 @@ export function PlaylistOverlaps({ path, id }: { path: string; id: string }) {
           </TableBody>
         </table>
       </SecondaryTableScroll>
+      {coverage && data && (
+        <TrackEvidence
+          tracks={data.tracks}
+          onClose={() => setCoverage(false)}
+        />
+      )}
       {evidence && (
         <TrackEvidence {...evidence} onClose={() => setEvidence(null)} />
       )}

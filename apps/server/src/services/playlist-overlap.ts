@@ -13,7 +13,6 @@ import {
 import {
   defaultSoundchartsPlacementSort,
   soundchartsPlacementSortKey,
-  SOUNDCHARTS_CACHE_MS,
 } from '@repo/schemas/soundcharts'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
@@ -50,6 +49,13 @@ const MarkerSchema = z.object({
 type Marker = z.infer<typeof MarkerSchema>
 type Seed = Awaited<ReturnType<typeof getSoundchartsSeed>>
 type Page = { subject: string; version: string; track: number }
+type Lookup = {
+  itemId: string
+  track: number
+  offset: number
+  publicEntry?: Seed
+  version?: string
+}
 
 const placementOrder = soundchartsPlacementSortKey(
   defaultSoundchartsPlacementSort,
@@ -103,14 +109,13 @@ function coverage(
     pages.push({ subject: page.id, version: page.version, track })
     offset = page.next
     if (offset === null) break
-    if (offset <= page.offset) return { state: 'stale', offset: 0 } as const
+    if (offset <= page.offset) return { state: 'stale', offset: null } as const
     page = saved?.get(offset)
   }
-  if (
-    first.legacy ||
-    first.checked.getTime() <= Date.now() - SOUNDCHARTS_CACHE_MS
-  )
-    return { state: 'stale', offset: 0 } as const
+  // A legacy page used a different ordering. Only a deliberate refresh
+  // can restart that sequence. Age alone never requires a provider read.
+  if (first.legacy && offset !== null)
+    return { state: 'stale', offset: null } as const
   return offset === null
     ? ({ state: 'read', offset } as const)
     : ({ state: 'partial', offset } as const)
@@ -145,13 +150,8 @@ async function planOverlap(
   const seen = new Set<string>()
   const tracks: Track[] = []
   const pages: Page[] = []
-  const pending: {
-    itemId: string
-    offset: number
-    publicEntry?: Seed
-    track: number
-  }[] = []
-  let lookups = 0
+  const pending: Lookup[] = []
+  const saved: Lookup[] = []
   for (const entry of playlist.entries) {
     const id = entry.trackId ?? entry.publicEntry?.id
     const seed = id && seeds.get(id)
@@ -189,41 +189,55 @@ async function planOverlap(
     ]
     if (keys.some((identity) => identity && seen.has(identity))) continue
     for (const identity of keys) if (identity) seen.add(identity)
-    const { state, offset } = coverage(stored.get(key), tracks.length, pages)
+    const history = stored.get(key)
+    const first = history?.get(0)
+    const { state, offset } = coverage(history, tracks.length, pages)
     const eligible = seed.recordingId || seed.spotifyId || seed.isrc
     tracks.push({
       ...track,
       state: eligible || state === 'read' ? state : 'unavailable',
     })
-    if (eligible && offset !== null) {
-      pending.push({
-        itemId: seed.itemId,
+    if (!eligible) continue
+    const item = {
+      itemId: seed.itemId,
+      track: tracks.length - 1,
+      ...(!entry.trackId && { publicEntry: seed }),
+    }
+    if (offset !== null)
+      pending.push({ ...item, offset, version: first?.version })
+    if (first) saved.push({ ...item, offset: 0, version: first.version })
+  }
+  function quote(items: Lookup[], refresh: boolean) {
+    const identities = items.map(({ itemId, offset, version }) => {
+      const seed = seeds.get(itemId)
+      return [
+        itemId,
         offset,
-        track: tracks.length - 1,
-        ...(!entry.trackId && { publicEntry: seed }),
-      })
-      if (!seed.recordingId) lookups++
+        seed?.recordingId,
+        seed?.spotifyId,
+        seed?.isrc,
+        ...(refresh ? [version] : []),
+      ]
+    })
+    return {
+      confirmation: createStableId(
+        refresh ? 'refresh-placements' : 'placements',
+        JSON.stringify([kind, playlist.id, identities]),
+      ),
+      pending: items.length,
+      lookups: items.filter((item) => !seeds.get(item.itemId)?.recordingId)
+        .length,
     }
   }
-  const confirmation = createStableId(
-    'placements',
-    JSON.stringify([
-      kind,
-      playlist.id,
-      pending.map(({ itemId, offset }) => {
-        const seed = seeds.get(itemId)
-        return [itemId, offset, seed?.recordingId, seed?.spotifyId, seed?.isrc]
-      }),
-    ]),
-  )
   return {
     id: playlist.id,
     title: playlist.title,
     tracks,
     pages,
     pending,
-    lookups,
-    confirmation,
+    saved,
+    find: quote(pending, false),
+    quote,
   }
 }
 
@@ -310,15 +324,81 @@ const OptionsSchema = z.object({
   playlistKind: PlaylistExploreParamsSchema.shape.kind,
   playlistId: PlaylistExploreParamsSchema.shape.id,
   trackIds: z.array(z.string()),
+  refreshVersions: z.array(z.string()).optional(),
   unmatched: UnmatchedSchema,
 })
+
+function latestOverlapJob(
+  params: PlaylistExploreParams,
+  userId: string,
+  refreshOnly = false,
+) {
+  return db
+    .select({ ...similarJobColumns, options: scrapeJob.options })
+    .from(scrapeJob)
+    .where(
+      and(
+        refreshOnly
+          ? sql`${scrapeJob.options}->'refreshVersions' is not null`
+          : undefined,
+        eq(scrapeJob.provider, 'soundcharts'),
+        eq(scrapeJob.requestedByUserId, userId),
+        sql`${scrapeJob.options}->>'task' = ${PLAYLIST_OVERLAP_TASK}`,
+        sql`${scrapeJob.options}->>'playlistId' = ${params.id}`,
+        sql`${scrapeJob.options}->>'playlistKind' = ${params.kind}`,
+      ),
+    )
+    .orderBy(desc(scrapeJob.createdAt), desc(scrapeJob.id))
+    .limit(1)
+}
+
+// A refresh restarts the confirmed first-page versions once. For a changed
+// version we only need any pages still missing from its new sequence.
+function remainingRefresh(plan: Plan, options: z.infer<typeof OptionsSchema>) {
+  const allowed = new Set(options.trackIds)
+  const versions = new Set(options.refreshVersions)
+  const partial = new Map(
+    plan.pending
+      .filter((item) => item.offset > 0)
+      .map((item) => [item.itemId, item]),
+  )
+  return plan.saved.flatMap((item) => {
+    if (!allowed.has(item.itemId)) return []
+    if (item.version && versions.has(item.version)) return [item]
+    return partial.get(item.itemId) ?? []
+  })
+}
+
+async function offerOverlap(
+  params: PlaylistExploreParams,
+  userId: string | null,
+) {
+  const plan = await planOverlap(params, userId)
+  // A separate Find can finish between a failed refresh and its resumption.
+  const [prior] =
+    userId && plan.saved.length
+      ? await latestOverlapJob({ ...params, id: plan.id }, userId, true)
+      : []
+  const retry =
+    prior?.status === 'failed' || prior?.status === 'cancelled'
+      ? remainingRefresh(plan, OptionsSchema.parse(prior.options))
+      : []
+  const saved = retry.length ? retry : plan.saved
+  return {
+    ...plan,
+    saved,
+    refresh: saved.length
+      ? { ...plan.quote(saved, true), resume: retry.length > 0 }
+      : undefined,
+  }
+}
 
 export async function getPlaylistOverlap(
   params: PlaylistExploreParams,
   query: PlaylistOverlapQuery,
   userId: string,
 ) {
-  const plan = await planOverlap(params, userId)
+  const plan = await offerOverlap(params, userId)
   const [ranked, configured, budget, [latest]] = await Promise.all([
     rankedPlaylists(plan, query, params.kind === 'playlist'),
     soundchartsFetchConfigured(),
@@ -326,20 +406,7 @@ export async function getPlaylistOverlap(
       'soundcharts',
       soundchartsPlugin.manifest.rateLimit,
     ),
-    db
-      .select({ ...similarJobColumns, options: scrapeJob.options })
-      .from(scrapeJob)
-      .where(
-        and(
-          eq(scrapeJob.provider, 'soundcharts'),
-          eq(scrapeJob.requestedByUserId, userId),
-          sql`${scrapeJob.options}->>'task' = ${PLAYLIST_OVERLAP_TASK}`,
-          sql`${scrapeJob.options}->>'playlistId' = ${plan.id}`,
-          sql`${scrapeJob.options}->>'playlistKind' = ${params.kind}`,
-        ),
-      )
-      .orderBy(desc(scrapeJob.createdAt), desc(scrapeJob.id))
-      .limit(1),
+    latestOverlapJob({ ...params, id: plan.id }, userId),
   ])
   const unmatched = new Set(UnmatchedSchema.parse(latest?.options.unmatched))
   for (const item of plan.pending) {
@@ -352,14 +419,13 @@ export async function getPlaylistOverlap(
     size: query.size,
     pageCount: Math.ceil(ranked.totalCount / query.size),
     tracks: plan.tracks,
-    confirmation: plan.confirmation,
+    ...plan.find,
+    refresh: plan.refresh,
     configured,
     job: latest ? summarizeSimilarJob(latest) : null,
     budget: budget
       ? { ...budget, remaining: Math.max(0, budget.budget.limit - budget.used) }
       : null,
-    pending: plan.pending.length,
-    lookups: plan.lookups,
   })
 }
 
@@ -367,12 +433,14 @@ export async function readPlaylistOverlap(
   params: PlaylistExploreParams,
   userId: string,
   confirmation: string,
+  refresh = false,
 ) {
   const job = await createTaskJob(PLAYLIST_OVERLAP_TASK, userId, {
     taskOptions: {
       playlistKind: params.kind,
       playlistId: params.id,
       confirmation,
+      refresh,
     },
   })
   return { jobId: job.id }
@@ -391,13 +459,17 @@ export async function preparePlaylistOverlap(
       statusCode: 422,
       message: 'Enable scraping and configure Soundcharts in Providers.',
     })
-  const plan = await planOverlap(params, userId)
-  if (!plan.pending.length)
+  const plan = await offerOverlap(params, userId)
+  const refresh = input.refresh === true
+  const quote = refresh ? plan.refresh : plan.find
+  if (!quote?.pending)
     throw new ServerError({
       statusCode: 409,
-      message: 'No Spotify playlist lookups are needed.',
+      message: refresh
+        ? 'No saved playlist results to refresh.'
+        : 'No Spotify playlist lookups are needed.',
     })
-  if (input.confirmation !== plan.confirmation)
+  if (input.confirmation !== quote.confirmation)
     throw new ServerError({
       statusCode: 409,
       message:
@@ -411,7 +483,13 @@ export async function preparePlaylistOverlap(
       PLAYLIST_OVERLAP_TASK,
       JSON.stringify([userId, params.kind, plan.id]),
     ),
-    trackIds: plan.pending.map((item) => item.itemId),
+    confirmation: quote.confirmation,
+    trackIds: (refresh ? plan.saved : plan.pending).map((item) => item.itemId),
+    ...(refresh && {
+      refreshVersions: plan.saved.flatMap((item) =>
+        item.offset === 0 && item.version ? [item.version] : [],
+      ),
+    }),
   }
 }
 
@@ -428,7 +506,10 @@ export async function runPlaylistOverlap(
   )
   const allowed = new Set(options.trackIds)
   const unmatched = new Set(options.unmatched)
-  const work = plan.pending.filter(
+  const candidates = options.refreshVersions
+    ? remainingRefresh(plan, options)
+    : plan.pending
+  const work = candidates.filter(
     (item) => allowed.has(item.itemId) && !unmatched.has(item.itemId),
   )
   let pages = 0

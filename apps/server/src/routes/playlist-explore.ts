@@ -236,7 +236,7 @@ app.openapi(
     responses: {
       200: {
         description:
-          'Queue a Soundcharts read for missing or stale Spotify placements',
+          'Find missing Spotify placements or explicitly refresh saved results',
         content: {
           'application/json': {
             schema: createResponseSchema(PlaylistOverlapJobSchema),
@@ -257,6 +257,7 @@ app.openapi(
         c.req.valid('param'),
         requireOwnerUser(c).id,
         c.req.valid('json').confirmation,
+        c.req.valid('json').refresh,
       ),
       200,
     ),

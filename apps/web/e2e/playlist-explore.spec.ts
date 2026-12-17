@@ -317,19 +317,20 @@ test('Playlist Explore quotes on click and confirms only the current price', asy
   expect(requests).toEqual(['quote', 'quote', 'confirm', 'quote', 'confirm'])
 })
 
-test('Playlists reads only on confirmation, recovers, and shows shared songs and positions', async ({
+test('Playlists finds missing results and refreshes saved results only on confirmation', async ({
   page,
   isMobile,
 }, testInfo) => {
-  const posts: string[] = []
+  const posts: { path: string; body: unknown }[] = []
+  const readPath = /\/playlists\/read$/
   let refused = true
+  let interruptRefresh = false
   const spotifyUrl = 'https://open.spotify.com/playlist/' + 'f'.repeat(22)
   await page.route('**/api/v1/playlist-explore/**/playlists**', (route) => {
     const req = route.request()
     const url = new URL(req.url())
     if (req.method() === 'POST') {
-      expect(req.postDataJSON()).toEqual({ confirmation: 'test-confirmation' })
-      posts.push(url.pathname)
+      posts.push({ path: url.pathname, body: req.postDataJSON() })
       if (refused) {
         refused = false
         return route.fulfill({
@@ -341,34 +342,67 @@ test('Playlists reads only on confirmation, recovers, and shows shared songs and
         json: {
           statusCode: 200,
           message: 'OK',
-          data: { jobId: 'check-placements' },
+          data: {
+            jobId:
+              posts.length === 3 ? 'refresh-placements' : 'check-placements',
+          },
         },
       })
     }
-    const complete = posts.length === 2
-    const matches = [
-      { name: 'Night Transit', positions: [3, 16, 19, 27] },
-      { name: 'Quiet Commute', positions: [7, 11] },
-      { name: 'Sunday Sessions', positions: [14] },
+    const complete = posts.length >= 2
+    const refreshing = posts.length === 3
+    const resume = refreshing && interruptRefresh
+    const matches = complete
+      ? [
+          { name: 'Night Transit', positions: [3, 16, 19, 27] },
+          { name: 'Quiet Commute', positions: [7, 11] },
+          { name: 'Sunday Sessions', positions: [14] },
+        ]
+      : [{ name: 'Night Transit', positions: [3, 16] }]
+    const visible = !url.searchParams.get('q')?.includes('absent')
+    const states = [
+      interruptRefresh ? 'read' : 'stale',
+      'read',
+      complete ? 'read' : 'missing',
+      complete ? 'read' : 'missing',
+      'unavailable',
+      'read',
     ]
-    const visible = complete && !url.searchParams.get('q')?.includes('absent')
     const data = PlaylistOverlapPageSchema.parse({
-      confirmation: 'test-confirmation',
+      confirmation: complete ? 'nothing-to-find' : 'find-missing',
       configured: true,
-      job: null,
-      pending: complete ? 0 : 4,
+      job: refreshing
+        ? {
+            jobId: 'refresh-placements',
+            status: resume ? 'failed' : 'running',
+            createdAt: '2026-01-01T00:00:00.000Z',
+            finishedAt: resume ? '2026-01-01T00:01:00.000Z' : null,
+            errorMessage: resume ? 'Refresh interrupted.' : null,
+          }
+        : null,
+      pending: complete ? 0 : 2,
       lookups: complete ? 0 : 1,
+      refresh: {
+        confirmation: resume
+          ? 'resume-refresh'
+          : complete
+            ? 'refresh-after-find'
+            : 'refresh-before-find',
+        pending: resume ? 1 : complete ? 5 : 3,
+        resume,
+        lookups: 0,
+      },
       page: 1,
       size: 50,
       pageCount: Number(visible),
       totalCount: visible ? matches.length : 0,
-      tracks: ['North', 'South', 'East', 'West', 'Central'].map(
+      tracks: ['North', 'South', 'East', 'West', 'Central', 'Empty'].map(
         (title, index) => ({
           id: 'track-' + index,
           title,
           artists: ['Example'],
           position: index + 1,
-          state: index === 4 ? 'unavailable' : complete ? 'read' : 'missing',
+          state: states[index],
         }),
       ),
       items: visible
@@ -381,7 +415,7 @@ test('Playlists reads only on confirmation, recovers, and shows shared songs and
             evidence: positions.map((position, track) => ({
               track,
               position,
-              observedAt: '2026-03-05T00:00:00Z',
+              observedAt: '2020-03-05T00:00:00Z',
             })),
           }))
         : [],
@@ -402,24 +436,46 @@ test('Playlists reads only on confirmation, recovers, and shows shared songs and
   )
   await modes.getByRole('button', { name: 'Playlists' }).click()
   const read = tab.getByRole('button', { name: 'Find Spotify playlists' })
-  await tab.getByRole('button', { name: /1 unavailable/ }).click()
+  const saved = tab.getByRole('button', { name: 'Refresh saved results' })
+  const table = tab.getByRole('table', { name: 'Shared playlists' })
+  const shared = table.getByRole('link', { name: 'Night Transit', exact: true })
+  await expect(shared).toBeVisible()
   await expect(
-    page.getByRole('dialog').getByText(/No usable recording ID/),
+    table.getByRole('button', { name: /2 shared tracks with/ }),
   ).toBeVisible()
-  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click()
+  await tab.getByRole('button', { name: /1 unavailable/ }).click()
+  const coverage = page.getByRole('dialog', { name: 'Track coverage' })
+  await expect(coverage.getByText(/No usable recording ID/)).toBeVisible()
+  await expect(
+    coverage.getByText('Refresh to complete these saved results'),
+  ).toBeVisible()
+  await coverage.getByRole('button', { name: 'Close' }).click()
+  const refreshDialog = page.getByRole('dialog', {
+    name: 'Refresh saved results',
+  })
+  await saved.click()
+  await expect(
+    refreshDialog.getByText(/3 tracks to refresh.*at least 3 requests/),
+  ).toBeVisible()
+  await refreshDialog
+    .getByRole('button', { name: 'Cancel', exact: true })
+    .click()
+  const findDialog = page.getByRole('dialog', {
+    name: 'Find Spotify playlists',
+  })
   await read.click()
-  await expect(page.getByText(/at least 5 requests/)).toBeVisible()
-  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(
+    findDialog.getByText(/2 tracks to check.*at least 3 requests/),
+  ).toBeVisible()
+  await findDialog.getByRole('button', { name: 'Cancel', exact: true }).click()
   expect(posts).toEqual([])
   await read.click()
-  await page.getByRole('button', { name: 'Confirm read' }).click()
+  await findDialog.getByRole('button', { name: 'Confirm read' }).click()
   await expect(tab.getByText(/Soundcharts is cooling down/)).toBeVisible()
+  await expect(shared).toBeVisible()
   await read.click()
-  await page.getByRole('button', { name: 'Confirm read' }).click()
-  const table = tab.getByRole('table', { name: 'Shared playlists' })
-  await expect(
-    table.getByRole('link', { name: 'Night Transit', exact: true }),
-  ).toBeVisible()
+  await findDialog.getByRole('button', { name: 'Confirm read' }).click()
+  await expect(shared).toBeVisible()
   await expect(
     table.getByRole('link', { name: /Open on Spotify/ }),
   ).toHaveAttribute('href', spotifyUrl)
@@ -433,6 +489,8 @@ test('Playlists reads only on confirmation, recovers, and shows shared songs and
     await expect(
       table.getByRole('button', { name: 'Evidence for Night Transit' }),
     ).toBeVisible()
+    await expect(read).toBeInViewport()
+    await expect(saved).toBeInViewport()
     expect(
       await region.evaluate(
         (element) => element.scrollWidth <= element.clientWidth,
@@ -448,6 +506,8 @@ test('Playlists reads only on confirmation, recovers, and shows shared songs and
       width: viewport.height,
       height: viewport.width,
     })
+    // The detail header can fill a short landscape viewport.
+    await read.scrollIntoViewIfNeeded()
     await expectColumnsToFit()
     await page.setViewportSize(viewport)
     await expectColumnsToFit()
@@ -480,12 +540,62 @@ test('Playlists reads only on confirmation, recovers, and shows shared songs and
   await expect(table.getByText('No playlists match.')).toBeVisible()
   await search.clear()
   await expect(table.getByText('Night Transit', { exact: true })).toBeVisible()
+  const findRequests = [
+    {
+      path: expect.stringMatching(readPath),
+      body: { confirmation: 'find-missing' },
+    },
+    {
+      path: expect.stringMatching(readPath),
+      body: { confirmation: 'find-missing' },
+    },
+  ]
+  expect(posts).toEqual(findRequests)
+
+  await saved.click()
+  await expect(
+    refreshDialog.getByText(/5 tracks to refresh.*at least 5 requests/),
+  ).toBeVisible()
+  await shot('refresh')
+  expect(posts).toEqual(findRequests)
+  await refreshDialog.getByRole('button', { name: 'Confirm refresh' }).click()
+  await expect(
+    tab.getByRole('link', { name: /Open job: Spotify playlist results/ }),
+  ).toHaveAttribute('href', /refresh-placements/)
+  await expect(saved).toBeDisabled()
+  await expect(shared).toBeVisible()
+  await tab.getByRole('button', { name: /1 unavailable/ }).click()
+  await expect(
+    coverage.getByText('Refresh to complete these saved results'),
+  ).toBeVisible()
+  interruptRefresh = true
+  await expect(
+    coverage.getByText('Refresh to complete these saved results'),
+  ).toHaveCount(0)
+  await expect(coverage).toBeVisible()
+  await coverage.getByRole('button', { name: 'Close' }).click()
+  await tab.getByRole('button', { name: 'Resume refresh' }).click()
+  const retryDialog = page.getByRole('dialog', { name: 'Resume refresh' })
+  await expect(
+    retryDialog.getByText(/1 track to refresh.*at least 1 request/),
+  ).toBeVisible()
+  await retryDialog.getByRole('button', { name: 'Confirm refresh' }).click()
+  await expect(saved).toBeEnabled()
   await modes.getByRole('button', { name: 'Tracks' }).click()
   await expect(
     tab.getByRole('button', { name: 'Read TIDAL', exact: true }),
   ).toBeVisible()
-  expect(posts).toHaveLength(2)
-  expect(posts[0]).toMatch(/\/playlists\/read$/)
+  expect(posts).toEqual([
+    ...findRequests,
+    {
+      path: expect.stringMatching(readPath),
+      body: { confirmation: 'refresh-after-find', refresh: true },
+    },
+    {
+      path: expect.stringMatching(readPath),
+      body: { confirmation: 'resume-refresh', refresh: true },
+    },
+  ])
 })
 
 test('an interrupted job opens the original playlist to review remaining requests', async ({

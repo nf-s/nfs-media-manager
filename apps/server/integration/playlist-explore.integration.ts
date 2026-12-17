@@ -561,6 +561,11 @@ it('checks every Spotify placement page, keeps completed work on failure and ran
   await run(start.jobId, 'soundcharts')
   expect((await jobOf(PLAYLIST_OVERLAP_TASK)).status).toBe('failed')
   expect(calls).toEqual(['first0', 'first1'])
+  // Time between deliveries must not restart a paid read at page zero.
+  await fixture
+    .update(schema.catalogObservation)
+    .set({ observedAt: new Date('2020-01-01T00:00:00Z') })
+    .where(eq(schema.catalogObservation.subjectId, 'track-1'))
   const partial = await results()
   expect(partial.tracks[0]?.state).toBe('partial')
   expect(partial.items.map((item) => item.name)).toEqual(['Alone'])
@@ -608,6 +613,146 @@ it('checks every Spotify placement page, keeps completed work on failure and ran
     readPlaylistOverlap(params, userId, page.confirmation),
   ).rejects.toThrow(/No Spotify playlist lookups/)
   expect(calls).toHaveLength(5)
+
+  await fixture
+    .update(schema.catalogObservation)
+    .set({ observedAt: new Date('2020-01-01T00:00:00Z') })
+  const old = await results()
+  expect(old.pending).toBe(0)
+  expect(old.items.map((item) => item.links)).toEqual([2, 1])
+  expect(old.refresh).toMatchObject({ pending: 2, lookups: 0 })
+  await playlistTrack(5, false)
+  const third = randomUUID()
+  await reference('track-5', 'soundcharts', 'track', third)
+  const mixed = appParams('mixed')
+  await appPlaylist(mixed.id, ['track-4', 'track-5'])
+  const mixedResults = () =>
+    getPlaylistOverlap(mixed, PlaylistOverlapQuerySchema.parse({}), userId)
+  const quote = await mixedResults()
+  expect(quote).toMatchObject({
+    pending: 1,
+    refresh: { pending: 1 },
+    totalCount: 2,
+  })
+  if (!quote.refresh) throw new Error('Expected a saved playlist refresh')
+  expect(calls).toHaveLength(5)
+  await expect(
+    readPlaylistOverlap(mixed, userId, quote.confirmation, true),
+  ).rejects.toThrow(/tracks to check have changed/)
+  await expect(
+    readPlaylistOverlap(mixed, userId, quote.refresh.confirmation),
+  ).rejects.toThrow(/tracks to check have changed/)
+  const reads: string[] = []
+  let interruptAt = first
+  request.mockImplementation(async (input) => {
+    const url = new URL(input instanceof Request ? input.url : String(input))
+    if (url.hostname === 'account.soundcharts.com')
+      return Response.json({
+        token_type: 'Bearer',
+        access_token: 'fixture',
+        expires_in: 3600,
+      })
+    const recording = [first, second, third].find((id) =>
+      url.pathname.includes(id),
+    )
+    if (!recording) throw new Error('Unexpected recording')
+    expect(url.pathname).toContain(
+      '/' + recording + '/playlist/current/spotify',
+    )
+    const offset = Number(url.searchParams.get('offset'))
+    reads.push(recording + ':' + offset)
+    if (recording === first) {
+      if (interruptAt === first && offset === 1)
+        return Response.json({ invalid: true })
+      return Response.json({
+        related: { uuid: recording },
+        items: [{ position: 7, playlist: shared }],
+        page: { offset, limit: 1, total: 2 },
+      })
+    }
+    if (recording === second && interruptAt === second)
+      return Response.json({ invalid: true })
+    return Response.json({
+      related: { uuid: recording },
+      items: [],
+      page: { offset: 0, total: 0 },
+    })
+  })
+  const find = await readPlaylistOverlap(mixed, userId, quote.confirmation)
+  await expect(
+    readPlaylistOverlap(mixed, userId, quote.refresh.confirmation, true),
+  ).rejects.toMatchObject({ response: { statusCode: 409 } })
+  await run(find.jobId, 'soundcharts')
+  expect(reads).toEqual([third + ':0'])
+  const found = await mixedResults()
+  expect(found).toMatchObject({
+    pending: 0,
+    refresh: { pending: 2 },
+    totalCount: 2,
+  })
+  await expect(
+    readPlaylistOverlap(mixed, userId, quote.refresh.confirmation, true),
+  ).rejects.toThrow(/tracks to check have changed/)
+
+  const { default: routes } = await import('@/routes/playlist-explore')
+  const app = createOpenAPIApp().route('/api/v1/playlist-explore', routes)
+  const origin = 'http://localhost:3001'
+  if (!old.refresh) throw new Error('Expected a confirmed refresh')
+  const response = await app.request(
+    new URL(
+      '/api/v1/playlist-explore/library-playlist/overlap/playlists/read',
+      origin,
+    ),
+    {
+      method: 'POST',
+      headers: {
+        'x-test-owner': '1',
+        origin,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        confirmation: old.refresh.confirmation,
+        refresh: true,
+      }),
+    },
+  )
+  expect(response.status).toBe(200)
+  expect(reads).toEqual([third + ':0'])
+  expect((await results()).items.map((item) => item.links)).toEqual([2, 1])
+  await run((await jobOf(PLAYLIST_OVERLAP_TASK)).id, 'soundcharts')
+  expect(reads).toEqual([third + ':0', first + ':0', first + ':1'])
+  const retry = (await results()).refresh
+  expect(retry).toMatchObject({ pending: 2, resume: true })
+  if (!retry) throw new Error('Expected a partial refresh')
+  interruptAt = second
+  const resumeRefresh = await readPlaylistOverlap(
+    params,
+    userId,
+    retry.confirmation,
+    true,
+  )
+  await run(resumeRefresh.jobId, 'soundcharts')
+  expect(reads.slice(3)).toEqual([first + ':1', second + ':0'])
+  const last = (await results()).refresh
+  expect(last).toMatchObject({ pending: 1, resume: true })
+  if (!last) throw new Error('Expected the second recording only')
+  interruptAt = ''
+  const finish = await readPlaylistOverlap(
+    params,
+    userId,
+    last.confirmation,
+    true,
+  )
+  await run(finish.jobId, 'soundcharts')
+  expect(reads.slice(5)).toEqual([second + ':0'])
+  expect(await results()).toMatchObject({
+    pending: 0,
+    items: [{ name: 'Mutual', links: 1 }],
+  })
+  expect(await mixedResults()).toMatchObject({
+    pending: 0,
+    items: [{ name: 'Mutual', links: 1 }],
+  })
 })
 
 it('continues past an unmatched track and reuses saved empty pages across job deliveries', async () => {
@@ -665,7 +810,56 @@ it('continues past an unmatched track and reuses saved empty pages across job de
     .update(schema.catalogObservation)
     .set({ observedAt: new Date('2020-01-01T00:00:00Z') })
     .where(eq(schema.catalogObservation.subjectId, 'track-2'))
-  expect((await results()).tracks[1]?.state).toBe('stale')
+  const old = await results()
+  expect(old.tracks[1]?.state).toBe('read')
+  expect(old.pending).toBe(1)
+  expect(old.refresh).toMatchObject({ pending: 20, lookups: 0 })
+  if (!old.refresh)
+    throw new Error('Expected a refresh for saved empty results')
+  calls.length = 0
+  const playlist = {
+    uuid: randomUUID(),
+    identifier: 'w'.repeat(22),
+    platform: 'spotify',
+    name: 'Long list',
+  }
+  request.mockImplementation(async (input) => {
+    const url = new URL(input instanceof Request ? input.url : String(input))
+    if (url.hostname === 'account.soundcharts.com')
+      return Response.json({
+        token_type: 'Bearer',
+        access_token: 'fixture',
+        expires_in: 3600,
+      })
+    const recording = recordings.find((id) => url.pathname.includes(id))
+    if (!recording) throw new Error('Unexpected recording')
+    const offset = Number(url.searchParams.get('offset'))
+    calls.push(recording + ':' + offset)
+    const items =
+      recording === recordings.at(-1) ? [{ position: 3, playlist }] : []
+    return Response.json({
+      related: { uuid: recording },
+      items,
+      page: { offset, limit: 1, total: items.length ? 2 : 0 },
+    })
+  })
+  const refresh = await readPlaylistOverlap(
+    params,
+    userId,
+    old.refresh.confirmation,
+    true,
+  )
+  await run(refresh.jobId, 'soundcharts')
+  expect((await jobOf(PLAYLIST_OVERLAP_TASK)).status).toBe('queued')
+  expect(calls).toEqual(recordings.slice(1).map((id) => id + ':0'))
+  await run(refresh.jobId, 'soundcharts')
+  expect((await jobOf(PLAYLIST_OVERLAP_TASK)).status).toBe('succeeded')
+  expect(calls).toHaveLength(21)
+  expect(calls.at(-1)).toBe(recordings.at(-1) + ':1')
+  expect(await results()).toMatchObject({
+    pending: 1,
+    items: [{ name: 'Long list', links: 1 }],
+  })
 })
 
 const matchParams = appParams('match')

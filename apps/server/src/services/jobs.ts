@@ -3076,6 +3076,15 @@ export async function createTaskJob(
     }
     if (active) {
       if (
+        task === PLAYLIST_OVERLAP_TASK &&
+        active.options.confirmation !== prepared.confirmation
+      )
+        throw new ServerError({
+          statusCode: 409,
+          message:
+            'A different Spotify playlist search or refresh is already running for this playlist. Wait for it to finish before confirming another.',
+        })
+      if (
         task === ARTIST_ENRICHMENT_TASK &&
         ((prepared.verifySnapshotId ?? null) !==
           (active.options.verifySnapshotId ?? null) ||
