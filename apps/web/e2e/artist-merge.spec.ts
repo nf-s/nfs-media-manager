@@ -126,7 +126,7 @@ test('a shadow artist merges only after review and both inspector links keep the
   await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
 
   const more = page
-    .getByRole('button', { name: 'More actions' })
+    .getByRole('button', { name: 'More actions', exact: true })
     .filter({ visible: true })
   const picker = page.getByRole('dialog', { name: `Merge “${name}” with…` })
   const review = page.getByRole('dialog', { name: 'Merge 2 artists' })

@@ -257,11 +257,16 @@ for (const library of ['albums', 'films'] satisfies Library[]) {
     const tag = fixture?.tags[0]?.name
     if (!fixture || !tag)
       throw new Error('Expected a ranked fixture with a tag')
-    const [filtered] = await Promise.all([
+    // Finish Ranking's lower-priority count before observing requests in Sources.
+    const [filtered, filteredCount] = await Promise.all([
       rankedRead(page, library),
+      rankedRead(page, library, 'count', (params) =>
+        Boolean(params.get('filters')?.includes('"genre"')),
+      ),
       applyFieldFilter(page, tag, `Tags: ${tag}`),
     ])
     expect(filtered.ok()).toBe(true)
+    expect(filteredCount.ok()).toBe(true)
     const filters = z.array(BrowseFilterSchema).parse(urlFilters(page))
     expect(filters).toHaveLength(1)
     expect(filters[0]?.field).toBe('genre')

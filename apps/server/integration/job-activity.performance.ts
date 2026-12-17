@@ -31,19 +31,20 @@ beforeAll(async () => {
 
 it('bounds sorting a late page by the failure headline shown in Jobs', async () => {
   const { listJobs } = await import('@/services/jobs')
+  // The stored messages match and the codes sort in reverse headline order.
   await pool.query(`
     insert into scrape_job_log (id, job_id, level, message, metadata)
     select 'log-' || n, 'failed-' || n, 'error', 'Request failed',
       jsonb_build_object('error', jsonb_build_object(
         'name', 'ProviderRequestError', 'message', 'Request failed',
-        'code', case when n <= 500 then 'access-denied' else 'rate-limit' end,
+        'code', case when n <= 500 then 'rate-limit' else 'request-failed' end,
         'causes', '[]'::jsonb, 'stack', null
       ))
     from generate_series(1, 1000) n
   `)
   await pool.query('vacuum analyze scrape_job_log')
   // The page, including the provider state shared by all 25 jobs, used
-  // five statements and at most 3,254 shared blocks in either direction.
+  // five statements and about 3,250 shared blocks in either direction.
   const directions: Array<'asc' | 'desc'> = ['asc', 'desc']
   for (const direction of directions) {
     const page = await checkBudget(
@@ -61,8 +62,13 @@ it('bounds sorting a late page by the failure headline shown in Jobs', async () 
     )
     expect(page.totalCount).toBe(1000)
     expect(page.items).toHaveLength(25)
-    const code = direction === 'asc' ? 'rate-limit' : 'access-denied'
-    expect(page.items.every((item) => item.summary?.code === code)).toBe(true)
+    const headline =
+      direction === 'asc'
+        ? 'The provider rate limited this request'
+        : 'Request failed'
+    expect(
+      page.items.every((item) => item.summary?.headline === headline),
+    ).toBe(true)
   }
 })
 

@@ -139,21 +139,27 @@ for (const [scope, library, playlist] of [
   test(`saved playlist contents opens scoped ${library} Browse`, async ({
     page,
   }) => {
-    await page.goto(`/playlists?mediaType=${scope}`)
+    await page.goto(`/playlists?mediaType=${scope}&sortBy=name&direction=desc`)
     await page
       .getByRole('table', { name: 'Playlists' })
       .getByRole('link', { name: playlist })
       .click()
-    const show = page.getByRole('link', {
+    await page
+      .getByRole('complementary', { name: 'Playlist details' })
+      .getByRole('button', { name: 'Filter options' })
+      .click()
+    const show = page.getByRole('menuitem', {
       name: `Show in ${library}`,
       exact: true,
     })
     await expect(show).toBeVisible()
     await show.click()
+    await expect(page).toHaveURL(
+      (url) => url.pathname === `/${library.toLowerCase()}`,
+    )
     await expect(
       page.getByRole('combobox', { name: 'Search and filter library' }),
     ).toBeVisible()
-    expect(new URL(page.url()).pathname).toBe(`/${library.toLowerCase()}`)
     expect(urlFilters(page)).toEqual([
       { field: 'libraryPlaylist', value: expect.any(String), mode: 'required' },
     ])

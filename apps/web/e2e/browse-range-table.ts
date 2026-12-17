@@ -23,9 +23,11 @@ export async function scrollToBrowseRow(
   const box = await scroller.boundingBox()
   if (!box) throw new Error('The Browse table scroller must be visible')
   const distance = await scroller.evaluate((element, ordinal) => {
-    const rowHeight = Number.parseFloat(
-      getComputedStyle(element).getPropertyValue('--ds-row'),
-    )
+    // Evidence tables use taller rows on touch screens.
+    const rowHeight = element
+      .querySelector('tbody [aria-label^="Select row "]')
+      ?.closest('tr')?.offsetHeight
+    if (!rowHeight) throw new Error('A selectable row must be visible')
     const centered = (ordinal - 1) * rowHeight - element.clientHeight / 2
     const maximum = element.scrollHeight - element.clientHeight
     const offset = Math.max(0, Math.min(centered, maximum))
@@ -53,6 +55,8 @@ export async function scrollToBrowseRow(
     } finally {
       await gestures.detach()
     }
+    // A long swipe can leave the target mounted just outside the viewport.
+    await target.scrollIntoViewIfNeeded({ timeout: 15_000 })
   } else if (distance) {
     await page.mouse.move(x, y)
     await page.mouse.wheel(0, distance)

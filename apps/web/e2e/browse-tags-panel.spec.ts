@@ -140,6 +140,13 @@ test('the Tags panel button adds no height and the panel keeps the results in pl
     await page.goto(url)
     await expect(page.locator(selector).first()).toBeVisible()
     await expect(tagsButton(page)).toHaveCount(1)
+    // Include the loaded count and the Tracks selection line in both measurements.
+    await expect(page.locator('.ds-toolbar-count').first()).toBeVisible()
+    if (url === '/tracks')
+      await expect(
+        page.getByRole('button', { name: 'Select all matching', exact: true }),
+      ).toBeVisible()
+    await page.evaluate(() => document.fonts.ready.then(() => undefined))
     const closed = await resultsTop(page, selector)
     const button = tagsButton(page)
     if (isMobile) {

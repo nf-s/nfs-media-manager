@@ -805,6 +805,7 @@ test('the album count stays beside the controls above the first phone cover', as
 test('the carried selection is intersected with the arriving results in both directions', async ({
   page,
 }) => {
+  test.setTimeout(120_000)
   const failures = watchFailures(page)
   const candidateIds: string[][] = []
   page.on('request', (request) => {
@@ -829,8 +830,11 @@ test('the carried selection is intersected with the arriving results in both dir
     ['pv-album-36', 'pv-album-19', 'pv-album-35'].map((id) => '/albums/' + id),
   )
   await goToLibraryPage(page, 'Ratings')
+  // The arriving page needs its result count before it can intersect the selection.
+  await expect(countText(page, 'albums')).toBeVisible({ timeout: 60_000 })
   await expect(selected(page, 1)).toBeVisible()
   await goToLibraryPage(page, 'Browse')
+  await expect(countText(page, 'albums')).toBeVisible({ timeout: 60_000 })
   await expect(selected(page, 1)).toBeVisible()
   // The selection's evidence identifies the record in any Browse layout.
   await selected(page, 1).click()

@@ -387,7 +387,11 @@ test('the stacked saved series shows the ranked roster and can undo an inferred 
   await page.goto('/collections?mediaType=album')
   await page.getByRole('link', { name: summary.name, exact: true }).click()
   await expect(page).toHaveURL(/inspect=/)
-  await page.getByRole('button', { name: 'Table view', exact: true }).click()
+  await page
+    .getByRole('complementary', { name: 'Album collection details' })
+    .getByRole('tabpanel', { name: 'Overview' })
+    .getByRole('button', { name: 'Table view', exact: true })
+    .click()
 
   const table = page.getByRole('table', { name: 'Collection albums' })
   const row = table.getByRole('row').filter({ hasText: firstSeriesTitle })
@@ -430,9 +434,9 @@ test('the stacked saved series shows the ranked roster and can undo an inferred 
     'href',
     `https://musicbrainz.org/release-group/${sourceAlbum}`,
   )
-  await expect(
-    source.getByText(firstSeriesArtist, { exact: true }),
-  ).toBeVisible()
+  await expect(source.locator('.ds-detail-by')).toHaveText(
+    `by ${firstSeriesArtist}`,
+  )
   await expect(source.getByText('2a', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Back', exact: true }).click()
   await expect(

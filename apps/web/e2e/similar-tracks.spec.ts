@@ -265,7 +265,52 @@ async function mockBrowserPlayback(
     await route.fulfill({ status: 204 })
     await reportDeviceTrack(uris[0], uris.slice(1))
   })
-  return { loadSdk, reportDeviceTrack, starts }
+  // The browser starts the requested track. The managed queue advances
+  // the saved session when the device plays the next source track.
+  async function advanceDevice(uri: string, next: string[]) {
+    await expect
+      .poll(() => saved?.source?.upcoming.map(({ item }) => item.uri))
+      .toEqual([uri, ...next])
+    const state = saved
+    const source = state?.source
+    const track = source?.upcoming[0]
+    if (!state?.connectRun || !state.snapshot || !source || !track)
+      throw new Error('Missing managed source session')
+    expect(track.item.uri).toBe(uri)
+    const now = Date.now()
+    saved = {
+      ...state,
+      savedAt: now,
+      current: track.item,
+      currentFromSource: true,
+      session: {
+        item: track.item,
+        sent: [track.item],
+        index: 0,
+        anchorUri: uri,
+      },
+      snapshot: {
+        ...state.snapshot,
+        trackUri: uri,
+        trackName: track.item.title,
+        positionMs: 1_000,
+        hasNext: next.length > 0,
+        at: now,
+      },
+      source: {
+        ...source,
+        upcoming: source.upcoming.slice(1),
+        played: [...source.played, `${track.index}:${track.position}`],
+        history: [...source.history, track],
+      },
+    }
+    revision++
+    await reportDeviceTrack(uri, next)
+    await page.evaluate(() =>
+      document.dispatchEvent(new Event('visibilitychange')),
+    )
+  }
+  return { loadSdk, advanceDevice, starts }
 }
 
 test('ambiguous recommendations play before review and keep manual matches and selected merges after reload', async ({
@@ -468,7 +513,7 @@ test('playing a Similar track keeps the recommendations as the playback source',
       })
     },
   )
-  const { loadSdk, reportDeviceTrack, starts } = await mockBrowserPlayback(
+  const { loadSdk, advanceDevice, starts } = await mockBrowserPlayback(
     page,
     recordings,
   )
@@ -518,12 +563,12 @@ test('playing a Similar track keeps the recommendations as the playback source',
     ).toBeEnabled()
   }
   await playing('First recommendation')
-  await expect.poll(() => starts[0]).toEqual(recommendationUris)
+  await expect.poll(() => starts[0]).toEqual([recommendationUris[0]])
   const [, second, third] = recommendationUris
   if (!second || !third) throw new Error('Missing later recommendation')
 
   await press(page.getByRole('button', { name: 'Close details' }))
-  await reportDeviceTrack(second, [third])
+  await advanceDevice(second, [third])
   await playing('Second recommendation')
 
   const seedRow = page.locator('.ds-row').filter({
@@ -540,14 +585,14 @@ test('playing a Similar track keeps the recommendations as the playback source',
   const player = isMobile ? page.locator('.player-sheet') : dock
   if (isMobile) await press(nowPlaying('Second recommendation'))
   await press(player.getByRole('button', { name: 'Next', exact: true }))
-  await expect.poll(() => starts[1]).toEqual([seedUri, third])
+  await expect.poll(() => starts[1]).toEqual([seedUri])
   await expect(page.locator('html')).toHaveAttribute(
     'data-fixture-spotify-connections',
     '2',
   )
   await playing(seed.title)
 
-  await reportDeviceTrack(third, [])
+  await advanceDevice(third, [])
   await playing('Third recommendation')
   expect(starts).toHaveLength(2)
   const backToSimilar = player.getByRole('link', {
@@ -615,15 +660,19 @@ test('playing a Similar track keeps the recommendations as the playback source',
     )
     expect(recent).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({
-          stage: 'advance',
-          source: 'similar-tracks',
-          spotifyTrackId: recommendations[1]?.id,
-        }),
+        // The device reached the second recommendation before disconnecting.
+        // Next then advanced to the manually queued seed.
         expect.objectContaining({
           stage: 'device',
           source: 'similar-tracks',
           reason: 'disconnected',
+          spotifyTrackId: recommendations[1]?.id,
+        }),
+        expect.objectContaining({
+          stage: 'advance',
+          source: 'similar-tracks',
+          reason: 'queue',
+          spotifyTrackId: seed.spotifyTrackId,
         }),
         expect.objectContaining({
           stage: 'started',
@@ -743,9 +792,9 @@ test('the same shadow recording plays from Similar, Tracks Browse and track deta
   await test.step('Play the same shadow from its detail header', async () => {
     await page.goto(shadowPath)
     const header = page.locator('.ds-detail-head')
-    await expect(
-      header.getByRole('heading', { name: title, exact: true }),
-    ).toBeVisible()
+    const heading = header.getByRole('heading')
+    await expect(heading).toBeVisible()
+    await expect(heading).toHaveText(title)
     await play(header, 2)
   })
 })
@@ -1252,18 +1301,29 @@ test('Similar tracks use the same Grid, List and Table as Tracks Browse', async 
   await expect(gridTitle).toHaveAttribute('data-workspace-href', trackHref)
   await expect(gridCard.locator('.ds-card-by')).toHaveText('Halden Row')
   const cardMeta = gridCard.locator('.ds-card-meta')
+  await expect(cardMeta).toContainText('2025')
+  await expect(cardMeta).toContainText('4:23')
+  await expect(gridCard.getByText(firstTag, { exact: true })).toBeVisible()
+  await expect(gridCard.getByText(secondTag, { exact: true })).toBeVisible()
+  await expectGenreCountFits(gridCard)
   if (isMobile) {
+    await panel
+      .getByRole('button', { name: 'Filters, columns and grid size' })
+      .click()
+    const filters = page.getByRole('dialog', { name: 'Filters and view' })
+    const size = filters.getByRole('group', { name: 'Grid size' })
+    if (!(await size.isVisible()))
+      await filters.getByText('View', { exact: true }).first().click()
+    await expect(
+      size.getByRole('button', { name: 'Standard' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+    await size.getByRole('button', { name: 'Compact' }).click()
+    await filters.getByRole('button', { name: 'Close filters' }).click()
     await expect(cardMeta).toContainText('2025')
     await expect(cardMeta).not.toContainText('4:23')
     await expect(
       gridCard.getByRole('group', { name: 'Genres for Tidal Basin Edit' }),
     ).toHaveCount(0)
-  } else {
-    await expect(cardMeta).toContainText('2025')
-    await expect(cardMeta).toContainText('4:23')
-    await expect(gridCard.getByText(firstTag, { exact: true })).toBeVisible()
-    await expect(gridCard.getByText(secondTag, { exact: true })).toBeVisible()
-    await expectGenreCountFits(gridCard)
   }
   await gridTitle.focus()
   await expect(
@@ -1602,20 +1662,20 @@ test('Similar uses Browse column controls and keeps their changes across tracks 
     'Northbound Echo',
     providerTitle,
   ])
-  const checkbox = table.getByRole('checkbox', {
-    name: 'Select Tidal Basin Edit',
-  })
+  const checkbox = table
+    .getByRole('row')
+    .filter({ has: page.getByText('Tidal Basin Edit', { exact: true }) })
+    .getByRole('checkbox')
   await checkbox.check()
   await expect(checkbox).toBeChecked()
   await checkbox.uncheck()
   const provider = table.getByRole('row', { name: new RegExp(providerTitle) })
+  await expect(provider).toBeVisible()
   await expect(provider.getByRole('link', { name: providerTitle })).toHaveCount(
     0,
   )
   await expect(
-    provider
-      .getByRole('checkbox', { name: `Select ${providerTitle}` })
-      .and(page.locator(':enabled')),
+    provider.getByRole('checkbox').and(page.locator(':enabled')),
   ).toHaveCount(0)
 
   const columns = await openColumns(panel)
@@ -1736,9 +1796,9 @@ test('Similar uses Browse column controls and keeps their changes across tracks 
   await table
     .getByRole('link', { name: 'Tidal Basin Edit', exact: true })
     .click()
-  await expect(
-    page.getByRole('heading', { name: 'Tidal Basin Edit', exact: true }),
-  ).toBeVisible()
+  await expect(page.locator('.ds-detail-head').getByRole('heading')).toHaveText(
+    'Tidal Basin Edit',
+  )
   await similar.click()
   await expect(table.getByRole('columnheader')).toHaveText(expectedColumns)
   await expect(resize).toHaveAttribute('aria-valuenow', String(enlarged))

@@ -109,7 +109,7 @@ for (const library of ['films', 'albums']) {
           nav.getByRole('link'),
           ':scope > span:not(.ds-count,.sr-only)',
         )
-        const last = nav.getByRole('link', { name: /^Providers/ })
+        const last = nav.getByRole('link', { name: 'System', exact: true })
         await last.scrollIntoViewIfNeeded()
         await expect(last).toBeInViewport()
       }

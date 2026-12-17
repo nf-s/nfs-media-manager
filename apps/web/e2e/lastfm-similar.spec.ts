@@ -265,7 +265,7 @@ test('a track with a TIDAL list shows both sources, Match sorts and the response
   await shot(page, 'lastfm-sorted', testInfo.project.name)
 
   // The stored response opens as the list's evidence.
-  await page.getByRole('link', { name: 'Last.fm response' }).click()
+  await page.getByTitle(/Open the Last\.fm response/).click()
   await expect(page.getByText(/similartracks/).first()).toBeVisible()
   await shot(page, 'lastfm-response', testInfo.project.name)
 })

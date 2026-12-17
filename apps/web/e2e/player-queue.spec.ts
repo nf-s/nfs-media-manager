@@ -1985,6 +1985,10 @@ test('a device discovery retry stays visible and reports the result it read', as
   ).toBeVisible()
   const retry = devices.getByRole('button', { name: /Retry device list$/ })
   const picker = surface.getByRole('button', { name: /Play on:/ })
+  // Connections loads independently and adds its help line below Retry.
+  const connections = devices.getByRole('region', { name: 'Connections' })
+  await expect(connections).toBeVisible()
+  await expect(connections).not.toContainText('Checking…')
   const retryBefore = await retry.boundingBox()
   const pickerBefore = await picker.boundingBox()
   expect(retryBefore).not.toBeNull()

@@ -37,6 +37,8 @@ test('Album and artist tags with the same name remain separate in Ratings search
   ).toContainText('Artist tags: Fixture tag')
   expect(urlFilters(page)).toEqual([])
   await applyFieldFilter(page, 'fixture tag', 'Artist tags: Fixture tag')
+  // Escape keeps the draft. Reopen the list for the same text.
+  await search.press('ArrowDown')
   await applyFieldFilter(page, 'fixture tag', 'Album tags: Fixture tag')
   const filters = urlFilters(page)
   expect(filters).toEqual(

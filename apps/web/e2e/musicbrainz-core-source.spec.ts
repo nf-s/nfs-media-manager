@@ -299,7 +299,11 @@ test('shows the pinned series import and opens its source data and editions', as
   await expect(tracks.getByText('0', { exact: true })).toBeVisible()
   expect(calls.at(-1)).toEqual({ page: '4', releaseId })
   await core.getByRole('button', { name: 'Previous page' }).click()
-  await expect(core.getByText('2006-09', { exact: true })).toBeVisible()
+  await expect(
+    core
+      .getByRole('region', { name: 'Release dates' })
+      .getByText('Sep 2006', { exact: true }),
+  ).toBeVisible()
   await expect(section).toHaveValue('dates')
   expect(calls.at(-1)).toEqual({ page: '3', releaseId })
   await core.getByRole('button', { name: 'Back to release group' }).click()

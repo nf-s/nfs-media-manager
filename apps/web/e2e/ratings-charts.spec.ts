@@ -253,6 +253,11 @@ test('a slow comparison cannot replace a newer axis selection', async ({
   })
   try {
     await page.goto('/films/ratings')
+    await expect(
+      page
+        .getByRole('button', { name: /^Combined score calculation for / })
+        .first(),
+    ).toBeVisible()
     await chooseRatingsView(page, 'Compare')
     const across = page.getByLabel('Across', { exact: true })
     await expect(across).toBeVisible()
