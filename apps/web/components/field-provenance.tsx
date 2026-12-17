@@ -183,14 +183,7 @@ export function FieldProvenance({
     : focusedField
   const focusedRow = useRef<HTMLTableRowElement>(null)
   useEffect(() => {
-    const row = focusedRow.current
-    if (!row) return
-    // On a return to this item the inspector restores its saved scroll in
-    // the first frame. The requested field takes precedence over that position.
-    const frame = requestAnimationFrame(() => {
-      row.scrollIntoView({ block: 'center', inline: 'nearest' })
-    })
-    return () => cancelAnimationFrame(frame)
+    focusedRow.current?.scrollIntoView({ block: 'center', inline: 'nearest' })
   }, [data, selectedKey])
   function providerHref(provider: string) {
     const params = new URLSearchParams(view.params)

@@ -169,6 +169,16 @@
   .app-shell:has(> .player-dock) .shell-nav {
     grid-area: 4 / 1 / 5 / -1;
   }
+  /* Keep both rows in the grid so opening details cannot shift the list behind it. */
+  .app-shell:has(> .player-dock):has(.media-inspector:not(.player-sheet))
+    .shell-nav {
+    grid-row: 3;
+    padding-bottom: var(--ds-2);
+  }
+  .app-shell:has(.media-inspector:not(.player-sheet)) > .player-dock {
+    grid-row: 4;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
   .shell-nav-row {
     display: flex;
     flex: 1 0 auto;

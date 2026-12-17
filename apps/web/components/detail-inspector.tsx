@@ -128,7 +128,11 @@ export function DetailInspector(options: InspectorOptions) {
   const kind = target?.kind
   const id = target?.id
   const snapshotId = target?.snapshotId
+  const viewParams = new URLSearchParams(target?.view)
+  const hasFieldTarget = viewParams.has('provenanceField')
   const entryKey = nav?.entryKey
+  const depth = nav?.entries.length ?? 0
+  const previousDepth = useRef(0)
   const [crumbs, setCrumbs] = useState<ReadonlyMap<string, DetailCrumb>>(
     () => new Map(),
   )
@@ -150,7 +154,10 @@ export function DetailInspector(options: InspectorOptions) {
   }, [kind, id, snapshotId])
 
   useEffect(() => {
-    if (!entryKey || !id) return
+    // A new score link targets its field. Back restores where the reader left it.
+    const returning = depth < previousDepth.current
+    previousDepth.current = depth
+    if (!entryKey || !id || (hasFieldTarget && !returning)) return
     const previous = scrollPositions.current.get(entryKey)
     if (!previous) return
     // The table's own reset runs on mount before restoring its prior scroll.
@@ -161,7 +168,7 @@ export function DetailInspector(options: InspectorOptions) {
       if (previous.table) table?.scrollTo(previous.table)
     })
     return () => cancelAnimationFrame(frame)
-  }, [entryKey, id])
+  }, [entryKey, id, depth, hasFieldTarget])
 
   useEffect(() => {
     if (!nav?.active) return
@@ -187,7 +194,6 @@ export function DetailInspector(options: InspectorOptions) {
       !['artist', 'person', 'channel', 'show'].includes(activeKind))
       ? withoutDetailEntries(pathname, new URLSearchParams(params))
       : new URLSearchParams()
-  const viewParams = new URLSearchParams(target.view)
   for (const key of new Set(viewParams.keys())) pageParams.delete(key)
   for (const [key, value] of viewParams) pageParams.append(key, value)
   if (activeKind === 'user')
