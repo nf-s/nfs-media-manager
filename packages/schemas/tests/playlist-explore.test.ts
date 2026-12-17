@@ -1,5 +1,20 @@
 import { expect, it } from 'vitest'
-import { PlaylistMatchQuoteSchema } from '../src/playlist-explore'
+import {
+  PlaylistExploreReadQuerySchema,
+  PlaylistMatchQuoteSchema,
+} from '../src/playlist-explore'
+
+it('accepts either Explore provider or no selection', () => {
+  expect(PlaylistExploreReadQuerySchema.parse({})).toEqual({})
+  for (const provider of ['tidal', 'lastfm'])
+    expect(PlaylistExploreReadQuerySchema.parse({ provider })).toEqual({
+      provider,
+    })
+  for (const provider of ['spotify', '', ['tidal', 'lastfm']])
+    expect(PlaylistExploreReadQuerySchema.safeParse({ provider }).success).toBe(
+      false,
+    )
+})
 
 const full = {
   rows: 100,

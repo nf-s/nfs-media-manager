@@ -105,6 +105,7 @@ import {
   LASTFM_PLAYLIST_EXPLORE_TASK,
   TIDAL_PLAYLIST_EXPLORE_TASK,
 } from '@repo/schemas/playlist-explore'
+import { PLAYLIST_OVERLAP_TASK } from '@repo/schemas/playlist-overlap'
 import {
   SONOVAULT_SIMILAR_LOOKUP_TASK,
   SONOVAULT_TRACK_LOOKUP_TASK,
@@ -362,6 +363,10 @@ import {
   runLastfmPlaylistExplore,
   runTidalPlaylistExplore,
 } from '@/services/playlist-explore'
+import {
+  preparePlaylistOverlap,
+  runPlaylistOverlap,
+} from '@/services/playlist-overlap'
 import {
   prepareLastfmSonovaultLookup,
   prepareLastfmSpotifyLookup,
@@ -2401,6 +2406,16 @@ const taskJobs = new Map<string, TaskJobDefinition>([
     },
   ],
   [
+    PLAYLIST_OVERLAP_TASK,
+    {
+      provider: 'soundcharts',
+      runsInRequest: false,
+      continueSameJob: true,
+      prepare: preparePlaylistOverlap,
+      run: runPlaylistOverlap,
+    },
+  ],
+  [
     TIDAL_PLAYLIST_EXPLORE_TASK,
     {
       provider: 'tidal',
@@ -2595,6 +2610,7 @@ function taskJobRow(
     options.task === SPOTIFY_PLAYLIST_RECONCILIATION_TASK ||
     (options.task === SPOTIFY_PLAYLIST_IMPORT_TASK &&
       provider === LIBRARY_JOB_PROVIDER) ||
+    options.task === PLAYLIST_OVERLAP_TASK ||
     options.task === SOUNDCHARTS_SNAPSHOT_TASK ||
     options.task === SPOTIFY_LISTING_TASK ||
     options.task === ARTIST_ENRICHMENT_TASK ||
@@ -2851,6 +2867,12 @@ export async function createTaskJob(
       message: 'Playlist links are queued when the playlist is saved.',
     })
   const input = { ...scheduling.taskOptions }
+  if (scheduling.retryOf && task === PLAYLIST_OVERLAP_TASK)
+    throw new ServerError({
+      statusCode: 409,
+      message:
+        'Open Explore → Playlists on the playlist to confirm the remaining requests.',
+    })
   if (scheduling.retryOf && input.playlistMatch)
     throw new ServerError({
       statusCode: 409,
@@ -4458,6 +4480,7 @@ export async function jobSortField(query: JobListQuery) {
     when ${TIDAL_SIMILAR_TASK} then concat_ws(' · ', concat('TIDAL similar ', coalesce(${table.options}->>'kind', 'track'), 's'), nullif(btrim(${table.options}->>'itemTitle'), ''))
     when ${TIDAL_SIMILAR_HOPS_TASK} then concat_ws(' · ', 'TIDAL two hops', nullif(btrim(${table.options}->>'itemTitle'), ''))
     when ${LASTFM_SIMILAR_HOPS_TASK} then concat_ws(' · ', 'Last.fm two hops', nullif(btrim(${table.options}->>'itemTitle'), ''))
+    when ${PLAYLIST_OVERLAP_TASK} then concat_ws(' · ', 'Spotify playlist Explore', nullif(btrim(${table.options}->>'playlistTitle'), ''))
     when ${TIDAL_PLAYLIST_EXPLORE_TASK} then concat_ws(' · ', 'TIDAL playlist Explore', nullif(btrim(${table.options}->>'playlistTitle'), ''))
     when ${LASTFM_PLAYLIST_EXPLORE_TASK} then concat_ws(' · ', 'Last.fm playlist Explore', nullif(btrim(${table.options}->>'playlistTitle'), ''))
     when ${SPOTIFY_SIMILAR_LOOKUP_TASK} then 'Spotify search · similar'

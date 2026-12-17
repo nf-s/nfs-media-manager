@@ -29,6 +29,7 @@ import {
 import {
   LASTFM_HOP_MIN_LISTS,
   SIMILAR_LOOKUP_ROW_LIMIT,
+  SimilarProviderSchema,
   similarNameKey,
   type LastfmSuggestion,
   type SimilarProvider,
@@ -98,11 +99,15 @@ const PublicRowsSchema = z.array(
   z.object({
     position: z.coerce.number().int(),
     media_item_id: z.string().nullable(),
+    entry_id: z.string(),
     details: z.object({
       title: z.string().nullish(),
       artist: z.string().nullish(),
       artists: z.array(z.string()).optional(),
       isrc: z.string().nullish(),
+      recordingId: z.string().nullish(),
+      spotifyId: z.string().nullish(),
+      durationSec: z.number().nullish(),
     }),
   }),
 )
@@ -117,6 +122,12 @@ const NameRowsSchema = z.array(
 
 /** One place in the playlist: a library track, or a public entry by name. */
 type Entry = {
+  publicEntry?: {
+    id: string
+    recordingId: string | null
+    spotifyId: string | null
+    durationSec: number | null
+  }
   trackId: string | null
   position: number
   title: string | null
@@ -185,7 +196,7 @@ async function publicEntries(id: string, version: string): Promise<Entry[]> {
     with entries as materialized (
       ${publicPlaylistEntries(id, sql`${version}`)}
     )
-    select entries.position, entries.media_item_id, entry.details
+    select entries.position, entries.media_item_id, entry.target_id as entry_id, entry.details
     from entries
     join catalog_observation entry on entry.subject_kind = 'playlist'
       and entry.subject_id = ${id}
@@ -198,6 +209,12 @@ async function publicEntries(id: string, version: string): Promise<Entry[]> {
     order by entries.position`)
   return PublicRowsSchema.parse(rows).map((row) => ({
     trackId: row.media_item_id,
+    publicEntry: {
+      id: row.entry_id,
+      recordingId: row.details.recordingId ?? null,
+      spotifyId: row.details.spotifyId ?? null,
+      durationSec: row.details.durationSec ?? null,
+    },
     position: row.position,
     title: row.details.title?.trim() || null,
     artist:
@@ -243,6 +260,16 @@ async function playlistEntries(id: string, userId: string | null) {
   }
 }
 
+export async function explorePlaylistEntries(
+  kind: PlaylistExploreKind,
+  id: string,
+  userId: string | null,
+) {
+  return kind === 'library-playlist'
+    ? libraryPlaylistEntries(id)
+    : playlistEntries(id, userId)
+}
+
 /** Each library track's title and credited artists, by track ID. */
 async function trackNames(ids: readonly string[]) {
   if (!ids.length)
@@ -286,10 +313,7 @@ async function explorePlan(
   id: string,
   userId: string | null,
 ) {
-  const playlist =
-    kind === 'library-playlist'
-      ? await libraryPlaylistEntries(id)
-      : await playlistEntries(id, userId)
+  const playlist = await explorePlaylistEntries(kind, id, userId)
   const libraryIds = [
     ...new Set(playlist.entries.flatMap(({ trackId }) => trackId ?? [])),
   ]
@@ -883,21 +907,24 @@ export async function getPlaylistExplore(
 }
 
 /**
- * Starts a queued read of each provider's missing lists (SIMILAR-26);
- * nothing missing starts nothing. A Last.fm read that needs more requests
- * than its budget has left is refused before either starts. A provider that
- * refuses (cooling down, halted) does not stop the other's read.
+ * Queues the selected provider's missing lists, or both by default
+ * (SIMILAR-26). Check the budget for any Last.fm lists to read before starting
+ * a job. Each provider's cooldown and active jobs apply to its own read.
  */
 export async function readPlaylistExplore(
   params: z.input<typeof PlaylistExploreParamsSchema>,
   userId: string | null,
+  selectedProvider?: SimilarProvider,
 ): Promise<PlaylistExplore> {
   const { kind, id } = PlaylistExploreParamsSchema.parse(params)
   const plan = await explorePlan(kind, id, userId)
-  await requireLastfmBudget(plan.missing.lastfm.length)
-  const providers = (['tidal', 'lastfm'] as const).filter(
-    (provider) => plan.missing[provider].length,
+  const providers = SimilarProviderSchema.options.filter(
+    (provider) =>
+      (selectedProvider === undefined || provider === selectedProvider) &&
+      plan.missing[provider].length,
   )
+  if (providers.includes('lastfm'))
+    await requireLastfmBudget(plan.missing.lastfm.length)
   const refused: unknown[] = []
   for (const provider of providers)
     await createTaskJob(TASKS[provider], userId, {

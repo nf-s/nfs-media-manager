@@ -3,6 +3,7 @@ import { ProviderRequestBudgetSchema } from './provider'
 import {
   LastfmSimilarItemSchema,
   SimilarLookupPlanSchema,
+  SimilarProviderSchema,
   SIMILAR_LOOKUP_ROW_LIMIT,
   TIDAL_SIMILAR_LIMIT,
   TidalSimilarItemSchema,
@@ -54,6 +55,10 @@ export const PlaylistExploreQuerySchema = TidalSimilarQuerySchema.extend({
   size: z.coerce.number().int().min(1).max(100).default(50),
 })
 export type PlaylistExploreQuery = z.infer<typeof PlaylistExploreQuerySchema>
+
+export const PlaylistExploreReadQuerySchema = z.object({
+  provider: SimilarProviderSchema.optional(),
+})
 
 /**
  * Where one playlist track stands with one provider: its list is stored

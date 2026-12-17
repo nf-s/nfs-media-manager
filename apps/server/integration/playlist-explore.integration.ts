@@ -1,3 +1,4 @@
+import '@hono/zod-openapi'
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
 import { z } from 'zod'
@@ -7,6 +8,7 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import {
   LASTFM_PLAYLIST_EXPLORE_TASK,
+  PlaylistExploreSchema,
   TIDAL_PLAYLIST_EXPLORE_TASK,
 } from '@repo/schemas/playlist-explore'
 import {
@@ -16,12 +18,23 @@ import {
   type TidalSuggestion,
 } from '@repo/schemas/tidal'
 import { env } from '@/env'
+import { ServerError } from '@/lib/error'
 import { clearTidalTokenCache } from '@/lib/tidal-api'
 import { slugifyParts } from '@/lib/media-utils'
+import { createOpenAPIApp, createResponseSchema } from '@/lib/openapi'
 import { lastfmPlugin } from '@/plugins/builtin/lastfm'
 import { sonovaultPlugin } from '@/plugins/builtin/sonovault'
 import { spotifyPlugin } from '@/plugins/builtin/spotify'
 import { tidalPlugin } from '@/plugins/builtin/tidal'
+import { soundchartsPlugin } from '@/plugins/builtin/soundcharts'
+import {
+  PlaylistOverlapQuerySchema,
+  PLAYLIST_OVERLAP_TASK,
+} from '@repo/schemas/playlist-overlap'
+import {
+  getPlaylistOverlap,
+  readPlaylistOverlap,
+} from '@/services/playlist-overlap'
 import {
   sonovaultBulkFixture,
   sonovaultLinksFixture,
@@ -43,28 +56,56 @@ const admin = new pg.Client({ ...connection, database: env.DATABASE_NAME })
 const pool = new pg.Pool({ ...connection, database })
 const fixture = drizzle(pool, { schema })
 const request = vi.fn<typeof fetch>()
+vi.mock('@/env', async (load) => {
+  const { env } = await load<typeof import('@/env')>()
+  return {
+    env: {
+      ...env,
+      OWNER_EMAIL: 'owner@example.test',
+      OWNER_USER_ID: 'fixture-owner',
+      SCRAPING_ENABLED: true,
+      TRUSTED_ORIGINS: ['http://localhost:3001'],
+    },
+  }
+})
+vi.mock('@/lib/auth', () => ({
+  auth: {
+    api: {
+      getSession: async ({ headers }: { headers: Headers }) =>
+        headers.has('x-test-owner')
+          ? {
+              user: { id: userId, email: 'owner@example.test', role: 'admin' },
+              session: { userId },
+            }
+          : null,
+    },
+  },
+}))
 vi.mock('@/lib/db', () => ({
   get db() {
     return fixture
   },
 }))
-// All four providers are loaded, with every request intercepted below.
+// Every provider request is intercepted below.
 vi.mock('@/plugins/registry', () => ({
   getScrapePlugin: async (id: string) =>
-    id === 'tidal'
-      ? tidalPlugin
-      : id === 'lastfm'
-        ? lastfmPlugin
-        : id === 'spotify'
-          ? spotifyPlugin
-          : id === 'sonovault'
-            ? sonovaultPlugin
-            : null,
+    id === 'soundcharts'
+      ? soundchartsPlugin
+      : id === 'tidal'
+        ? tidalPlugin
+        : id === 'lastfm'
+          ? lastfmPlugin
+          : id === 'spotify'
+            ? spotifyPlugin
+            : id === 'sonovault'
+              ? sonovaultPlugin
+              : null,
   listLoadedScrapePlugins: async () => [
     tidalPlugin,
     lastfmPlugin,
     spotifyPlugin,
     sonovaultPlugin,
+    soundchartsPlugin,
   ],
 }))
 vi.mock('@/lib/provider-secrets', () => ({
@@ -384,6 +425,7 @@ let tidalMinTimeMs = 0
 let lastfmMinTimeMs = 0
 const sonovaultMinTimeMs = sonovaultPlugin.manifest.rateLimit.minTimeMs
 const spotifyMinTimeMs = spotifyPlugin.manifest.rateLimit.minTimeMs
+const soundchartsMinTimeMs = soundchartsPlugin.manifest.rateLimit.minTimeMs
 beforeAll(async () => {
   vi.stubGlobal('fetch', request)
   // Request spacing has its own tests.
@@ -393,6 +435,7 @@ beforeAll(async () => {
   lastfmPlugin.manifest.rateLimit.minTimeMs = 0
   sonovaultPlugin.manifest.rateLimit.minTimeMs = 0
   spotifyPlugin.manifest.rateLimit.minTimeMs = 0
+  soundchartsPlugin.manifest.rateLimit.minTimeMs = 0
   await admin.connect()
   await admin.query(`create database ${database}`)
   await migrate(fixture, { migrationsFolder: './drizzle' })
@@ -406,6 +449,7 @@ afterAll(async () => {
   lastfmPlugin.manifest.rateLimit.minTimeMs = lastfmMinTimeMs
   sonovaultPlugin.manifest.rateLimit.minTimeMs = sonovaultMinTimeMs
   spotifyPlugin.manifest.rateLimit.minTimeMs = spotifyMinTimeMs
+  soundchartsPlugin.manifest.rateLimit.minTimeMs = soundchartsMinTimeMs
   await pool.end()
   await admin.query(`drop database if exists ${database}`)
   await admin.end()
@@ -430,9 +474,199 @@ beforeEach(async () => {
   await fixture.delete(schema.artist)
   await fixture.delete(schema.providerRequestState)
   await fixture.delete(schema.providerRequestEvent)
+  await fixture.delete(schema.providerSecret)
 })
 
+async function configureSoundcharts() {
+  await fixture.insert(schema.providerSecret).values(
+    soundchartsPlugin.manifest.secrets.map(({ key }) => ({
+      id: 'fixture-' + key,
+      provider: 'soundcharts',
+      key,
+      encryptedValue: 'unused',
+    })),
+  )
+}
+
 const appParams = (id: string) => ({ kind: 'library-playlist' as const, id })
+
+it('checks every Spotify placement page, keeps completed work on failure and ranks distinct shared tracks with evidence', async () => {
+  const params = appParams('overlap')
+  const results = (query = {}) =>
+    getPlaylistOverlap(params, PlaylistOverlapQuerySchema.parse(query), userId)
+  const first = randomUUID()
+  const second = randomUUID()
+  for (const n of [1, 2, 3, 4]) await playlistTrack(n, false)
+  await reference('track-1', 'soundcharts', 'track', first)
+  await fixture
+    .update(schema.libraryTrack)
+    .set({ spotifyTrackId: 's'.repeat(22) })
+    .where(eq(schema.libraryTrack.mediaItemId, 'track-2'))
+  await reference('track-4', 'soundcharts', 'track', first)
+  await appPlaylist(params.id, ['track-1', 'track-2', 'track-3', 'track-4'])
+  const initial = await results()
+  expect(initial.configured).toBe(false)
+  expect(initial.tracks.map((track) => track.state)).toEqual([
+    'missing',
+    'missing',
+    'unavailable',
+  ])
+  expect(initial).toMatchObject({ pending: 2, lookups: 1, items: [] })
+  await expect(
+    readPlaylistOverlap(params, userId, initial.confirmation),
+  ).rejects.toThrow(/configure Soundcharts/)
+  await configureSoundcharts()
+  const shared = {
+    uuid: randomUUID(),
+    identifier: 'a'.repeat(22),
+    platform: 'spotify',
+    name: 'Mutual',
+  }
+  const single = {
+    ...shared,
+    uuid: randomUUID(),
+    identifier: 'b'.repeat(22),
+    name: 'Alone',
+  }
+  let interrupt = true
+  const calls: string[] = []
+  request.mockImplementation(async (input) => {
+    const url = new URL(input instanceof Request ? input.url : String(input))
+    if (url.hostname === 'account.soundcharts.com')
+      return Response.json({
+        token_type: 'Bearer',
+        access_token: 'fixture',
+        expires_in: 3600,
+      })
+    if (url.pathname.includes('/by-platform/spotify/'))
+      return Response.json({ object: { uuid: second, name: 'Song 2' } })
+    expect(url.pathname).toMatch(/\/playlist\/current\/spotify$/)
+    expect(url.searchParams.get('currentOnly')).toBe('1')
+    const recording = url.pathname.includes(first) ? first : second
+    const offset = Number(url.searchParams.get('offset'))
+    calls.push((recording === first ? 'first' : 'second') + offset)
+    if (offset === 1 && interrupt) return Response.json({ invalid: true })
+    const playlist = recording === first && offset === 0 ? single : shared
+    return Response.json({
+      related: { uuid: recording },
+      items: [{ position: recording === first ? 3 : 9, playlist }],
+      page: { offset, limit: 1, total: recording === first ? 3 : 1 },
+    })
+  })
+  const start = await readPlaylistOverlap(params, userId, initial.confirmation)
+  expect(
+    await readPlaylistOverlap(params, userId, initial.confirmation),
+  ).toEqual(start)
+  expect(request).not.toHaveBeenCalled()
+  await run(start.jobId, 'soundcharts')
+  expect((await jobOf(PLAYLIST_OVERLAP_TASK)).status).toBe('failed')
+  expect(calls).toEqual(['first0', 'first1'])
+  const partial = await results()
+  expect(partial.tracks[0]?.state).toBe('partial')
+  expect(partial.items.map((item) => item.name)).toEqual(['Alone'])
+  interrupt = false
+  await expect(
+    readPlaylistOverlap(params, userId, initial.confirmation),
+  ).rejects.toThrow(/tracks to check have changed/)
+  await expect(retryJob(start.jobId, userId, false)).rejects.toThrow(
+    /confirm the remaining requests/,
+  )
+  const resume = await readPlaylistOverlap(params, userId, partial.confirmation)
+  await run(resume.jobId, 'soundcharts')
+  expect(await jobOf(PLAYLIST_OVERLAP_TASK)).toMatchObject({
+    status: 'succeeded',
+    errorMessage: null,
+  })
+  expect(calls).toEqual(['first0', 'first1', 'first1', 'first2', 'second0'])
+  const page = await results({ size: 1 })
+  expect(page).toMatchObject({
+    totalCount: 2,
+    pending: 0,
+    lookups: 0,
+    items: [
+      {
+        name: 'Mutual',
+        links: 2,
+        evidence: [
+          { track: 0, position: 3 },
+          { track: 1, position: 9 },
+        ],
+      },
+    ],
+  })
+  expect(
+    (await results({ size: 1, page: 2 })).items.map((row) => row.name),
+  ).toEqual(['Alone'])
+  expect((await results({ q: 'aLon' })).items.map((row) => row.links)).toEqual([
+    1,
+  ])
+  expect((await results({ q: 'no match' })).totalCount).toBe(0)
+  expect(
+    (await results({ direction: 'asc' })).items.map((row) => row.links),
+  ).toEqual([1, 2])
+  await expect(
+    readPlaylistOverlap(params, userId, page.confirmation),
+  ).rejects.toThrow(/No Spotify playlist lookups/)
+  expect(calls).toHaveLength(5)
+})
+
+it('continues past an unmatched track and reuses saved empty pages across job deliveries', async () => {
+  const params = appParams('continued')
+  const results = () =>
+    getPlaylistOverlap(params, PlaylistOverlapQuerySchema.parse({}), userId)
+  const recordings = Array.from({ length: 21 }, () => randomUUID())
+  for (const [index, recording] of recordings.entries()) {
+    await playlistTrack(index + 1, false)
+    await reference('track-' + (index + 1), 'soundcharts', 'track', recording)
+  }
+  await appPlaylist(
+    params.id,
+    recordings.map((_, index) => 'track-' + (index + 1)),
+  )
+  await configureSoundcharts()
+  const calls: string[] = []
+  request.mockImplementation(async (input) => {
+    const url = new URL(input instanceof Request ? input.url : String(input))
+    if (url.hostname === 'account.soundcharts.com')
+      return Response.json({
+        token_type: 'Bearer',
+        access_token: 'fixture',
+        expires_in: 3600,
+      })
+    const recording = recordings.find((value) => url.pathname.includes(value))
+    if (!recording) throw new Error('Unexpected recording request')
+    calls.push(recording)
+    if (recording === recordings[0])
+      return Response.json({ message: 'No match' }, { status: 404 })
+    return Response.json({
+      related: { uuid: recording },
+      items: [],
+      page: { offset: 0, total: 0 },
+    })
+  })
+  const initial = await results()
+  const { jobId } = await readPlaylistOverlap(
+    params,
+    userId,
+    initial.confirmation,
+  )
+  await run(jobId, 'soundcharts')
+  expect((await jobOf(PLAYLIST_OVERLAP_TASK)).status).toBe('queued')
+  expect(calls).toEqual(recordings.slice(0, 20))
+  const midway = await results()
+  expect(midway.tracks[0]?.state).toBe('unmatched')
+  expect(midway.tracks[1]?.state).toBe('read')
+  expect(midway.tracks[20]?.state).toBe('missing')
+  await run(jobId, 'soundcharts')
+  expect((await jobOf(PLAYLIST_OVERLAP_TASK)).status).toBe('succeeded')
+  expect(calls).toEqual(recordings)
+  expect(await results()).toMatchObject({ pending: 1, items: [] })
+  await fixture
+    .update(schema.catalogObservation)
+    .set({ observedAt: new Date('2020-01-01T00:00:00Z') })
+    .where(eq(schema.catalogObservation.subjectId, 'track-2'))
+  expect((await results()).tracks[1]?.state).toBe('stale')
+})
 
 const matchParams = appParams('match')
 const candidate = (n: number) =>
@@ -968,6 +1202,73 @@ it('queues one job per provider and reads each missing list once, first page onl
   expect(after.lastfm).toMatchObject({ read: 3, missing: 0, skipped: 0 })
 })
 
+it('queues only the selected provider and allows the other while a read is active', async () => {
+  const { default: routes } = await import('@/routes/playlist-explore')
+  const app = createOpenAPIApp().route('/api/v1/playlist-explore', routes)
+  app.onError((error, context) => {
+    if (error instanceof ServerError)
+      return context.json(error.response, error.response.statusCode)
+    throw error
+  })
+  await playlistTrack(1)
+  await appPlaylist('app-1', ['track-1'])
+
+  const origin = 'http://localhost:3001'
+  const read = (provider: string) =>
+    app.request(
+      new URL(
+        `/api/v1/playlist-explore/library-playlist/app-1/read?provider=${provider}`,
+        origin,
+      ),
+      { method: 'POST', headers: { 'x-test-owner': '1', origin } },
+    )
+  expect((await read('spotify')).status).toBe(422)
+  expect(await jobs()).toEqual([])
+
+  const response = await read('tidal')
+  expect(response.status).toBe(200)
+  const { data } = createResponseSchema(PlaylistExploreSchema).parse(
+    await response.json(),
+  )
+  expect(data.tidal.job?.status).toBe('queued')
+  expect(data.lastfm.job).toBeNull()
+  const tidalJob = await jobOf(TIDAL_PLAYLIST_EXPLORE_TASK)
+  expect(await jobs()).toHaveLength(1)
+
+  const repeated = await Promise.all([read('lastfm'), read('lastfm')])
+  expect(repeated.map(({ status }) => status)).toEqual([200, 200])
+  const lastfmJob = await jobOf(LASTFM_PLAYLIST_EXPLORE_TASK)
+  expect(await jobs()).toHaveLength(2)
+  expect(request).not.toHaveBeenCalled()
+
+  await run(lastfmJob.id, 'lastfm')
+  expect(lastfmReads()).toEqual([['Band 1', 'Song 1']])
+  expect(tidalReads()).toEqual([])
+  expect((await jobOf(TIDAL_PLAYLIST_EXPLORE_TASK)).id).toBe(tidalJob.id)
+})
+
+it('starts only Last.fm while TIDAL is cooling down', async () => {
+  await playlistTrack(1)
+  await appPlaylist('app-1', ['track-1'])
+  await fixture.insert(schema.providerRequestState).values({
+    provider: 'tidal',
+    cooldownUntil: new Date(Date.now() + 60000),
+  })
+  const params = appParams('app-1')
+  const asked = await readPlaylistExplore(params, userId, 'lastfm')
+  expect(asked.tidal.job).toBeNull()
+  expect(asked.lastfm.job?.status).toBe('queued')
+  await expect(
+    readPlaylistExplore(params, userId, 'tidal'),
+  ).rejects.toMatchObject({
+    response: { statusCode: 429 },
+  })
+  expect(await jobs()).toMatchObject([
+    { task: LASTFM_PLAYLIST_EXPLORE_TASK, status: 'queued' },
+  ])
+  expect(request).not.toHaveBeenCalled()
+})
+
 it('reuses stored lists, including one stored by the track Explore', async () => {
   await playlistTrack(1)
   await playlistTrack(2)
@@ -1115,6 +1416,19 @@ it('refuses a read whose Last.fm lists exceed the requests left this month and s
     'Last.fm has 2 requests left this month; these lists need 3.',
   )
   expect(await jobs()).toEqual([])
+  await expect(
+    readPlaylistExplore(appParams('app-1'), userId, 'lastfm'),
+  ).rejects.toMatchObject({ response: { statusCode: 409 } })
+  const tidalOnly = await readPlaylistExplore(
+    appParams('app-1'),
+    userId,
+    'tidal',
+  )
+  expect(tidalOnly.tidal.job?.status).toBe('queued')
+  expect(tidalOnly.lastfm.job).toBeNull()
+  expect(await jobs()).toMatchObject([
+    { task: TIDAL_PLAYLIST_EXPLORE_TASK, status: 'queued' },
+  ])
   expect(request).not.toHaveBeenCalled()
 })
 
@@ -1240,7 +1554,7 @@ it('reads an imported playlist the same way', async () => {
   expect(request).toHaveBeenCalledTimes(count)
 })
 
-it('reads a public playlist, asking Last.fm for an entry outside the library by its snapshot names', async () => {
+async function publicPlaylistWithUnlinkedEntry() {
   await playlistTrack(1)
   await fixture.insert(schema.playlist).values({
     id: 'public-1',
@@ -1296,7 +1610,73 @@ it('reads a public playlist, asking Last.fm for an entry outside the library by 
       details: { version, complete: true, total: 2 },
     },
   ])
-  const params = { kind: 'playlist' as const, id: 'public-1' }
+  return { kind: 'playlist' as const, id: 'public-1' }
+}
+
+it('uses the ISRC of an unlinked public entry without importing the track', async () => {
+  const params = await publicPlaylistWithUnlinkedEntry()
+  await configureSoundcharts()
+  const recording = randomUUID()
+  const results = () =>
+    getPlaylistOverlap(params, PlaylistOverlapQuerySchema.parse({}), userId)
+  const initial = await results()
+  expect(initial).toMatchObject({ lookups: 1, pending: 1 })
+  const playlist = {
+    uuid: randomUUID(),
+    identifier: 'p'.repeat(22),
+    platform: 'spotify',
+    name: 'Another playlist',
+  }
+  request.mockImplementation(async (input) => {
+    const url = new URL(input instanceof Request ? input.url : String(input))
+    if (url.hostname === 'account.soundcharts.com')
+      return Response.json({
+        token_type: 'Bearer',
+        access_token: 'fixture',
+        expires_in: 3600,
+      })
+    if (url.pathname.endsWith('/by-isrc/QZFX20000099'))
+      return Response.json({
+        object: {
+          uuid: recording,
+          name: 'Outside Song',
+          creditName: 'Outside Band',
+          isrc: { value: 'QZFX20000099' },
+        },
+      })
+    expect(url.pathname).toContain(
+      '/' + recording + '/playlist/current/spotify',
+    )
+    return Response.json({
+      related: { uuid: recording },
+      items: [{ position: 2, playlist }],
+      page: { offset: 0, limit: 1, total: 1 },
+    })
+  })
+  const job = await readPlaylistOverlap(params, userId, initial.confirmation)
+  await run(job.jobId, 'soundcharts')
+  expect((await jobOf(PLAYLIST_OVERLAP_TASK)).status).toBe('succeeded')
+  const after = await results()
+  expect(after).toMatchObject({
+    pending: 0,
+    items: [
+      { name: playlist.name, links: 1, evidence: [{ track: 1, position: 2 }] },
+    ],
+  })
+  expect(after.tracks[1]).toMatchObject({
+    id: null,
+    title: 'Outside Song',
+    state: 'read',
+  })
+  expect(
+    await fixture
+      .select({ id: schema.libraryTrack.mediaItemId })
+      .from(schema.libraryTrack),
+  ).toEqual([{ id: 'track-1' }])
+})
+
+it('reads a public playlist, asking Last.fm for an entry outside the library by its snapshot names', async () => {
+  const params = await publicPlaylistWithUnlinkedEntry()
   const before = await getPlaylistExplore(params)
   expect(request).not.toHaveBeenCalled()
   expect(

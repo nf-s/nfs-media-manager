@@ -352,6 +352,7 @@ export function LibraryPlaylistView({
         </TabsContent>
         <PlaylistExploreTab
           target={{ kind: 'library-playlist', id: playlist.id }}
+          tracksOnly={playlist.library !== 'tracks'}
           name={playlist.name}
           firstPlaylist={
             playlist.type === 'playlist' && playlist.library === 'tracks'

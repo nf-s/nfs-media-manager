@@ -10,10 +10,12 @@ import {
   JobSchema,
   getJobActivityStage,
   getJobDismissal,
+  getJobTask,
   type Job,
   type JobSummary,
   type JobSummaryAction,
 } from '@repo/schemas/job'
+import { PLAYLIST_OVERLAP_TASK } from '@repo/schemas/playlist-overlap'
 import {
   DetailActionsSpacer,
   DetailHeader,
@@ -312,6 +314,29 @@ export function JobDetail({
 
   function actionButton(action: JobSummaryAction, primary: boolean) {
     const variant = primary ? 'primary' : 'default'
+    if (
+      action === 'retry' &&
+      getJobTask(job.options) === PLAYLIST_OVERLAP_TASK
+    ) {
+      const { playlistKind, playlistId } = job.options
+      if (
+        (playlistKind !== 'playlist' && playlistKind !== 'library-playlist') ||
+        typeof playlistId !== 'string'
+      )
+        return null
+      return (
+        <Button key={action} size="md" variant={variant} asChild>
+          <DetailLink
+            kind={playlistKind}
+            id={playlistId}
+            tab="explore"
+            view={{ exploreMode: 'playlists' }}
+          >
+            Review remaining requests
+          </DetailLink>
+        </Button>
+      )
+    }
     if (action === 'retry')
       return (
         <Button

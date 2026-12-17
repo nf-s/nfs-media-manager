@@ -190,7 +190,11 @@ export function trackHref(id: string) {
 }
 
 /** The playlist contents and ranked suggestions have independent Browse views. */
-export const playlistTabReset = [...browseStateKeys, 'explorePage']
+export const playlistTabReset = [
+  ...browseStateKeys,
+  'explorePage',
+  'exploreMode',
+]
 
 /** Tabs of the playlist drawer; `overview` is the default and is left out of URLs. */
 export const PlaylistTabSchema = z.enum([

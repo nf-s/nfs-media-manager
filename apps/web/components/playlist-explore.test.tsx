@@ -81,7 +81,7 @@ const data = PlaylistExploreSchema.parse({
   ],
 })
 
-test('Playlist Explore shows cost and skips before Read lists, and respects budget and progress', () => {
+test('Playlist Explore shows costs and blocks only the busy or over-budget provider', () => {
   function render(value: typeof data) {
     return renderToStaticMarkup(
       <DetailInspectorProvider>
@@ -100,7 +100,8 @@ test('Playlist Explore shows cost and skips before Read lists, and respects budg
   )
   assert.doesNotMatch(idle, /disabled=/)
   const blocked = render({ ...data, lastfm: { ...data.lastfm, missing: 3 } })
-  assert.match(blocked, /disabled="".*Read lists/)
+  assert.match(blocked, /<button(?![^>]*disabled)[^>]*>Read TIDAL</)
+  assert.match(blocked, /<button[^>]*disabled=""[^>]*>Read Last\.fm</)
   assert.match(blocked, /more Last.fm requests/)
   const running = render({
     ...data,
@@ -116,7 +117,8 @@ test('Playlist Explore shows cost and skips before Read lists, and respects budg
       progress: { done: 1, total: 2 },
     },
   })
-  assert.match(running, /disabled="".*Read lists/)
+  assert.match(running, /<button[^>]*disabled=""[^>]*>Read TIDAL</)
+  assert.match(running, /<button(?![^>]*disabled)[^>]*>Read Last\.fm</)
   assert.match(running, /Running, 1 of 2. Open job/)
   assert.match(running, /href="[^"]*read-id/)
 })

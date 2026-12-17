@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm'
+import { sql } from 'drizzle-orm'
 import { z } from 'zod'
 import type { SoundchartsPlatform } from '@repo/schemas/soundcharts'
 import { db } from '@/lib/db'
@@ -35,7 +35,7 @@ import {
 import { creditedArtists } from './tracks'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
-type Reader = Pick<typeof db, 'select'>
+type Reader = Pick<typeof db, 'execute'>
 export type SoundchartsEvidence = {
   observedAt: Date
   jobId: string
@@ -107,31 +107,37 @@ export async function readSoundchartsRecordingId(
   reader: Reader,
   itemId: string,
 ) {
-  const aliases = reader
-    .select({ id: catalogMediaAlias.aliasId })
-    .from(catalogMediaAlias)
-    .where(eq(catalogMediaAlias.mediaItemId, itemId))
-  const rows = await reader
-    .select({
-      id: providerReference.externalId,
-      byTitle: sql<boolean>`bool_and(coalesce(${titleArtistReference}, false))`,
-    })
-    .from(providerReference)
-    .where(
-      and(
-        sql`(${providerReference.mediaItemId} = ${itemId} or ${providerReference.mediaItemId} in (${aliases}))`,
-        eq(providerReference.provider, recordingRef.provider),
-        eq(providerReference.referenceType, recordingRef.referenceType),
-      ),
+  return (await recordingIds(reader, [itemId])).get(itemId) ?? null
+}
+
+/** Resolve aliases and conflicting references once for the whole playlist. */
+async function recordingIds(reader: Reader, ids: readonly string[]) {
+  const result = await reader.execute(sql`
+    with addresses as (
+      select id, id as address from unnest(${sql.param(ids)}::text[]) id
+      union all
+      select media_item_id, alias_id from catalog_media_alias
+      where media_item_id = any(${sql.param(ids)}::text[])
+    ), recordings as (
+      select addresses.id, external_id,
+        bool_and(coalesce(${titleArtistReference}, false)) as by_title
+      from addresses join provider_reference on media_item_id = address
+      where provider = ${recordingRef.provider} and reference_type = ${recordingRef.referenceType}
+      group by addresses.id, external_id having bool_and(${validReference})
     )
-    .groupBy(providerReference.externalId)
-    .having(sql`bool_and(${validReference})`)
-    .limit(10)
-  const identified = rows.filter(({ byTitle }) => !byTitle)
-  const recordings = identified.length ? identified : rows
-  return recordings.length === 1
-    ? (soundchartsProviderId.safeParse(recordings[0]?.id).data ?? null)
-    : null
+    select id, coalesce(min(external_id) filter (where not by_title), min(external_id)) as recording
+    from recordings group by id
+    having count(*) filter (where not by_title) = 1 or count(*) = 1
+  `)
+  const rows = z
+    .array(z.object({ id: z.string(), recording: z.string() }))
+    .parse(result.rows)
+  return new Map(
+    rows.map(({ id, recording }) => [
+      id,
+      soundchartsProviderId.safeParse(recording).data ?? null,
+    ]),
+  )
 }
 
 const SeedSchema = z.object({
@@ -146,6 +152,15 @@ const SeedSchema = z.object({
 
 export async function getSoundchartsSeed(id: string) {
   const itemId = await resolveCatalogMediaId(db, id)
+  const seed = (await getSoundchartsSeeds([itemId])).get(itemId)
+  if (!seed)
+    throw new ServerError({ statusCode: 404, message: 'Track not found' })
+  return seed
+}
+
+/** Canonical track IDs, as returned by the playlist membership reader. */
+export async function getSoundchartsSeeds(ids: readonly string[]) {
+  const recordings = await recordingIds(db, ids)
   const result = await db.execute(sql`
     select m.id as "itemId", m.title, ${creditedArtists(sql`m.id`, 'artist')} as artists,
       lt.duration_sec as "durationSec", case when not exists (
@@ -160,17 +175,28 @@ export async function getSoundchartsSeed(id: string) {
           and reference_type = 'isrc' and ${validReference}
       ) as codes
     from media_item m join library_track lt on lt.media_item_id = m.id
-    where m.id = ${itemId} and m.media_type = 'track'
+    where m.id = any(${sql.param(ids)}::text[]) and m.media_type = 'track'
   `)
-  if (!result.rows[0])
-    throw new ServerError({ statusCode: 404, message: 'Track not found' })
-  const seed = SeedSchema.parse(result.rows[0])
+  return new Map(
+    SeedSchema.array()
+      .parse(result.rows)
+      .map((seed) => [
+        seed.itemId,
+        soundchartsSeed(seed, recordings.get(seed.itemId) ?? null),
+      ]),
+  )
+}
+
+function soundchartsSeed(
+  seed: z.infer<typeof SeedSchema>,
+  recordingId: string | null,
+) {
   const isrcs = [
     ...new Set(seed.codes.map(validIsrc).filter((code) => code !== null)),
   ]
   const primary = validIsrc(seed.primaryIsrc)
   return {
-    itemId,
+    itemId: seed.itemId,
     title: seed.title,
     durationSec: seed.durationSec,
     artists: seed.artists.map(({ name }) => name),
@@ -181,7 +207,7 @@ export async function getSoundchartsSeed(id: string) {
         : isrcs.length === 0
           ? primary
           : null,
-    recordingId: await readSoundchartsRecordingId(db, itemId),
+    recordingId,
   }
 }
 

@@ -26,6 +26,7 @@ import {
   LASTFM_PLAYLIST_EXPLORE_TASK,
   TIDAL_PLAYLIST_EXPLORE_TASK,
 } from '@repo/schemas/playlist-explore'
+import { PLAYLIST_OVERLAP_TASK } from '@repo/schemas/playlist-overlap'
 import { db } from '@/lib/db'
 import { libraryPlaylist, playlist } from '@/schemas/db'
 
@@ -73,7 +74,8 @@ function jobExplorePlaylistId(
   kind: 'playlist' | 'library-playlist',
 ) {
   const task = getJobTask(options)
-  return (task === TIDAL_PLAYLIST_EXPLORE_TASK ||
+  return (task === PLAYLIST_OVERLAP_TASK ||
+    task === TIDAL_PLAYLIST_EXPLORE_TASK ||
     task === LASTFM_PLAYLIST_EXPLORE_TASK) &&
     options.playlistKind === kind
     ? text(options.playlistId)

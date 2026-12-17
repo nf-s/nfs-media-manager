@@ -15,6 +15,7 @@ import {
   TIDAL_PLAYLIST_EXPLORE_TASK,
   PlaylistMatchScopeSchema,
 } from '@repo/schemas/playlist-explore'
+import { PLAYLIST_OVERLAP_TASK } from '@repo/schemas/playlist-overlap'
 import {
   SPOTIFY_PLAYLIST_ADD_ALBUM_TASK,
   SPOTIFY_PLAYLIST_IMPORT_TASK,
@@ -278,6 +279,11 @@ export function jobTaskTitle(
     return named('TIDAL two hops', subjectName(job, job.options.itemTitle))
   if (task === LASTFM_SIMILAR_HOPS_TASK)
     return named('Last.fm two hops', subjectName(job, job.options.itemTitle))
+  if (task === PLAYLIST_OVERLAP_TASK)
+    return named(
+      'Find Spotify playlists',
+      subjectName(job, job.options.playlistTitle),
+    )
   if (task === TIDAL_PLAYLIST_EXPLORE_TASK)
     return named(
       'Read TIDAL lists',
@@ -413,6 +419,7 @@ export function canRetryJob(job: Job): boolean {
   return (
     isRetryableJobStatus(job.status) &&
     !job.options.playlistMatch &&
+    getJobTask(job.options) !== PLAYLIST_OVERLAP_TASK &&
     !isPlaylistAdditionJob(job) &&
     typeof job.options.retryJobId !== 'string' &&
     (unfinishedJobItems(job) > 0 ||

@@ -10,7 +10,13 @@ import {
   type PlaylistExploreSource,
   type PlaylistMatchQuote,
 } from '@repo/schemas/playlist-explore'
-import { similarItemKey, SIMILAR_LOOKUP_ROW_LIMIT } from '@repo/schemas/tidal'
+import {
+  similarItemKey,
+  SIMILAR_LOOKUP_ROW_LIMIT,
+  type SimilarProvider,
+} from '@repo/schemas/tidal'
+import { Segmented } from '@repo/ui/components/ds/segmented'
+import { PlaylistOverlaps } from './playlist-overlaps'
 import { Notice, Skeleton, State } from '@repo/ui/components/ds/feedback'
 import { FilterLine } from '@repo/ui/components/ds/toolbar'
 import { Button } from '@repo/ui/components/ui/button'
@@ -54,6 +60,7 @@ export type PlaylistExploreProps = {
   }
   name: string
   firstPlaylist?: PlaylistDestination
+  tracksOnly?: boolean
 }
 
 function reading(data: PlaylistExplore | undefined) {
@@ -97,27 +104,37 @@ export function PlaylistExploreControls({
   data,
   busy,
   onRead,
+  pending,
 }: {
   data: PlaylistExplore
   busy: boolean
-  onRead: () => void
+  pending?: Record<SimilarProvider, boolean>
+  onRead: (provider: SimilarProvider) => void
 }) {
   const { tidal, lastfm } = data
-  const missing = tidal.missing + lastfm.missing
   const overBudget = lastfm.budget && lastfm.missing > lastfm.budget.remaining
   return (
     <>
       <FilterLine>
         <span className="ds-help">{playlistExploreCost(data)}</span>
-        <Button
-          size="xs"
-          disabled={busy || reading(data) || !missing || Boolean(overBudget)}
-          onClick={onRead}
-        >
-          Read lists
-        </Button>
-        <ReadStatus provider="tidal" source={tidal} />
-        <ReadStatus provider="lastfm" source={lastfm} />
+        {(['tidal', 'lastfm'] as const).map((provider) => (
+          <span className="ds-actions" key={provider}>
+            <Button
+              size="xs"
+              disabled={
+                busy ||
+                pending?.[provider] ||
+                isActiveSimilarJob(data[provider].job) ||
+                !data[provider].missing ||
+                (provider === 'lastfm' && Boolean(overBudget))
+              }
+              onClick={() => onRead(provider)}
+            >
+              {provider === 'tidal' ? 'Read TIDAL' : 'Read Last.fm'}
+            </Button>
+            <ReadStatus provider={provider} source={data[provider]} />
+          </span>
+        ))}
       </FilterLine>
       {overBudget && (
         <Notice>
@@ -314,22 +331,88 @@ function PlaylistMatchAction({
 }
 
 /** Opening Explore only reads saved results. Reads, quotes and matches need separate clicks. */
-export default function PlaylistExploreView({
+export default function PlaylistExploreView(props: PlaylistExploreProps) {
+  const detail = useDetailView()
+  const mode =
+    !props.tracksOnly && detail.params.get('exploreMode') === 'playlists'
+      ? 'playlists'
+      : 'tracks'
+  const { target } = props
+  const kind =
+    target.kind === 'library-playlist' ? 'library-playlist' : 'playlist'
+  const path = `/api/v1/playlist-explore/${kind}/${encodeURIComponent(target.id)}`
+  return (
+    <>
+      {!props.tracksOnly && (
+        <FilterLine>
+          <Segmented
+            label="Explore mode"
+            value={mode}
+            options={[
+              { value: 'tracks', label: 'Tracks' },
+              { value: 'playlists', label: 'Playlists' },
+            ]}
+            onChange={(next) => {
+              const params = new URLSearchParams(detail.params)
+              if (next === 'tracks') params.delete('exploreMode')
+              else params.set('exploreMode', next)
+              detail.replace(params)
+            }}
+          />
+        </FilterLine>
+      )}
+      {mode === 'playlists' ? (
+        <PlaylistOverlaps path={path} id={target.id} />
+      ) : (
+        <ExploreTracks {...props} path={path} kind={kind} />
+      )}
+    </>
+  )
+}
+
+function useProviderRead(
+  path: string,
+  key: string[],
+  provider: SimilarProvider,
+) {
+  const { apiBaseUrl } = useConfig()
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: () =>
+      fetchApiData(
+        apiBaseUrl,
+        `${path}/read?provider=${provider}`,
+        PlaylistExploreSchema,
+        {
+          method: 'POST',
+        },
+      ),
+    retry: false,
+    // The other provider might have started since this receipt was produced.
+    onSuccess: (result) => {
+      client.setQueriesData<PlaylistExplore>(
+        { queryKey: key },
+        (saved) => saved && { ...saved, [provider]: result[provider] },
+      )
+    },
+    onSettled: () => client.invalidateQueries({ queryKey: key }),
+  })
+}
+
+function ExploreTracks({
+  path,
+  kind,
   target,
   name,
   firstPlaylist,
-}: PlaylistExploreProps) {
+}: PlaylistExploreProps & { path: string; kind: PlaylistExplore['kind'] }) {
   const { apiBaseUrl } = useConfig()
-  const client = useQueryClient()
   const detail = useDetailView()
   const [evidence, setEvidence] = useState<{
     title: string
     value: ExploreEvidence
   } | null>(null)
   const page = playlistExplorePage(detail.params)
-  const kind =
-    target.kind === 'library-playlist' ? 'library-playlist' : 'playlist'
-  const path = `/api/v1/playlist-explore/${kind}/${encodeURIComponent(target.id)}`
   // Job completion invalidates playlist reads, including inactive ranked pages.
   const key = ['playlist', target.id, 'explore', kind]
   const query = useQuery({
@@ -348,22 +431,14 @@ export default function PlaylistExploreView({
         ? PLAYLIST_SYNC_POLL_MS
         : false,
   })
-  const read = useMutation({
-    mutationFn: () =>
-      fetchApiData(apiBaseUrl, `${path}/read`, PlaylistExploreSchema, {
-        method: 'POST',
-      }),
-    retry: false,
-    // The receipt carries the new jobs but only a default page without Browse fields.
-    onSuccess: ({ tidal, lastfm }) => {
-      client.setQueriesData<PlaylistExplore>(
-        { queryKey: key },
-        (saved) => saved && { ...saved, tidal, lastfm },
-      )
-    },
-    // Even a refused provider can leave the other provider's job running.
-    onSettled: () => client.invalidateQueries({ queryKey: key }),
-  })
+  const reads = {
+    tidal: useProviderRead(path, key, 'tidal'),
+    lastfm: useProviderRead(path, key, 'lastfm'),
+  }
+  const pending = {
+    tidal: reads.tidal.isPending,
+    lastfm: reads.lastfm.isPending,
+  }
   const data = query.data
   const rows = useMemo(() => data && playlistExploreRows(data), [data])
   function goTo(next: number) {
@@ -397,13 +472,14 @@ export default function PlaylistExploreView({
     <>
       <PlaylistExploreControls
         data={data}
-        busy={read.isPending || query.isRefetchError || matching(data)}
-        onRead={() => read.mutate()}
+        busy={query.isRefetchError || matching(data)}
+        pending={pending}
+        onRead={(provider) => reads[provider].mutate()}
       />
       <PlaylistMatchAction
         key={`${path}:${page}`}
         data={data}
-        busy={read.isPending || query.isRefetchError}
+        busy={pending.tidal || pending.lastfm || query.isRefetchError}
         path={path}
         queryKey={key}
       />
@@ -412,10 +488,17 @@ export default function PlaylistExploreView({
           Could not update Explore.
         </Notice>
       )}
-      {read.isError && (
-        <Notice tone="danger">
-          {errorMessage(read.error, 'Could not start reading lists.')}
-        </Notice>
+      {(['tidal', 'lastfm'] as const).map(
+        (provider) =>
+          reads[provider].isError && (
+            <Notice key={provider} tone="danger">
+              {provider === 'tidal' ? 'TIDAL' : 'Last.fm'} ·{' '}
+              {errorMessage(
+                reads[provider].error,
+                'Could not start reading lists.',
+              )}
+            </Notice>
+          ),
       )}
       {(pages > 1 || page > 1) && (
         <FilterLine>

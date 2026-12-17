@@ -122,6 +122,10 @@ type PlacementInput = SoundchartsPlaylistMetadata &
     sourceObservedAt?: Date
   }
 type PlacementPageInput = SoundchartsEvidence & {
+  /** When one job reads multiple pages, each page needs its own publication version. */
+  version?: string
+  /** An unlinked public entry keeps its evidence without creating a library track. */
+  publicEntry?: boolean
   itemId: string
   recordingId: string | null
   platform: SoundchartsPlatform
@@ -148,8 +152,8 @@ function soundchartsObservation(operation: string) {
   )
 }
 
-function generation(jobId: string) {
-  return sql`${catalogObservation.details}->>'version' = ${jobId}`
+function generation(version: string) {
+  return sql`${catalogObservation.details}->>'version' = ${version}`
 }
 
 function origin(input: SoundchartsEvidence, operation: string): CatalogOrigin {
@@ -199,6 +203,7 @@ export async function publishSoundchartsPlacements(
   input: PlacementPageInput,
   transaction?: Transaction,
 ) {
+  const version = input.version ?? input.jobId
   const sources = input.placements.map((item) =>
     soundchartsSourceSchema.parse({
       ...soundchartsMetadata(item),
@@ -215,20 +220,24 @@ export async function publishSoundchartsPlacements(
   )
   const publish = async (tx: Transaction) => {
     await lockLibraryTrackWrites(tx)
-    const itemId = await resolveCatalogMediaId(tx, input.itemId)
+    const subjectKind = input.publicEntry ? 'playlist-entry' : 'track'
+    const itemId = input.publicEntry
+      ? input.itemId
+      : await resolveCatalogMediaId(tx, input.itemId)
     const [stored] = await tx
       .select({ id: catalogObservation.id })
       .from(catalogObservation)
       .where(
         and(
           soundchartsObservation(pageOperation),
-          eq(catalogObservation.mediaItemId, itemId),
-          generation(input.jobId),
+          eq(catalogObservation.subjectKind, subjectKind),
+          eq(catalogObservation.subjectId, itemId),
+          generation(version),
         ),
       )
       .limit(1)
     if (stored) return
-    if (input.recordingId && input.lookupResponseId)
+    if (!input.publicEntry && input.recordingId && input.lookupResponseId)
       await persistSoundchartsSeed(
         {
           ...input,
@@ -238,11 +247,14 @@ export async function publishSoundchartsPlacements(
         tx,
       )
     const details = {
-      version: input.jobId,
+      version,
       responseId: input.responseId,
       recordingId: input.recordingId,
     }
-    const sourceOrigin = origin(input, placementOperation)
+    const sourceOrigin = {
+      ...origin(input, placementOperation),
+      occurrenceKey: version,
+    }
     const observed = await observeSoundchartsPlaylists(
       tx,
       sources,
@@ -257,8 +269,8 @@ export async function publishSoundchartsPlacements(
             target: { kind: 'playlist', id: playlistId },
             origin: {
               ...sourceOrigin,
-              occurrenceKey: `${input.jobId}:${index}`,
-              subjectKind: 'track',
+              occurrenceKey: `${version}:${index}`,
+              subjectKind,
               subjectId: itemId,
               relationshipRole: 'playlist_placement',
               page: input.offset,
@@ -284,11 +296,11 @@ export async function publishSoundchartsPlacements(
     await observeCatalogOccurrences(tx, [
       ...placements,
       {
-        target: { kind: 'track', id: itemId },
+        target: { kind: subjectKind, id: itemId },
         origin: {
           ...sourceOrigin,
           operation: pageOperation,
-          subjectKind: 'track',
+          subjectKind,
           subjectId: itemId,
           page: input.offset,
           details: {
@@ -550,7 +562,10 @@ export async function getSoundchartsPlacements(
             .where(
               and(
                 soundchartsObservation(placementOperation),
-                eq(catalogObservation.subjectKind, 'track'),
+                eq(
+                  catalogObservation.subjectKind,
+                  marker.subjectKind ?? 'track',
+                ),
                 eq(catalogObservation.subjectId, marker.subjectId),
                 generation(detail.version),
               ),

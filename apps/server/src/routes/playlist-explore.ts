@@ -2,10 +2,21 @@ import { createRoute } from '@hono/zod-openapi'
 import {
   PlaylistExploreParamsSchema,
   PlaylistExploreQuerySchema,
+  PlaylistExploreReadQuerySchema,
   PlaylistExploreSchema,
   PlaylistMatchQuoteSchema,
   PlaylistMatchJobsSchema,
 } from '@repo/schemas/playlist-explore'
+import {
+  PlaylistOverlapPageSchema,
+  PlaylistOverlapJobSchema,
+  PlaylistOverlapReadSchema,
+  PlaylistOverlapQuerySchema,
+} from '@repo/schemas/playlist-overlap'
+import {
+  getPlaylistOverlap,
+  readPlaylistOverlap,
+} from '@/services/playlist-overlap'
 import {
   createOpenAPIApp,
   createResponseSchema,
@@ -69,11 +80,14 @@ app.openapi(
     method: 'post',
     path: '/{kind}/{id}/read',
     middleware: [authMiddleware(), mutationOriginMiddleware()],
-    request: { params: PlaylistExploreParamsSchema },
+    request: {
+      params: PlaylistExploreParamsSchema,
+      query: PlaylistExploreReadQuerySchema,
+    },
     responses: {
       200: {
         description:
-          "Queue a read of each provider's lists of the playlist's tracks that are not stored yet",
+          'Queue a read of the unstored lists for the selected provider, or both providers when omitted',
         content: {
           'application/json': {
             schema: createResponseSchema(PlaylistExploreSchema),
@@ -83,14 +97,20 @@ app.openapi(
       401: jsonErrorResponse('Unauthorized'),
       404: jsonErrorResponse('Playlist not found'),
       409: jsonErrorResponse("The read needs more than Last.fm's budget left"),
-      422: jsonErrorResponse('The playlist has no tracks to explore'),
+      422: jsonErrorResponse(
+        'Unsupported playlist or invalid provider selection',
+      ),
       429: jsonErrorResponse('The provider is rate limited or halted'),
     },
   }),
   async (c) =>
     generateJsonResponse(
       c,
-      await readPlaylistExplore(c.req.valid('param'), requireOwnerUser(c).id),
+      await readPlaylistExplore(
+        c.req.valid('param'),
+        requireOwnerUser(c).id,
+        c.req.valid('query').provider,
+      ),
       200,
     ),
 )
@@ -160,6 +180,83 @@ app.openapi(
         c.req.valid('param'),
         requireOwnerUser(c).id,
         c.req.valid('json'),
+      ),
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/{kind}/{id}/playlists',
+    middleware: [authMiddleware()],
+    request: {
+      params: PlaylistExploreParamsSchema,
+      query: PlaylistOverlapQuerySchema,
+    },
+    responses: {
+      200: {
+        description:
+          'Saved public Spotify playlists ranked by distinct shared tracks',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(PlaylistOverlapPageSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      404: jsonErrorResponse('Playlist not found'),
+      422: jsonErrorResponse('Unsupported playlist'),
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await getPlaylistOverlap(
+        c.req.valid('param'),
+        c.req.valid('query'),
+        requireOwnerUser(c).id,
+      ),
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'post',
+    path: '/{kind}/{id}/playlists/read',
+    middleware: [authMiddleware(), mutationOriginMiddleware()],
+    request: {
+      params: PlaylistExploreParamsSchema,
+      body: {
+        required: true,
+        content: { 'application/json': { schema: PlaylistOverlapReadSchema } },
+      },
+    },
+    responses: {
+      200: {
+        description:
+          'Queue a Soundcharts read for missing or stale Spotify placements',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(PlaylistOverlapJobSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      404: jsonErrorResponse('Playlist not found'),
+      409: jsonErrorResponse('No tracks to read'),
+      422: jsonErrorResponse('Unsupported playlist or provider unavailable'),
+      429: jsonErrorResponse('Provider requests paused'),
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await readPlaylistOverlap(
+        c.req.valid('param'),
+        requireOwnerUser(c).id,
+        c.req.valid('json').confirmation,
       ),
       200,
     ),

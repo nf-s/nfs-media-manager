@@ -71,6 +71,7 @@ vi.mock('../soundcharts-catalogue', () => ({
 import {
   prepareSoundchartsPlacements,
   prepareSoundchartsSnapshot,
+  readExplorePlacementPage,
   runSoundchartsPlacements,
   runSoundchartsSnapshot,
   soundchartsFetchConfigured,
@@ -183,6 +184,62 @@ describe('Soundcharts task worker', () => {
         responseId: 'recording-response',
       }),
     )
+    expect(mocks.publishPlacements).not.toHaveBeenCalled()
+  })
+
+  it('reads a Spotify placement page for Explore without binding the multi-track job', async () => {
+    mocks.getSeed.mockResolvedValueOnce({ ...seed, recordingId: null })
+    mocks.snapshotResponses
+      .mockResolvedValueOnce([{ id: 'recording-response' }])
+      .mockResolvedValueOnce([{ id: 'placement-response' }])
+    mocks.request
+      .mockResolvedValueOnce(
+        Response.json({ object: { uuid: recordingId, name: seed.title } }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          related: { uuid: recordingId },
+          items: [
+            {
+              playlist: {
+                uuid: playlistId,
+                name: 'Example Playlist',
+                platform: 'spotify',
+              },
+            },
+          ],
+          page: { offset: 20, limit: 1, total: 22 },
+        }),
+      )
+
+    await expect(
+      readExplorePlacementPage(context(), trackId, 20),
+    ).resolves.toEqual({
+      nextOffset: 21,
+      recordingId,
+      persist: expect.any(Function),
+    })
+    expect(mocks.request.mock.calls[1]?.[0]).toEqual(
+      new URL(
+        `https://customer.api.soundcharts.com/api/v2.20/song/${recordingId}/playlist/current/spotify?currentOnly=1&type=curators_listeners&offset=20&limit=20&sortBy=subscriberCount&sortOrder=desc`,
+      ),
+    )
+    expect(mocks.persistSeed).not.toHaveBeenCalled()
+    expect(mocks.publishPlacements).not.toHaveBeenCalled()
+  })
+
+  it('requires fresh response evidence for each Explore page', async () => {
+    mocks.snapshotResponses.mockResolvedValueOnce([])
+    mocks.request.mockResolvedValueOnce(
+      Response.json({
+        related: { uuid: recordingId },
+        items: [],
+        page: { offset: 0, total: 0 },
+      }),
+    )
+    await expect(
+      readExplorePlacementPage(context(), trackId, 0),
+    ).rejects.toThrow('Provider response evidence could not be saved.')
     expect(mocks.publishPlacements).not.toHaveBeenCalled()
   })
 

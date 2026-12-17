@@ -4,11 +4,17 @@ import {
   PlaylistMatchQuoteSchema,
 } from '@repo/schemas/playlist-explore'
 
-test('an app playlist shows ranked evidence and queues missing lists only on Read lists', async ({
+import {
+  PlaylistOverlapPageSchema,
+  PLAYLIST_OVERLAP_TASK,
+} from '@repo/schemas/playlist-overlap'
+import { queuedJob } from './fixtures/jobs'
+
+test('an app playlist shows ranked evidence and queues missing lists independently', async ({
   page,
   isMobile,
 }) => {
-  let reads = 0
+  const reads: string[] = []
   const source = { read: 1, missing: 1, skipped: 0, job: null, progress: null }
   await page.route('**/api/v1/playlist-explore/**', (route) => {
     const request = route.request()
@@ -16,7 +22,7 @@ test('an app playlist shows ranked evidence and queues missing lists only on Rea
     expect(pathname).toContain('/playlist-explore/library-playlist/')
     if (request.method() === 'POST') {
       expect(pathname).toMatch(/\/read$/)
-      reads++
+      reads.push(searchParams.get('provider') ?? '')
     } else {
       expect(request.method()).toBe('GET')
       expect(searchParams.get('browse')).toBe('true')
@@ -32,7 +38,7 @@ test('an app playlist shows ranked evidence and queues missing lists only on Rea
         tidal: position ? 'skipped' : 'read',
         lastfm: position ? 'missing' : 'read',
       })),
-      tidal: { ...source, missing: 0, skipped: 1 },
+      tidal: { ...source, skipped: 1 },
       lastfm: {
         ...source,
         budget: {
@@ -41,7 +47,7 @@ test('an app playlist shows ranked evidence and queues missing lists only on Rea
           used: 90,
           resetsAt: '2026-02-01T00:00:00.000Z',
         },
-        ...(reads
+        ...(reads.includes('lastfm')
           ? {
               job: {
                 jobId: 'fixture-job',
@@ -152,8 +158,8 @@ test('an app playlist shows ranked evidence and queues missing lists only on Rea
       .getByText('Late Shift'),
   ).toBeVisible()
   await picker.getByRole('searchbox').press('Escape')
-  expect(reads).toBe(0)
-  const read = tab.getByRole('button', { name: 'Read lists', exact: true })
+  expect(reads).toEqual([])
+  const read = tab.getByRole('button', { name: 'Read Last.fm', exact: true })
   await read.click()
   await expect(read).toBeDisabled()
   await expect(
@@ -161,7 +167,9 @@ test('an app playlist shows ranked evidence and queues missing lists only on Rea
       name: /Running, 0 of 1. Open job: Read Last.fm lists/,
     }),
   ).toHaveAttribute('href', /fixture-job/)
-  expect(reads).toBe(1)
+  expect(reads).toEqual(['lastfm'])
+  await tab.getByRole('button', { name: 'Read TIDAL', exact: true }).click()
+  await expect.poll(() => reads).toEqual(['lastfm', 'tidal'])
   await expect(
     tab.getByRole('button', { name: 'Match on Spotify', exact: true }),
   ).toBeDisabled()
@@ -309,6 +317,263 @@ test('Playlist Explore quotes on click and confirms only the current price', asy
   expect(requests).toEqual(['quote', 'quote', 'confirm', 'quote', 'confirm'])
 })
 
+test('Playlists reads only on confirmation, recovers, and shows shared songs and positions', async ({
+  page,
+  isMobile,
+}, testInfo) => {
+  const posts: string[] = []
+  let refused = true
+  const spotifyUrl = 'https://open.spotify.com/playlist/' + 'f'.repeat(22)
+  await page.route('**/api/v1/playlist-explore/**/playlists**', (route) => {
+    const req = route.request()
+    const url = new URL(req.url())
+    if (req.method() === 'POST') {
+      expect(req.postDataJSON()).toEqual({ confirmation: 'test-confirmation' })
+      posts.push(url.pathname)
+      if (refused) {
+        refused = false
+        return route.fulfill({
+          status: 429,
+          json: { statusCode: 429, message: 'Soundcharts is cooling down.' },
+        })
+      }
+      return route.fulfill({
+        json: {
+          statusCode: 200,
+          message: 'OK',
+          data: { jobId: 'check-placements' },
+        },
+      })
+    }
+    const complete = posts.length === 2
+    const matches = [
+      { name: 'Night Transit', positions: [3, 16, 19, 27] },
+      { name: 'Quiet Commute', positions: [7, 11] },
+      { name: 'Sunday Sessions', positions: [14] },
+    ]
+    const visible = complete && !url.searchParams.get('q')?.includes('absent')
+    const data = PlaylistOverlapPageSchema.parse({
+      confirmation: 'test-confirmation',
+      configured: true,
+      job: null,
+      pending: complete ? 0 : 4,
+      lookups: complete ? 0 : 1,
+      page: 1,
+      size: 50,
+      pageCount: Number(visible),
+      totalCount: visible ? matches.length : 0,
+      tracks: ['North', 'South', 'East', 'West', 'Central'].map(
+        (title, index) => ({
+          id: 'track-' + index,
+          title,
+          artists: ['Example'],
+          position: index + 1,
+          state: index === 4 ? 'unavailable' : complete ? 'read' : 'missing',
+        }),
+      ),
+      items: visible
+        ? matches.map(({ name, positions }, index) => ({
+            id: 'shared-' + index,
+            name,
+            artworkUrl: null,
+            spotifyUrl: index === 0 ? spotifyUrl : null,
+            links: positions.length,
+            evidence: positions.map((position, track) => ({
+              track,
+              position,
+              observedAt: '2026-03-05T00:00:00Z',
+            })),
+          }))
+        : [],
+    })
+    return route.fulfill({ json: { statusCode: 200, message: 'OK', data } })
+  })
+  await page.goto('/playlists?mediaType=track')
+  await page
+    .getByRole('table', { name: 'Playlists' })
+    .getByRole('link', { name: 'Late Shift', exact: true })
+    .click()
+  await page.getByRole('tab', { name: 'Explore', exact: true }).click()
+  const tab = page.getByRole('tabpanel', { name: 'Explore' })
+  const modes = tab.getByRole('group', { name: 'Explore mode' })
+  await expect(modes.getByRole('button', { name: 'Tracks' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  await modes.getByRole('button', { name: 'Playlists' }).click()
+  const read = tab.getByRole('button', { name: 'Find Spotify playlists' })
+  await tab.getByRole('button', { name: /1 unavailable/ }).click()
+  await expect(
+    page.getByRole('dialog').getByText(/No usable recording ID/),
+  ).toBeVisible()
+  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click()
+  await read.click()
+  await expect(page.getByText(/at least 5 requests/)).toBeVisible()
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  expect(posts).toEqual([])
+  await read.click()
+  await page.getByRole('button', { name: 'Confirm read' }).click()
+  await expect(tab.getByText(/Soundcharts is cooling down/)).toBeVisible()
+  await read.click()
+  await page.getByRole('button', { name: 'Confirm read' }).click()
+  const table = tab.getByRole('table', { name: 'Shared playlists' })
+  await expect(
+    table.getByRole('link', { name: 'Night Transit', exact: true }),
+  ).toBeVisible()
+  await expect(
+    table.getByRole('link', { name: /Open on Spotify/ }),
+  ).toHaveAttribute('href', spotifyUrl)
+  await expect(read).toBeDisabled()
+  await expect(
+    table.getByRole('button', { name: /shared tracks? with/ }),
+  ).toHaveText(['4', '2', '1'])
+  await expect(table.getByText('Example – North')).toHaveCount(0)
+  const region = tab.getByRole('region', { name: 'Shared playlists' })
+  async function expectColumnsToFit() {
+    await expect(
+      table.getByRole('button', { name: 'Evidence for Night Transit' }),
+    ).toBeVisible()
+    expect(
+      await region.evaluate(
+        (element) => element.scrollWidth <= element.clientWidth,
+      ),
+    ).toBe(true)
+  }
+  await expectColumnsToFit()
+  const viewport = page.viewportSize()
+  if (isMobile && viewport) {
+    await page.setViewportSize({ width: 320, height: viewport.height })
+    await expectColumnsToFit()
+    await page.setViewportSize({
+      width: viewport.height,
+      height: viewport.width,
+    })
+    await expectColumnsToFit()
+    await page.setViewportSize(viewport)
+    await expectColumnsToFit()
+  }
+  const shot = (name: string) =>
+    page.screenshot({
+      path: `test-results/playlist-explore/${testInfo.project.name}-${name}.png`,
+      animations: 'disabled',
+    })
+  await shot('playlists')
+  for (const name of [
+    '4 shared tracks with Night Transit',
+    'Evidence for Night Transit',
+  ]) {
+    await table.getByRole('button', { name }).click()
+    const dialog = page.getByRole('dialog', {
+      name: /Evidence · Night Transit/,
+    })
+    await expect(
+      dialog.getByRole('link', { name: 'Example – North' }),
+    ).toBeVisible()
+    await expect(dialog.getByText(/Position 16 · Soundcharts/)).toBeVisible()
+    if (name.startsWith('Evidence')) await shot('evidence')
+    await dialog.getByRole('button', { name: 'Close' }).click()
+  }
+  const search = tab.getByRole('searchbox', {
+    name: 'Search Spotify playlists',
+  })
+  await search.fill('absent')
+  await expect(table.getByText('No playlists match.')).toBeVisible()
+  await search.clear()
+  await expect(table.getByText('Night Transit', { exact: true })).toBeVisible()
+  await modes.getByRole('button', { name: 'Tracks' }).click()
+  await expect(
+    tab.getByRole('button', { name: 'Read TIDAL', exact: true }),
+  ).toBeVisible()
+  expect(posts).toHaveLength(2)
+  expect(posts[0]).toMatch(/\/playlists\/read$/)
+})
+
+test('an interrupted job opens the original playlist to review remaining requests', async ({
+  page,
+}) => {
+  await page.goto('/playlists?mediaType=track')
+  const playlist = page
+    .getByRole('table', { name: 'Playlists' })
+    .getByRole('link', { name: 'Late Shift', exact: true })
+  const href = await playlist.getAttribute('data-workspace-href')
+  expect(href).toMatch(/^\/playlists\/library\//)
+  const playlistId = href?.split('/').at(-1)
+  const id = 'overlap-failed'
+  await page.route('**/api/v1/scrape/jobs/' + id, (route) =>
+    route.fulfill({
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: {
+          ...queuedJob(id),
+          provider: 'soundcharts',
+          status: 'failed',
+          options: {
+            task: PLAYLIST_OVERLAP_TASK,
+            playlistKind: 'library-playlist',
+            playlistId,
+            playlistTitle: 'Late Shift',
+          },
+          summary: {
+            headline: 'Could not finish reading playlists.',
+            code: null,
+            retryAt: null,
+            actions: ['retry'],
+          },
+        },
+      },
+    }),
+  )
+  await page.goto('/jobs/' + id)
+  await page.getByRole('link', { name: 'Review remaining requests' }).click()
+  const explore = page.getByRole('tabpanel', { name: 'Explore' })
+  await expect(
+    explore
+      .getByRole('group', { name: 'Explore mode' })
+      .getByRole('button', { name: 'Playlists' }),
+  ).toHaveAttribute('aria-pressed', 'true')
+  await expect(
+    explore.getByRole('button', { name: 'Find Spotify playlists' }),
+  ).toBeVisible()
+})
+
+test('saved Spotify placements open from imported and public playlist details without reading providers', async ({
+  page,
+}) => {
+  await page.goto('/playlists?mediaType=track')
+  await page
+    .getByRole('table', { name: 'Playlists' })
+    .getByRole('link', { name: 'Everything Lately', exact: true })
+    .click()
+  const explore = page.getByRole('tab', { name: 'Explore', exact: true })
+  const tab = page.getByRole('tabpanel', { name: 'Explore' })
+  const playlists = tab
+    .getByRole('group', { name: 'Explore mode' })
+    .getByRole('button', { name: 'Playlists' })
+  await explore.click()
+  await playlists.click()
+  const table = tab.getByRole('table', { name: 'Shared playlists' })
+  await table.getByRole('link', { name: 'Night Transit', exact: true }).click()
+  await expect(
+    page.getByRole('heading', { name: 'Night Transit', exact: true }).first(),
+  ).toBeVisible()
+  await explore.click()
+  await playlists.click()
+  await expect(
+    table.getByRole('link', { name: 'Night Transit', exact: true }),
+  ).toHaveCount(0)
+  await table.getByRole('link', { name: 'Quiet Commute', exact: true }).click()
+  await expect(
+    page.getByRole('heading', { name: 'Quiet Commute', exact: true }).first(),
+  ).toBeVisible()
+  await explore.click()
+  await playlists.click()
+  await expect(
+    tab.getByText('This playlist has no saved songs to compare.'),
+  ).toBeVisible()
+  await expect(tab.getByRole('button', { name: 'Load tracks' })).toHaveCount(0)
+})
+
 test('a playlist of albums explains why it has no similar tracks', async ({
   page,
 }) => {
@@ -321,7 +586,9 @@ test('a playlist of albums explains why it has no similar tracks', async ({
   await expect(
     page.getByText('Only a playlist of tracks has similar tracks.').first(),
   ).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Read lists' })).toHaveCount(0)
+  await expect(
+    page.getByRole('button', { name: /Read (TIDAL|Last.fm)/ }),
+  ).toHaveCount(0)
   await expect(
     page.getByRole('button', { name: 'Match on Spotify' }),
   ).toHaveCount(0)

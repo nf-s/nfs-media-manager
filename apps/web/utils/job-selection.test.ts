@@ -11,6 +11,7 @@ import {
   LASTFM_PLAYLIST_EXPLORE_TASK,
   TIDAL_PLAYLIST_EXPLORE_TASK,
 } from '@repo/schemas/playlist-explore'
+import { PLAYLIST_OVERLAP_TASK } from '@repo/schemas/playlist-overlap'
 import {
   SPOTIFY_PLAYLIST_ADD_ALBUM_TASK,
   SPOTIFY_PLAYLIST_LISTING_TASK,
@@ -536,6 +537,12 @@ test('station mix syncs are titled task jobs that resume on retry', () => {
 })
 
 test('Playlist Explore lookup jobs name the playlist and cannot retry a confirmation', () => {
+  const overlap = {
+    ...failedJob,
+    options: { task: PLAYLIST_OVERLAP_TASK, playlistTitle: 'Example mix' },
+  }
+  assert.equal(canRetryJob(overlap), false)
+  assert.equal(jobTaskTitle(overlap), 'Find Spotify playlists · Example mix')
   const playlistMatch = {
     kind: 'playlist',
     id: 'fixture',

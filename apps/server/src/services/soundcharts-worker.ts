@@ -31,7 +31,7 @@ import {
   soundchartsToken,
 } from '@/plugins/builtin/soundcharts'
 import { providerResponse, providerSecret, scrapeJob } from '@/schemas/db'
-import type { TaskJobContext, TaskJobResult } from './jobs'
+import type { JobTransaction, TaskJobContext, TaskJobResult } from './jobs'
 import { providerOperation } from './manual-add'
 import { latestCatalogResponseId } from './music-catalog-observations'
 import { createProviderRequest } from './provider-requests'
@@ -205,7 +205,25 @@ async function requireResponse(jobId: string) {
   return responseId
 }
 
-async function taskFailure(
+function capturedResponses(jobId: string, firstOrdinal: number) {
+  return db
+    .select({ id: providerResponse.id })
+    .from(providerResponse)
+    .where(
+      and(
+        eq(providerResponse.jobId, jobId),
+        eq(providerResponse.provider, SOUNDCHARTS_PROVIDER),
+        eq(providerResponse.phase, 'task'),
+        eq(providerResponse.attempt, 1),
+        gte(providerResponse.ordinal, firstOrdinal),
+        gte(providerResponse.status, 200),
+        lt(providerResponse.status, 300),
+      ),
+    )
+    .orderBy(providerResponse.ordinal)
+}
+
+export async function soundchartsTaskFailure(
   context: TaskJobContext,
   error: unknown,
 ): Promise<TaskJobResult> {
@@ -229,71 +247,120 @@ async function taskFailure(
   return { outcome: 'failed', error }
 }
 
-export async function runSoundchartsPlacements(
+async function readPlacementPage(
   context: TaskJobContext,
-  input: Record<string, unknown>,
-): Promise<TaskJobResult> {
-  try {
-    const { itemId, platform, offset, ...sort } =
-      PlacementsOptionsSchema.parse(input)
-    await requireSoundchartsFetch()
-    const seed = await requireSeed(itemId)
-    const observedAt = new Date()
-    const { page, recordingId, responseId } = await readSoundcharts(
-      context,
-      async (request, token) => {
-        let recordingId = seed.recordingId
-        if (!recordingId) {
-          await context.activity('Finding the recording in Soundcharts')
-          recordingId = await fetchSoundchartsRecording(request, token, seed)
-          const lookupResponseId = await requireResponse(context.jobId)
-          await context.assertActive()
+  {
+    itemId,
+    platform,
+    offset,
+    ...sort
+  }: z.infer<typeof PlacementsOptionsSchema>,
+  singleJob?: { recordingId: unknown },
+  publicEntry?: Awaited<ReturnType<typeof getSoundchartsSeed>>,
+) {
+  await requireSoundchartsFetch()
+  const seed = publicEntry ?? (await requireSeed(itemId))
+  const observedAt = new Date()
+  const { page, recordingId, responseId, lookupResponseId } =
+    await readSoundcharts(context, async (request, token, firstOrdinal) => {
+      const capturedResponse = async () => {
+        if (singleJob) return requireResponse(context.jobId)
+        const latest = (
+          await capturedResponses(context.jobId, firstOrdinal)
+        ).at(-1)
+        if (!latest) throw new ProviderResponseStorageError()
+        return latest.id
+      }
+      let recordingId = seed.recordingId
+      let lookupResponseId: string | undefined
+      if (!recordingId) {
+        await context.activity('Finding the recording in Soundcharts')
+        recordingId = await fetchSoundchartsRecording(request, token, seed)
+        lookupResponseId = await capturedResponse()
+        await context.assertActive()
+        if (singleJob)
           await bindSoundchartsPlacementJob(context.jobId, recordingId, {
             itemId: seed.itemId,
             responseId: lookupResponseId,
             observedAt,
           })
-        } else if (input.recordingId !== recordingId) {
-          await bindSoundchartsPlacementJob(context.jobId, recordingId)
-        }
-        await context.activity('Reading public playlists')
-        const page = await fetchSoundchartsPlacements(
-          request,
-          token,
-          recordingId,
+      } else if (singleJob && singleJob.recordingId !== recordingId) {
+        await bindSoundchartsPlacementJob(context.jobId, recordingId)
+      }
+      await context.activity('Reading public playlists')
+      const page = await fetchSoundchartsPlacements(
+        request,
+        token,
+        recordingId,
+        platform,
+        offset,
+        sort,
+      )
+      const responseId = await capturedResponse()
+      if (responseId === lookupResponseId)
+        throw new ProviderResponseStorageError()
+      return { page, recordingId, responseId, lookupResponseId }
+    })
+  await context.assertActive()
+  return {
+    page,
+    recordingId,
+    persist: (tx: JobTransaction) =>
+      publishSoundchartsPlacements(
+        {
+          ...page,
+          itemId: seed.itemId,
           platform,
           offset,
           sort,
-        )
-        return {
-          page,
           recordingId,
-          responseId: await requireResponse(context.jobId),
-        }
-      },
+          jobId: context.jobId,
+          observedAt,
+          responseId,
+          ...(!singleJob && { version: responseId, lookupResponseId }),
+          ...(publicEntry && { publicEntry: true }),
+        },
+        tx,
+      ),
+  }
+}
+
+export async function readExplorePlacementPage(
+  context: TaskJobContext,
+  itemId: string,
+  offset: number,
+  publicEntry?: Awaited<ReturnType<typeof getSoundchartsSeed>>,
+): Promise<{
+  recordingId: string
+  nextOffset: number | null
+  persist: (tx: JobTransaction) => Promise<void>
+}> {
+  const { page, persist, recordingId } = await readPlacementPage(
+    context,
+    PlacementsOptionsSchema.parse({ itemId, offset, platform: 'spotify' }),
+    undefined,
+    publicEntry,
+  )
+  return { nextOffset: page.nextOffset, persist, recordingId }
+}
+
+export async function runSoundchartsPlacements(
+  context: TaskJobContext,
+  input: Record<string, unknown>,
+): Promise<TaskJobResult> {
+  try {
+    const { page, persist } = await readPlacementPage(
+      context,
+      PlacementsOptionsSchema.parse(input),
+      { recordingId: input.recordingId },
     )
-    await context.assertActive()
     return {
       outcome: 'complete',
       message: `Soundcharts returned ${page.placements.length} playlist placements.`,
-      persist: (tx) =>
-        publishSoundchartsPlacements(
-          {
-            ...page,
-            itemId: seed.itemId,
-            platform,
-            offset,
-            sort,
-            recordingId,
-            jobId: context.jobId,
-            observedAt,
-            responseId,
-          },
-          tx,
-        ),
+      persist,
     }
   } catch (error) {
-    return taskFailure(context, error)
+    return soundchartsTaskFailure(context, error)
   }
 }
 
@@ -338,21 +405,7 @@ export async function runSoundchartsSnapshot(
         )
         // Requests and capture complete in page order. A retry records its reused
         // response in this run's ordinal range, while failed requests stay in History.
-        const responses = await db
-          .select({ id: providerResponse.id })
-          .from(providerResponse)
-          .where(
-            and(
-              eq(providerResponse.jobId, context.jobId),
-              eq(providerResponse.provider, SOUNDCHARTS_PROVIDER),
-              eq(providerResponse.phase, 'task'),
-              eq(providerResponse.attempt, 1),
-              gte(providerResponse.ordinal, firstOrdinal),
-              gte(providerResponse.status, 200),
-              lt(providerResponse.status, 300),
-            ),
-          )
-          .orderBy(providerResponse.ordinal)
+        const responses = await capturedResponses(context.jobId, firstOrdinal)
         const [firstPage] = responses
         if (!firstPage || responses.length !== positions.length)
           throw new ProviderResponseStorageError()
@@ -417,6 +470,6 @@ export async function runSoundchartsSnapshot(
   } catch (error) {
     if (error instanceof PlaylistSourceChanged)
       return { outcome: 'stopped', stoppedMessage: error.message }
-    return taskFailure(context, error)
+    return soundchartsTaskFailure(context, error)
   }
 }
