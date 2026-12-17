@@ -227,7 +227,9 @@ function visibleMember(
   )
 }
 
-const COLLECTION_LINK_BATCH = 500
+// Batch the projected collection metadata. Stored response bodies still use
+// the separate row and byte limits in getCollectionSourceLinksForItems.
+const COLLECTION_LINK_BATCH = 2_000
 const collectionSourceRoles = ['collection', 'published-scan']
 
 async function collectionSourceOptions(mediaType: CollectionMediaType) {

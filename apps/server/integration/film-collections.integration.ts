@@ -22,6 +22,7 @@ import {
 import { env } from '@/env'
 import * as schema from '@/schemas/db'
 import { AlbumQuerySchema } from '@repo/schemas/media'
+import { PlaylistBrowseQuerySchema } from '@repo/schemas/tracks'
 
 const database = `film_collections_${randomUUID().replaceAll('-', '')}`
 const connection = {
@@ -712,15 +713,16 @@ describe('film collections', () => {
       }),
     )
     const sourceNames = ['Batch collection 0', 'Batch collection 1']
+    const boundaryMembers = [499, 500, 1_999, 2_000]
     const items: Array<typeof schema.mediaItem.$inferInsert> = Array.from(
-      { length: 505 },
+      { length: 2_005 },
       (_, index) => ({
-        id: `batch-film-${String(index).padStart(3, '0')}`,
+        id: `batch-film-${String(index).padStart(4, '0')}`,
         slug: `batch-film-${index}`,
         title: `Batch film ${index}`,
         mediaType: 'film',
         metadata:
-          index === 504
+          index === 2_004
             ? {
                 unrelated: {
                   content:
@@ -743,7 +745,9 @@ describe('film collections', () => {
             : {
                 'plugin.fixture.details': {
                   collections: sourceNames.map((name) => ({
-                    id: 'shared',
+                    id: boundaryMembers.includes(index)
+                      ? String(index)
+                      : 'shared',
                     name,
                   })),
                 },
@@ -769,14 +773,17 @@ describe('film collections', () => {
         id: 'batch-source',
         checksum: 'fixture',
         status: 'success',
-        mediaItemId: 'batch-film-503',
+        mediaItemId: 'batch-film-2003',
         provider: 'legacy-record',
         payload: {
           collections: sourceNames.map((name) => ({ id: 'legacy', name })),
         },
       })
+      logQuery.mockClear()
       const listed = await listFilmCollections()
       expect(listed).toHaveLength(100)
+      // Directory, source labels, two member batches and one payload page.
+      expect(logQuery.mock.calls.length).toBeLessThanOrEqual(5)
       const lastPage = await listFilmCollectionBrowsePage(
         browseQuery({ page: 2 }),
       )
@@ -810,27 +817,48 @@ describe('film collections', () => {
         }),
       )
       expect(byCount.items.map((row) => row.id)).toEqual(['batch-collection-1'])
+      const { listPlaylistBrowsePage, countPlaylists } =
+        await import('@/services/playlist-directory')
+      const directory = PlaylistBrowseQuerySchema.parse({
+        library: 'films',
+        includeCollections: 'true',
+        includeSources: 'true',
+        ids: ['batch-collection-0', 'batch-collection-1'],
+        sortBy: 'name',
+        direction: 'asc',
+      })
+      logQuery.mockClear()
+      const page = await listPlaylistBrowsePage(directory)
+      expect(logQuery.mock.calls.length).toBeLessThanOrEqual(5)
+      expect(page.items.map((row) => row.name)).toEqual(sourceNames)
+      expect(page).not.toHaveProperty('totalCount')
+      expect(await countPlaylists(directory)).toEqual({ totalCount: 2 })
       const expected = [
+        'https://example.test/collections/shared',
+        ...boundaryMembers.map(
+          (index) => `https://example.test/collections/${index}`,
+        ),
         'https://example.test/collections/legacy',
         'https://example.test/collections/saved',
-        'https://example.test/collections/shared',
         'https://example.test/second/second',
       ]
       for (const id of ['batch-collection-0', 'batch-collection-1']) {
         expect(
+          page.items
+            .find((row) => row.id === id)
+            ?.collection?.sourceLinks.map((link) => link.url),
+        ).toEqual(expected)
+        expect(
           listed
             .find((row) => row.id === id)
-            ?.sourceLinks.map((link) => link.url)
-            .sort(),
+            ?.sourceLinks.map((link) => link.url),
         ).toEqual(expected)
         const detail = await getFilmCollection(
           id,
           FilmCollectionQuerySchema.parse({ size: 1 }),
         )
-        expect(detail.sourceLinks.map((link) => link.url).sort()).toEqual(
-          expected,
-        )
-        expect(detail.items.totalCount).toBe(505)
+        expect(detail.sourceLinks.map((link) => link.url)).toEqual(expected)
+        expect(detail.items.totalCount).toBe(2_005)
       }
       expect(
         listed.find((row) => row.id === 'batch-collection-104')?.sourceLinks,
