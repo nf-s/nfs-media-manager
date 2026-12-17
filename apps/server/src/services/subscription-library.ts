@@ -59,7 +59,6 @@ import { lotRadioAbout, lotRadioTracklistText } from '@/lib/mix-description'
 import { ServerError } from '@/lib/error'
 import { catalogScopeCondition } from './catalog-scope'
 import { inLibraryPlaylist } from './library-playlist-entries'
-import { playlistFolderFilterMembers } from './playlist-folder-members'
 import { inheritedMixTags, mixPageMetadata } from './mix-library-metadata'
 import { storedMixEpisodeMetadata } from './stored-mix-episode-metadata'
 import { matchingTagNames } from './music-tags'
@@ -592,6 +591,14 @@ async function prepareSubscriptionBrowseSearch(
   sourceId = query.sourceId,
   folderPath?: readonly string[],
 ) {
+  if (
+    !query.filters.some(({ field }) => field === PLAYLIST_FOLDER_FILTER_FIELD)
+  )
+    return subscriptionBrowseSearch(query, sourceId)
+  // Folder membership imports tracks, which loads the job runner. Keep it
+  // out of subscription sync initialization, like loadTracks below.
+  const { playlistFolderFilterMembers } =
+    await import('./playlist-folder-members')
   return subscriptionBrowseSearch(
     query,
     sourceId,
