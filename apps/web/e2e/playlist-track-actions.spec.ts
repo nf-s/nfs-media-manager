@@ -57,7 +57,9 @@ for (const [playlist, tableName] of [
       name: 'Add 3 tracks to a playlist',
       exact: true,
     })
-    const search = add.getByRole('searchbox', { name: 'Find a playlist' })
+    const search = add.getByRole('searchbox', {
+      name: 'Find a playlist or folder',
+    })
     await expect(search).toBeVisible()
     await search.press('Escape')
     await expect(add).toBeHidden()

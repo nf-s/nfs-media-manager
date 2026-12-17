@@ -19,6 +19,7 @@ import type { DeviceRead } from './read'
 export const libraryPlaylistListQueryKeys: QueryKeys<LibraryPlaylistListQuery> =
   {
     library: 'served',
+    searchFolders: 'api',
     type: 'served',
     q: 'served',
     page: 'served',

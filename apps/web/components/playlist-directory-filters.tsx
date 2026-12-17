@@ -66,6 +66,7 @@ const dayFields = new Set<keyof PlaylistColumnRanges>([
 export function usePlaylistDirectoryFilters(
   host: BrowseHost,
   library: LibraryPlaylistLibrary,
+  collectionsOnly = false,
 ) {
   const notation = useKeyNotation()
   const { apiBaseUrl } = useConfig()
@@ -85,18 +86,20 @@ export function usePlaylistDirectoryFilters(
   })
   const typeOptions = PlaylistDirectoryTypeSchema.options
     .filter((type) =>
-      type === 'series' ? album : type !== 'collection' || collections,
+      collectionsOnly
+        ? type === 'collection' || (album && type === 'series')
+        : type === 'playlist' || type === 'smart',
     )
     .map((value) => ({ value, label: playlistTypeLabels[value] }))
   const sourceOptions = [
-    { value: 'library', label: 'Library' },
-    ...(listsImportedPlaylists(library)
+    ...(!collectionsOnly ? [{ value: 'library', label: 'Library' }] : []),
+    ...(!collectionsOnly && listsImportedPlaylists(library)
       ? PlaylistSourceSchema.options.map((value) => ({
           value,
           label: sourceLabel(value),
         }))
       : []),
-    ...(collections
+    ...(collectionsOnly && collections
       ? (options.data?.sources ?? collectionSourcesByMedia[mediaType]).map(
           ({ id, label }) => ({ value: id, label }),
         )

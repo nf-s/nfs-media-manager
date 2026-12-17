@@ -49,11 +49,16 @@ export function useLibraryPlaylistActions() {
       await refresh(playlist.id)
     },
     /** New playlist on the Playlists page: an empty playlist in `library`. */
-    async create(library: LibraryPlaylistLibrary, name: string) {
+    async create(
+      library: LibraryPlaylistLibrary,
+      name: string,
+      folderId: string | null = null,
+    ) {
       const { playlist } = await createLibraryPlaylist(apiBaseUrl, {
         type: 'playlist',
         library,
         name,
+        ...(folderId ? { folderId } : {}),
       })
       await refresh(playlist.id)
       report({

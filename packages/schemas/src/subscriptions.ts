@@ -5,6 +5,7 @@ import {
   BrowsePageSliceSchema,
   BrowseRangesParamSchema,
   LIBRARY_PLAYLIST_FILTER_FIELD,
+  PLAYLIST_FOLDER_FILTER_FIELD,
   type BrowseField,
   type BrowseValues,
 } from './browse'
@@ -597,8 +598,11 @@ export const SubscriptionDaySchema = z
   .regex(/^\d{4}-\d{2}-\d{2}$/)
   .refine((value) => Number.isFinite(Date.parse(`${value}T00:00:00.000Z`)))
 
-const textField = (field: string) =>
+const playlistFilterField = (field: string) =>
   field === LIBRARY_PLAYLIST_FILTER_FIELD ||
+  field === PLAYLIST_FOLDER_FILTER_FIELD
+const textField = (field: string) =>
+  playlistFilterField(field) ||
   SubscriptionTextFieldSchema.safeParse(field).success
 const rangeField = (field: string) =>
   SubscriptionRangeFieldSchema.safeParse(field).success
@@ -636,7 +640,7 @@ export const SubscriptionItemQuerySchema = PaginationQuerySchema.extend({
    * JSON `BrowseFilter[]` over title, source, type, genre, watched (`Yes` or
    * `No`), for Subscriptions only live (`Live`, `Upcoming` or `Not live`) and,
    * for Mixes only, artist and hasRecording (`Yes` or `No`), and
-   * libraryPlaylist (a library playlist's ID) in both.
+   * libraryPlaylist and playlistFolder (by ID) in both.
    */
   filters: SubscriptionFiltersParamSchema,
   /**
@@ -653,7 +657,7 @@ export const SubscriptionItemQuerySchema = PaginationQuerySchema.extend({
 }).superRefine((query, context) => {
   for (const [index, filter] of query.filters.entries())
     if (
-      filter.field !== LIBRARY_PLAYLIST_FILTER_FIELD &&
+      !playlistFilterField(filter.field) &&
       !subscriptionLibraryHasTextFilter(query.library, filter.field)
     )
       context.addIssue({

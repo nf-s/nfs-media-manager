@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import {
   LIBRARY_PLAYLIST_FILTER_FIELD,
+  PLAYLIST_FOLDER_FILTER_FIELD,
   type BrowseField,
   type BrowseFilter,
   type BrowseRange,
@@ -123,6 +124,8 @@ export function checkFields<Context>(
   )
     unsupported('unknown-field')
   for (const filter of query.filters) {
+    if (filter.field === PLAYLIST_FOLDER_FILTER_FIELD)
+      unsupported('playlist-folder')
     if (isLibraryPlaylistFilter(table, filter)) continue
     if (byKey.get(filter.field)?.type !== 'text') unsupported('invalid-query')
     if (!Object.hasOwn(table.filters, filter.field))

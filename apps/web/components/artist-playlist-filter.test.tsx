@@ -54,11 +54,9 @@ function render(
   client.setQueryData(['playlists', 'artist-filter-count', ''], {
     totalCount: 1000,
   })
-  client.setQueryData(['playlists', 'artist-filter', '', 1], {
-    page: 1,
-    size: 25,
-    hasMore: true,
-    items: [playlist],
+  client.setQueryData(['playlists', 'folder-picker', 'tracks', '', false], {
+    pageParams: [1],
+    pages: [{ page: 1, size: 25, hasMore: true, items: [playlist] }],
   })
   for (const [key, value] of cache) client.setQueryData(key, value)
   try {
@@ -96,8 +94,8 @@ test('playlist filter uses a searchable bounded viewport and marks the selected 
   assert.match(html, /aria-label="Remove playlist filter: Synthetic mix"/)
   assert.match(html, /type="checkbox" class="ds-check" checked=""/)
   assert.match(html, /1,000 playlists/)
-  assert.match(html, /aria-setsize="1000"/)
-  assert.ok((html.match(/<li/g) ?? []).length < 100)
+  assert.match(html, />Load more playlists<\/button>/)
+  assert.equal((html.match(/type="checkbox"/g) ?? []).length, 1)
   assert.doesNotMatch(html, /Select all|Import playlists|Add to playlist/)
 })
 

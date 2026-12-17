@@ -65,7 +65,19 @@ import {
   useTableColumns,
   type TableColumn,
 } from './secondary-table'
-import { ConfirmAction } from './confirm-action'
+import {
+  PlaylistImportButton,
+  ImportedPlaylistLocation,
+} from './playlist-folder-actions'
+import {
+  playlistFolderPath,
+  playlistParent,
+  usePlaylistFolders,
+  playlistHierarchyGroups,
+  PlaylistFolderDisclosure,
+} from './playlist-folders'
+import type { PlaylistFolderTree } from '@repo/schemas/playlist-folders'
+import { Folder } from 'lucide-react'
 import { sortTableRows } from '@/utils/secondary-table'
 import { MediaThumb } from './media-artwork'
 import { errorMessage } from './lastfm-sync'
@@ -214,12 +226,22 @@ export function filterImportPlaylists(
   search: string,
   status: readonly ImportPlaylistFilter[],
   owners: readonly string[] = [],
+  tree?: PlaylistFolderTree,
 ): SpotifyPlaylist[] {
   const term = search.trim().toLocaleLowerCase()
   return playlists.filter((playlist) => {
     if (
       term &&
-      ![playlist.name, playlist.ownerName]
+      ![
+        playlist.name,
+        playlist.ownerName,
+        playlist.stored && tree
+          ? playlistFolderPath(
+              tree,
+              playlistParent(tree, 'imported', playlist.stored.playlistId),
+            )
+          : '',
+      ]
         .join(' ')
         .toLocaleLowerCase()
         .includes(term)
@@ -446,10 +468,42 @@ function selectable(playlist: SpotifyPlaylist) {
   )
 }
 
+export function importPlaylistRows(
+  visible: SpotifyPlaylist[],
+  tree: PlaylistFolderTree | undefined,
+  collapsed: ReadonlySet<string>,
+) {
+  const { groups, totals } = playlistHierarchyGroups(
+    tree,
+    visible.map((playlist) => ({
+      playlist,
+      playlistId: playlist.stored?.playlistId ?? '',
+      origin: 'imported',
+    })),
+  )
+  type Row =
+    | { depth: number; folder: PlaylistFolderTree['folders'][number] }
+    | { depth: number; playlist: SpotifyPlaylist }
+  const rows: Row[] = []
+  function branch(parent: string | null, depth: number) {
+    for (const folder of tree?.folders ?? []) {
+      if (folder.parentId !== parent || !totals.has(folder.id)) continue
+      rows.push({ depth, folder })
+      if (!collapsed.has(folder.id)) branch(folder.id, depth + 1)
+    }
+    for (const { playlist } of groups.get(parent) ?? [])
+      rows.push({ depth, playlist })
+  }
+  branch(null, 0)
+  return rows
+}
+
 export default function SpotifyPlaylistImport() {
   const { apiBaseUrl, appUrl } = useConfig()
   const client = useQueryClient()
   const trackLibrary = useLibraryView() === 'track'
+  const folderTree = usePlaylistFolders(trackLibrary ? 'tracks' : 'albums').data
+  const [collapsed, setCollapsed] = useState(new Set<string>())
   const outcome = useSearchParams().get('spotify')
   const [search, setSearch] = useState('')
   const [importStatus, setImportStatus] = useState<ImportPlaylistFilter[]>([])
@@ -593,6 +647,7 @@ export default function SpotifyPlaylistImport() {
     search,
     importStatus,
     owners,
+    folderTree,
   )
   const visible = sortTableRows(
     filtered,
@@ -799,15 +854,18 @@ export default function SpotifyPlaylistImport() {
             flush
             aside={
               liked !== undefined && (
-                <Button
+                <PlaylistImportButton
+                  pending={queue.isPending}
+                  description="Liked Songs"
                   disabled={
                     queue.isPending ||
                     playlistJobActive(liked.job) ||
                     (likedResult && importJobs?.active)
                   }
                   feedback={likedResult ? importFeedback : undefined}
-                  onClick={() =>
-                    queue.mutate({
+                  onImport={(destination) =>
+                    queue.mutateAsync({
+                      destination,
                       playlists: [],
                       batchId: crypto.randomUUID(),
                       likedSongs: true,
@@ -816,7 +874,7 @@ export default function SpotifyPlaylistImport() {
                   }
                 >
                   {liked.stored ? 'Import again' : 'Import'}
-                </Button>
+                </PlaylistImportButton>
               )
             }
           >
@@ -855,6 +913,14 @@ export default function SpotifyPlaylistImport() {
                       <Status state="never">Not imported</Status>
                     )}
                   </span>
+                )}
+                {liked.stored && (
+                  <ImportedPlaylistLocation
+                    playlist={{
+                      id: liked.stored.playlistId,
+                      name: 'Liked Songs',
+                    }}
+                  />
                 )}
                 {likedSummary?.sync.syncable && (
                   <span>
@@ -1025,165 +1091,210 @@ export default function SpotifyPlaylistImport() {
                       )}
                     </TableState>
                   )}
-                  {visible.map((playlist) => {
-                    const checked =
-                      selected.includes(playlist.spotifyId) &&
-                      selectable(playlist)
-                    const summary = playlist.stored?.summary
-                    return (
-                      <TableRow key={playlist.spotifyId} selected={checked}>
-                        {columns.visible('selection') && (
-                          <TableCell sticky={0}>
-                            <input
-                              type="checkbox"
-                              className="ds-check"
-                              aria-label={`Select ${playlist.name}`}
-                              checked={checked}
-                              disabled={
-                                queue.isPending || !selectable(playlist)
-                              }
-                              onChange={(event) =>
-                                setSelected(
-                                  event.target.checked
-                                    ? [...selected, playlist.spotifyId]
-                                    : selected.filter(
-                                        (id) => id !== playlist.spotifyId,
-                                      ),
-                                )
-                              }
-                            />
-                          </TableCell>
-                        )}
-                        {columns.visible('name') && (
-                          <TableCell sticky={CHECK_WIDTH} stickyEdge>
-                            <span className="ds-cell-id">
-                              <MediaThumb
-                                kind="playlist"
-                                src={playlist.artworkUrl}
+                  {importPlaylistRows(visible, folderTree, collapsed).map(
+                    (row) => {
+                      if ('folder' in row) {
+                        const { folder } = row
+                        return (
+                          <TableRow
+                            key={'folder:' + folder.id}
+                            group
+                            depth={row.depth}
+                          >
+                            <TableCell colSpan={columns.count}>
+                              <span className="ds-cell-id">
+                                <PlaylistFolderDisclosure
+                                  name={folder.name}
+                                  expanded={!collapsed.has(folder.id)}
+                                  onToggle={() =>
+                                    setCollapsed((previous) => {
+                                      const next = new Set(previous)
+                                      if (next.has(folder.id))
+                                        next.delete(folder.id)
+                                      else next.add(folder.id)
+                                      return next
+                                    })
+                                  }
+                                />
+                                <Folder className="ds-i" aria-hidden />
+                                {folder.name}
+                              </span>
+                            </TableCell>
+                          </TableRow>
+                        )
+                      }
+                      const { playlist } = row
+                      const checked =
+                        selected.includes(playlist.spotifyId) &&
+                        selectable(playlist)
+                      const summary = playlist.stored?.summary
+                      return (
+                        <TableRow
+                          key={playlist.spotifyId}
+                          selected={checked}
+                          depth={row.depth}
+                        >
+                          {columns.visible('selection') && (
+                            <TableCell sticky={0}>
+                              <input
+                                type="checkbox"
+                                className="ds-check"
+                                aria-label={`Select ${playlist.name}`}
+                                checked={checked}
+                                disabled={
+                                  queue.isPending || !selectable(playlist)
+                                }
+                                onChange={(event) =>
+                                  setSelected(
+                                    event.target.checked
+                                      ? [...selected, playlist.spotifyId]
+                                      : selected.filter(
+                                          (id) => id !== playlist.spotifyId,
+                                        ),
+                                  )
+                                }
                               />
-                              <SecondaryCell text={playlist.name}>
-                                {playlist.stored?.playlistId ||
-                                playlist.catalogId ? (
-                                  <DetailLink
-                                    className="ds-cell-title"
-                                    kind={
-                                      playlist.requiresPublicSource &&
-                                      !playlist.stored
-                                        ? 'public-playlist'
-                                        : 'playlist'
-                                    }
-                                    id={
-                                      playlist.stored?.playlistId ??
-                                      playlist.catalogId ??
-                                      ''
-                                    }
-                                  >
-                                    {playlist.name}
-                                  </DetailLink>
-                                ) : (
-                                  playlist.name
-                                )}
+                            </TableCell>
+                          )}
+                          {columns.visible('name') && (
+                            <TableCell sticky={CHECK_WIDTH} stickyEdge>
+                              <span className="ds-cell-id">
+                                <MediaThumb
+                                  kind="playlist"
+                                  src={playlist.artworkUrl}
+                                />
+                                <SecondaryCell text={playlist.name}>
+                                  {playlist.stored?.playlistId ||
+                                  playlist.catalogId ? (
+                                    <DetailLink
+                                      className="ds-cell-title"
+                                      kind={
+                                        playlist.requiresPublicSource &&
+                                        !playlist.stored
+                                          ? 'public-playlist'
+                                          : 'playlist'
+                                      }
+                                      id={
+                                        playlist.stored?.playlistId ??
+                                        playlist.catalogId ??
+                                        ''
+                                      }
+                                    >
+                                      {playlist.name}
+                                    </DetailLink>
+                                  ) : (
+                                    playlist.name
+                                  )}
+                                </SecondaryCell>
+                              </span>
+                            </TableCell>
+                          )}
+                          {columns.visible('owner') && (
+                            <TableCell>
+                              <SecondaryCell>
+                                {playlist.ownerName ?? EMPTY_VALUE}
                               </SecondaryCell>
-                            </span>
-                          </TableCell>
-                        )}
-                        {columns.visible('owner') && (
-                          <TableCell>
-                            <SecondaryCell>
-                              {playlist.ownerName ?? EMPTY_VALUE}
-                            </SecondaryCell>
-                          </TableCell>
-                        )}
-                        {columns.visible('tracks') && (
-                          <TableCell align="end">
-                            {formatCount(playlist.trackTotal)}
-                          </TableCell>
-                        )}
-                        {columns.visible('status') && (
-                          <TableCell>
-                            <ImportState playlist={playlist} />
-                          </TableCell>
-                        )}
-                        {columns.visible('schedule') && (
-                          <TableCell>
-                            <ScheduleCell summary={summary} />
-                          </TableCell>
-                        )}
-                        {columns.visible('checked') && (
-                          <TableCell>
-                            <DateCell value={summary?.sync.lastCheckedAt} />
-                          </TableCell>
-                        )}
-                        {columns.visible('added') && (
-                          <TableCell title="When the playlist was added to this library. Spotify does not provide the date a playlist was saved.">
-                            <DateCell value={summary?.createdAt} />
-                          </TableCell>
-                        )}
-                        {columns.visible('imported') && (
-                          <TableCell>
-                            <DateCell value={playlist.stored?.importedAt} />
-                          </TableCell>
-                        )}
-                        {columns.visible('storedTracks') && (
-                          <TableCell align="end">
-                            {playlist.stored
-                              ? formatCount(playlist.stored.trackCount)
-                              : EMPTY_VALUE}
-                          </TableCell>
-                        )}
-                        {columns.visible('linkedTracks') && (
-                          <TableCell align="end">
-                            {summary
-                              ? formatCount(summary.linkedTrackCount)
-                              : EMPTY_VALUE}
-                          </TableCell>
-                        )}
-                        {columns.visible('albums') && (
-                          <TableCell align="end">
-                            {summary
-                              ? formatCount(summary.albumCount)
-                              : EMPTY_VALUE}
-                          </TableCell>
-                        )}
-                        {columns.visible('duration') && (
-                          <TableCell align="end">
-                            {summary
-                              ? formatRuntime(summary.durationSec / 60)
-                              : EMPTY_VALUE}
-                          </TableCell>
-                        )}
-                        {columns.visible('current') && (
-                          <TableCell>
-                            {playlist.stored
-                              ? playlist.current
+                            </TableCell>
+                          )}
+                          {columns.visible('tracks') && (
+                            <TableCell align="end">
+                              {formatCount(playlist.trackTotal)}
+                            </TableCell>
+                          )}
+                          {columns.visible('status') && (
+                            <TableCell>
+                              <ImportState playlist={playlist} />
+                              {playlist.stored && (
+                                <ImportedPlaylistLocation
+                                  playlist={{
+                                    id: playlist.stored.playlistId,
+                                    name: playlist.name,
+                                  }}
+                                />
+                              )}
+                            </TableCell>
+                          )}
+                          {columns.visible('schedule') && (
+                            <TableCell>
+                              <ScheduleCell summary={summary} />
+                            </TableCell>
+                          )}
+                          {columns.visible('checked') && (
+                            <TableCell>
+                              <DateCell value={summary?.sync.lastCheckedAt} />
+                            </TableCell>
+                          )}
+                          {columns.visible('added') && (
+                            <TableCell title="When the playlist was added to this library. Spotify does not provide the date a playlist was saved.">
+                              <DateCell value={summary?.createdAt} />
+                            </TableCell>
+                          )}
+                          {columns.visible('imported') && (
+                            <TableCell>
+                              <DateCell value={playlist.stored?.importedAt} />
+                            </TableCell>
+                          )}
+                          {columns.visible('storedTracks') && (
+                            <TableCell align="end">
+                              {playlist.stored
+                                ? formatCount(playlist.stored.trackCount)
+                                : EMPTY_VALUE}
+                            </TableCell>
+                          )}
+                          {columns.visible('linkedTracks') && (
+                            <TableCell align="end">
+                              {summary
+                                ? formatCount(summary.linkedTrackCount)
+                                : EMPTY_VALUE}
+                            </TableCell>
+                          )}
+                          {columns.visible('albums') && (
+                            <TableCell align="end">
+                              {summary
+                                ? formatCount(summary.albumCount)
+                                : EMPTY_VALUE}
+                            </TableCell>
+                          )}
+                          {columns.visible('duration') && (
+                            <TableCell align="end">
+                              {summary
+                                ? formatRuntime(summary.durationSec / 60)
+                                : EMPTY_VALUE}
+                            </TableCell>
+                          )}
+                          {columns.visible('current') && (
+                            <TableCell>
+                              {playlist.stored
+                                ? playlist.current
+                                  ? 'Yes'
+                                  : 'No'
+                                : EMPTY_VALUE}
+                            </TableCell>
+                          )}
+                          {columns.visible('importable') && (
+                            <TableCell>
+                              {playlist.importable &&
+                              cannotImportReason(playlist) === null
                                 ? 'Yes'
-                                : 'No'
-                              : EMPTY_VALUE}
-                          </TableCell>
-                        )}
-                        {columns.visible('importable') && (
-                          <TableCell>
-                            {playlist.importable &&
-                            cannotImportReason(playlist) === null
-                              ? 'Yes'
-                              : 'No'}
-                          </TableCell>
-                        )}
-                        {columns.visible('nextSync') && (
-                          <TableCell>
-                            {formatDateTime(summary?.sync.nextScheduledAt)}
-                          </TableCell>
-                        )}
-                        {columns.visible('description') && (
-                          <TableCell>
-                            <SecondaryCell>
-                              {summary?.description ?? EMPTY_VALUE}
-                            </SecondaryCell>
-                          </TableCell>
-                        )}
-                      </TableRow>
-                    )
-                  })}
+                                : 'No'}
+                            </TableCell>
+                          )}
+                          {columns.visible('nextSync') && (
+                            <TableCell>
+                              {formatDateTime(summary?.sync.nextScheduledAt)}
+                            </TableCell>
+                          )}
+                          {columns.visible('description') && (
+                            <TableCell>
+                              <SecondaryCell>
+                                {summary?.description ?? EMPTY_VALUE}
+                              </SecondaryCell>
+                            </TableCell>
+                          )}
+                        </TableRow>
+                      )
+                    },
+                  )}
                 </TableBody>
               </table>
             </SecondaryTableScroll>
@@ -1195,12 +1306,15 @@ export default function SpotifyPlaylistImport() {
                 <span role="alert">Import up to 100 playlists at a time.</span>
               )}
               <span className="ds-actions ds-toolbar-end">
-                <ConfirmAction
-                  variant="primary"
-                  confirm={broad}
-                  question={`Import ${formatItemCount(targets.length, PLAYLISTS)}?`}
-                  details="Each playlist is read from Spotify and its tracks are imported."
-                  confirmLabel="Import"
+                <PlaylistImportButton
+                  pending={queue.isPending}
+                  primary
+                  description={
+                    <p>
+                      Import {formatItemCount(targets.length, PLAYLISTS)}? Each
+                      playlist is read from Spotify and its tracks are imported.
+                    </p>
+                  }
                   disabled={
                     queue.isPending ||
                     (!likedResult && importJobs?.active) ||
@@ -1213,8 +1327,9 @@ export default function SpotifyPlaylistImport() {
                       ? importFeedback
                       : undefined
                   }
-                  onConfirm={() =>
-                    queue.mutate({
+                  onImport={(destination) =>
+                    queue.mutateAsync({
+                      destination,
                       playlists: targets.map(({ spotifyId, name }) => ({
                         spotifyId,
                         name,
@@ -1226,7 +1341,7 @@ export default function SpotifyPlaylistImport() {
                   }
                 >
                   Import selected
-                </ConfirmAction>
+                </PlaylistImportButton>
               </span>
             </SecondaryTableSelectionBar>
             {!likedResult && (result || queueError) && (

@@ -2690,6 +2690,11 @@
             title: 'Picker and name popover',
             body:
               g.sub('Add to playlist: the list, a new playlist, duplicates') +
+              g.spec(
+                `<div class="ds-playlist-tree" style="--ds-folder-levels:2"><div class="ds-playlist-line">${btn('', { icon: 'chevD', variant: 'ghost', size: 'xs', aria: 'Collapse Favourites' })}${D.icon('folder')}Favourites</div><div class="ds-playlist-branch"><div class="ds-playlist-line">${btn('', { icon: 'chevD', variant: 'ghost', size: 'xs', aria: 'Collapse Weekends' })}${D.icon('folder')}Weekends</div><div class="ds-playlist-branch"><div class="ds-playlist-leaf"><button type="button" class="ds-menu-item">${D.icon('listMusic')}After hours</button></div></div></div></div>`,
+                { flush: true },
+              ) +
+              '<p><code>PlaylistTree</code> nests choices under their folders. <code>PlaylistFolderDisclosure</code> expands on mouse hover after 420 ms and toggles on tap or keyboard activation. In a destination form the folder label selects its radio button independently. Keep the selected path visible when an ancestor closes. Use the same branches for playlist choices and evidence.</p>' +
               `<div class="g-cols">${g.spec(
                 D.popDialog(
                   'Add 40 tracks to a playlist',

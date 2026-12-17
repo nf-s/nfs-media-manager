@@ -15,6 +15,7 @@ import {
   BrowseFacetQuerySchema,
   browseFilterFieldLabel,
   LIBRARY_PLAYLIST_FILTER_FIELD,
+  PLAYLIST_FOLDER_FILTER_FIELD,
   compareBrowseFacets,
   formatTagLevelsParam,
   isTagPresenceField,
@@ -81,6 +82,7 @@ import {
   visibleSubtagCounts,
 } from './tag-hierarchy'
 import { inLibraryPlaylist } from './library-playlist-entries'
+import { playlistFolderFilterMembers } from './playlist-folder-members'
 import {
   ratingsBrowseMembership,
   ratingsBrowseResults,
@@ -326,6 +328,7 @@ function listeningHistogramCounts(edges: readonly number[], rows: unknown) {
 
 export type BrowseQueryOptions = {
   conditions?: SQL[]
+  folderPath?: readonly string[]
   listeningHistogram?: boolean
   sort?: { field: BrowseField; expression: SQL; missingFirst?: boolean }
   includeLastfmSourceRows?: boolean
@@ -551,14 +554,15 @@ function browseFieldConditions(
   const conditions: SQL[] = []
   const any: SQL[] = []
   for (const filter of filters) {
+    const extra = extraMatch?.(filter)
     if (
       filter.field !== LIBRARY_PLAYLIST_FILTER_FIELD &&
+      !(filter.field === PLAYLIST_FOLDER_FILTER_FIELD && extra) &&
       fields.get(filter.field)?.type !== 'text'
     )
       throw new ServerError({ statusCode: 422, message: 'Unknown text filter' })
     const match =
-      extraMatch?.(filter) ??
-      matchesValue(filter.field, filter.value, mediaType, tagLevels)
+      extra ?? matchesValue(filter.field, filter.value, mediaType, tagLevels)
     if (filter.mode === 'exclude') conditions.push(sql`not (${match})`)
     else if (filter.mode === 'required') conditions.push(match)
     else any.push(match)
@@ -1522,6 +1526,14 @@ function groupedTrackBrowse(
     )
   }
   const listeningSort = listening?.sort
+  function shownItems() {
+    const limit = query.limitResults
+    if (limit === undefined)
+      return sql`${grouped} select g.id from recording_stats g
+        ${groupListening} ${groupPredicate}`
+    return sql`${grouped} select g.id ${groupRows(limit)}
+      order by ${ordering(rowSort)} limit ${limit}`
+  }
 
   return {
     offset,
@@ -1533,6 +1545,7 @@ function groupedTrackBrowse(
     readPage,
     readPositions,
     readVersions,
+    shownItems,
     refreshStoredOrder: useStoredOrder
       ? async (source: RecordingOrderMaintenanceSource) =>
           (await refreshRecordingBrowseOrder(
@@ -1722,6 +1735,11 @@ async function baseBrowseQueries(
   }
   conditions.push(...(options.conditions ?? []))
   const filters = [...query.filters]
+  const folderMembers = await playlistFolderFilterMembers(
+    playlistLibraries[mediaType],
+    filters,
+    options.folderPath,
+  )
   const tagLevels = 'tagLevels' in query ? query.tagLevels : undefined
   if ('tag' in query && query.tag)
     filters.push({ field: 'genre', value: query.tag, mode: 'required' })
@@ -1766,6 +1784,10 @@ async function baseBrowseQueries(
       ? storedBrowseSearchMatch(stored, search, sql`${mediaItem.id}`)
       : sql`${mediaItem.id} in (${browseTextSearchIds(mediaType, fields, search, sharedArtistTags)})`,
   )
+  const folderSubject =
+    mediaType === 'track' && sortField.key !== 'title'
+      ? sql`${libraryTrack.mediaItemId}`
+      : sql`${mediaItem.id}`
   const fieldConditions = (
     extraMatch?: (filter: BrowseFilter) => SQL | undefined,
   ) =>
@@ -1774,7 +1796,14 @@ async function baseBrowseQueries(
       filters,
       filterRanges,
       byKey,
-      extraMatch,
+      (filter) => {
+        if (filter.field === PLAYLIST_FOLDER_FILTER_FIELD) {
+          const members = folderMembers.get(filter.value)
+          if (members)
+            return sql`coalesce(${folderSubject} in (${members}), false)`
+        }
+        return extraMatch?.(filter)
+      },
       tagLevels,
     )
   const whereWithFilters = (
@@ -2251,6 +2280,7 @@ async function baseBrowseQueries(
           chip.field === 'albumTag' ||
           chip.field === 'provider' ||
           chip.field === LIBRARY_PLAYLIST_FILTER_FIELD ||
+          chip.field === PLAYLIST_FOLDER_FILTER_FIELD ||
           (chip.field === 'artistTag' && chip.mode !== 'exclude'),
       )
     const firstArtistTagWhere = firstArtistTagPage
@@ -2429,7 +2459,15 @@ type BrowseQuery = AlbumQuery | FilmQuery | TrackQuery
 export async function ratingsBrowseExpressions(
   library: 'album' | 'film',
   params: Record<string, string>,
-  { scopeOnly = false, sort = false } = {},
+  {
+    scopeOnly = false,
+    sort = false,
+    folderPath,
+  }: {
+    scopeOnly?: boolean
+    sort?: boolean
+    folderPath?: readonly string[]
+  } = {},
 ): Promise<{ reference: SQL; join: SQL; matches: SQL; sort: SQL }> {
   const schema = library === 'album' ? AlbumQuerySchema : FilmQuerySchema
   const parsed = schema.safeParse(params)
@@ -2457,14 +2495,18 @@ export async function ratingsBrowseExpressions(
   if (scopeOnly || (!sort && !filtered))
     return { reference, join: sql``, matches: sql`true`, sort: sql`null` }
 
-  const browse = await browseQueries(library, {
-    ...query,
-    sortBy: sort ? query.sortBy : 'title',
-    listeningSort:
-      sort && query.sortBy === 'listeningScrobbles'
-        ? query.listeningSort
-        : undefined,
-  })
+  const browse = await browseQueries(
+    library,
+    {
+      ...query,
+      sortBy: sort ? query.sortBy : 'title',
+      listeningSort:
+        sort && query.sortBy === 'listeningScrobbles'
+          ? query.listeningSort
+          : undefined,
+    },
+    { folderPath },
+  )
   if ('ratingsExpressions' in browse)
     return { reference, ...browse.ratingsExpressions(sort) }
   throw new ServerError({ message: 'Invalid Ratings Browse library.' })
@@ -2817,11 +2859,23 @@ export async function queryBrowseShownItems(
       ? { conditions: [sql`${mediaItem.id} in (${membership})`] }
       : undefined,
   )
-  if (!('shownItems' in browse))
+  if (!('ratingsExpressions' in browse))
     throw new ServerError({
       statusCode: 422,
       message: 'Tags of grouped recordings are not counted',
     })
+  return sql`select shown_items.id from (${browse.shownItems()}) shown_items`
+}
+
+/** IDs the saved view gives the folder, including grouped recordings and any result cap. */
+export async function queryBrowsePlaylistViewItems(
+  mediaType: MediaType,
+  query: BrowseQuery,
+  folderPath: readonly string[],
+): Promise<SQL> {
+  const ratings = ratingsRequest(mediaType, query)
+  if (ratings) return ratingsBrowseMembership(ratings, folderPath)
+  const browse = await browseQueries(mediaType, query, { folderPath })
   return sql`select shown_items.id from (${browse.shownItems()}) shown_items`
 }
 

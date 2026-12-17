@@ -22,6 +22,10 @@ import {
   type PlaylistDuplicatePolicy,
 } from '@repo/schemas/playlist-sync'
 import { ConfirmAction } from './confirm-action'
+import {
+  ImportedPlaylistLocation,
+  PlaylistImportButton,
+} from './playlist-folder-actions'
 import { dispatchJobCancellation } from '@/utils/job-bulk-actions'
 import {
   BulkCancelJobsResultSchema,
@@ -39,6 +43,7 @@ import {
   type PlaylistSummary,
   type PlaylistSyncSchedule,
   type SpotifyPlaylistImportInput,
+  type SpotifyPlaylistImportDestination,
 } from '@repo/schemas/tracks'
 import {
   DetailActionsSpacer,
@@ -961,10 +966,14 @@ function usePlaylistSyncJob(playlistId: string) {
       client.invalidateQueries({ queryKey: ['job-activity'] }),
     ])
   const queue = useMutation({
-    mutationFn: ({ path, body }: SyncRequest) =>
+    mutationFn: ({
+      path,
+      body,
+      destination,
+    }: SyncRequest & { destination?: SpotifyPlaylistImportDestination }) =>
       fetchApiData(apiBaseUrl, path, EnrichmentResultSchema, {
         method: 'POST',
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...body, destination }),
       }),
     onSettled: refresh,
   })
@@ -1214,26 +1223,49 @@ function PlaylistSyncPanel({
             name="Refresh playlist"
           />
         )}
-      <Button
-        type="button"
-        disabled={
-          !request || !eligible || Boolean(control?.writing) || syncBusy
-        }
-        feedback={syncFeedback}
-        aria-label={syncLabel}
-        title={
-          eligible || !control
-            ? undefined
-            : 'Select Social Fetch or Groundsocial to import.'
-        }
-        onClick={() => {
-          if (!request) return
-          priorJob.current = job?.jobId
-          queue.mutate(request)
-        }}
-      >
-        {syncLabel}
-      </Button>
+      {!imported ? (
+        <PlaylistImportButton
+          pending={queue.isPending}
+          title={
+            eligible || !control
+              ? undefined
+              : 'Select Social Fetch or Groundsocial to import.'
+          }
+          disabled={
+            !request || !eligible || Boolean(control?.writing) || syncBusy
+          }
+          feedback={syncFeedback}
+          description={playlist.name}
+          onImport={async (destination) => {
+            if (!request) return
+            priorJob.current = job?.jobId
+            await queue.mutateAsync({ ...request, destination })
+          }}
+        >
+          Import playlist
+        </PlaylistImportButton>
+      ) : (
+        <Button
+          type="button"
+          disabled={
+            !request || !eligible || Boolean(control?.writing) || syncBusy
+          }
+          feedback={syncFeedback}
+          aria-label={syncLabel}
+          title={
+            eligible || !control
+              ? undefined
+              : 'Select Social Fetch or Groundsocial to import.'
+          }
+          onClick={() => {
+            if (!request) return
+            priorJob.current = job?.jobId
+            queue.mutate(request)
+          }}
+        >
+          {syncLabel}
+        </Button>
+      )}
       {job && active && !isPublic && (
         <ConfirmAction
           question="Stop the sync job?"
@@ -1556,6 +1588,9 @@ function PlaylistHeader({
         actions={
           <>
             {library.error}
+            {playlist.inLibrary !== false && (
+              <ImportedPlaylistLocation playlist={playlist} />
+            )}
             <DetailActionsSpacer />
             <DetailMore
               crumb={{ title: playlist.name }}

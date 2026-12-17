@@ -31,6 +31,7 @@ export function invalidatePlaylists(client: QueryClient) {
       [
         'playlist',
         'playlists',
+        'library-playlists',
         'tracks',
         'track',
         'albums',

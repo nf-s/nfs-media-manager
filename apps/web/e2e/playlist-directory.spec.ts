@@ -1,5 +1,11 @@
 import { expect, test, type Request } from '@playwright/test'
-import { urlFilters } from './preview'
+import { LibraryPlaylistCreatedSchema } from '@repo/schemas/library-playlists'
+import {
+  PlaylistFolderResultSchema,
+  type PlaylistFolderChange,
+} from '@repo/schemas/playlist-folders'
+import { z } from 'zod'
+import { apiOrigin, urlFilters, webOrigin } from './preview'
 
 test('playlist rows appear while the exact count is still loading', async ({
   page,
@@ -40,7 +46,7 @@ test('playlist rows appear while the exact count is still loading', async ({
 test('Albums playlist headers and Filters share a query that survives reload', async ({
   page,
 }) => {
-  // Keep the ordinary playlist inside the first virtual window alongside collections.
+  // Keep the ordinary playlist inside the first virtual window.
   await page.goto('/playlists?mediaType=album&sortBy=name&direction=desc')
   const table = page.getByRole('table', { name: 'Playlists' })
   const smart = table.getByRole('link', { name: 'Dream Pop, Newest First' })
@@ -166,11 +172,19 @@ for (const [scope, library, playlist] of [
   })
 }
 
-test('a saved series keeps its destination across the redirected Grid, List and Table views', async ({
+test('a saved series keeps its destination across the Collections & series views', async ({
   page,
 }) => {
-  await page.goto('/collections?mediaType=album&view=grid&libraryScope=all')
-  await expect(page).toHaveURL(/\/playlists\?/)
+  await page.goto('/playlists?mediaType=album&view=grid')
+  await expect(
+    page.getByRole('link', { name: 'Harbour Sessions Series' }),
+  ).toHaveCount(0)
+  await page.getByRole('link', { name: 'Collections & series' }).click()
+  await expect(page).toHaveURL(/\/playlists\?.*directory=collections/)
+  await expect(
+    page.getByRole('heading', { name: 'Collections & series' }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'Grid view', exact: true }).click()
   const link = page.getByRole('link', {
     name: 'Harbour Sessions Series',
     exact: true,
@@ -195,6 +209,112 @@ test('a saved series keeps its destination across the redirected Grid, List and 
   await expect(
     page.getByRole('tab', { name: 'Series', exact: true }),
   ).toBeVisible()
+})
+
+test('playlist folders expand inline across views and include collapsed playlists in matching selection', async ({
+  page,
+  isMobile,
+}, info) => {
+  const name = `Folder check ${info.project.name} ${Date.now()}`
+  const rootName = `${name} parent`
+  const folderName = `${name} nested`
+  const playlistName = `${name} playlist`
+  const collection = `${apiOrigin}/api/v1/library-playlists`
+  const headers = { Origin: webOrigin }
+  const folderIds: string[] = []
+  let playlistId: string | undefined
+  async function changeFolder(change: PlaylistFolderChange) {
+    const response = await page.request.post(`${collection}/folders`, {
+      data: { library: 'tracks', change },
+      headers,
+    })
+    expect(response.ok()).toBe(true)
+    return z
+      .object({ data: PlaylistFolderResultSchema })
+      .parse(await response.json()).data.tree
+  }
+  async function addFolder(name: string, parentId: string | null) {
+    const result = await changeFolder({ action: 'create', name, parentId })
+    const id = result.folders.find((folder) => folder.name === name)?.id
+    if (!id) throw new Error('Missing folder fixture')
+    folderIds.unshift(id)
+    return id
+  }
+  try {
+    const parentId = await addFolder(rootName, null)
+    const folderId = await addFolder(folderName, parentId)
+    const response = await page.request.post(collection, {
+      data: {
+        library: 'tracks',
+        type: 'playlist',
+        name: playlistName,
+        folderId,
+      },
+      headers,
+    })
+    expect(response.ok()).toBe(true)
+    playlistId = z
+      .object({ data: LibraryPlaylistCreatedSchema })
+      .parse(await response.json()).data.playlist.id
+    await page.goto('/playlists?mediaType=track&view=table')
+    const expandRoot = page.getByRole('button', {
+      name: `Expand ${rootName}`,
+      exact: true,
+    })
+    const expandChild = page.getByRole('button', {
+      name: `Expand ${folderName}`,
+      exact: true,
+    })
+    const collapseRoot = page.getByRole('button', {
+      name: `Collapse ${rootName}`,
+      exact: true,
+    })
+    const link = page.getByRole('link', { name: playlistName, exact: true })
+    await expect(expandRoot).toBeVisible()
+    await expect(link).toHaveCount(0)
+    await page
+      .getByRole('button', { name: 'Select all matching', exact: true })
+      .click()
+    if (isMobile) await expandRoot.tap()
+    else await expandRoot.hover()
+    await expect(expandChild).toBeVisible()
+    await expandChild.press('Enter')
+    await expect(link).toBeVisible()
+    await expect(
+      page.getByRole('checkbox', {
+        name: new RegExp(`Select row \\d+, ${playlistName}`),
+      }),
+    ).toBeChecked()
+    await collapseRoot.press('Enter')
+    await expect(link).toHaveCount(0)
+    if (!isMobile) {
+      // Keep the pointer over the arrow beyond its 420 ms hover delay.
+      await page.waitForTimeout(600)
+      await expect(expandRoot).toBeVisible()
+      await expect(link).toHaveCount(0)
+    }
+    for (const view of ['Grid', 'List']) {
+      await page
+        .getByRole('button', { name: `${view} view`, exact: true })
+        .click()
+      await expect(expandRoot).toBeVisible()
+      await expandRoot.press('Enter')
+      await expect(link).toBeVisible()
+      await collapseRoot.press('Enter')
+      await expect(link).toHaveCount(0)
+    }
+    await page.goto(`/playlists?mediaType=track&view=table&folder=${folderId}`)
+    await expect(link).toBeVisible()
+    await expect(
+      page.getByRole('link', {
+        name: `Browse tracks in ${rootName} / ${folderName}`,
+      }),
+    ).toBeVisible()
+  } finally {
+    if (playlistId)
+      await page.request.delete(`${collection}/${playlistId}`, { headers })
+    for (const id of folderIds) await changeFolder({ action: 'remove', id })
+  }
 })
 
 test('the Films playlist toolbar fits a 375px screen with collection filters', async ({

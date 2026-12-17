@@ -700,6 +700,8 @@ export const PlaylistSummarySchema = z.object({
    * playlist's count is included when the directory filters by it.
    */
   itemCount: z.number().int().nonnegative().nullable().optional(),
+  /** Zero-based position in the matching directory before folder grouping. */
+  directoryPosition: z.number().int().nonnegative().optional(),
 })
 export type PlaylistSummary = z.infer<typeof PlaylistSummarySchema>
 
@@ -780,6 +782,8 @@ export const PlaylistBrowseQuerySchema = PaginationQuerySchema.extend({
   savedView: PlaylistSavedViewFilterSchema.optional(),
   /** Only the directory, never the playlist picker or a provider import. */
   includeCollections: z.literal('true').optional(),
+  parentFolder: z.string().min(1).max(100).optional(),
+  playlistFolderLibrary: LibraryPlaylistLibrarySchema.optional(),
   includeSources: z.enum(['true', 'false']).optional(),
   collectionSources: CollectionBrowseFiltersSchema.shape.sources,
   seriesType: CollectionBrowseFiltersSchema.shape.seriesType,
@@ -1067,9 +1071,18 @@ export const SpotifyPlaylistImportsSchema = z.object({
   jobs: z.record(z.string(), SpotifyPlaylistImportJobSchema),
 })
 
+export const SpotifyPlaylistImportDestinationSchema = z.strictObject({
+  library: z.enum(['albums', 'tracks']),
+  folderId: z.string().trim().min(1).max(100),
+})
+export type SpotifyPlaylistImportDestination = z.infer<
+  typeof SpotifyPlaylistImportDestinationSchema
+>
+
 export const SpotifyPlaylistImportInputSchema = z
   .object({
     batchId: z.string().uuid().optional(),
+    destination: SpotifyPlaylistImportDestinationSchema.optional(),
     playlists: z
       .array(
         z

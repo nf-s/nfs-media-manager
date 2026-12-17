@@ -3,6 +3,7 @@ import { PgDialect } from 'drizzle-orm/pg-core'
 import { z } from 'zod'
 import {
   LIBRARY_PLAYLIST_FILTER_FIELD,
+  PLAYLIST_FOLDER_FILTER_FIELD,
   type BrowseFilter,
 } from '@repo/schemas/browse'
 import type { CatalogScopeQuery } from '@repo/schemas/catalog'
@@ -58,6 +59,7 @@ import { lotRadioAbout, lotRadioTracklistText } from '@/lib/mix-description'
 import { ServerError } from '@/lib/error'
 import { catalogScopeCondition } from './catalog-scope'
 import { inLibraryPlaylist } from './library-playlist-entries'
+import { playlistFolderFilterMembers } from './playlist-folder-members'
 import { inheritedMixTags, mixPageMetadata } from './mix-library-metadata'
 import { storedMixEpisodeMetadata } from './stored-mix-episode-metadata'
 import { matchingTagNames } from './music-tags'
@@ -373,6 +375,7 @@ async function subscriptionSearchQueries(search: SubscriptionItemSearch) {
   }
   return {
     members,
+    shownItems: sql`select i.id ${members}`,
     readPage,
     readIds,
     readSelection,
@@ -457,10 +460,18 @@ const textArrays: Partial<
  * mix's tags are music genres: a tag filter resolves merged names and matches
  * the visible tags beneath it in the album tag hierarchy, by normalized name.
  */
-function filterMatch(filter: BrowseFilter, library: SubscriptionLibrary) {
+function filterMatch(
+  filter: BrowseFilter,
+  library: SubscriptionLibrary,
+  folders: ReadonlyMap<string, SQL>,
+) {
   // PL-18: one hashed set of the playlist's items, as in the other libraries.
   if (filter.field === LIBRARY_PLAYLIST_FILTER_FIELD)
     return inLibraryPlaylist(library, filter.value, sql`i.id`)
+  if (filter.field === PLAYLIST_FOLDER_FILTER_FIELD) {
+    const members = folders.get(filter.value)
+    if (members) return sql`coalesce(i.id in (${members}), false)`
+  }
   const field = SubscriptionTextFieldSchema.safeParse(filter.field)
   if (!field.success || !subscriptionLibraryHasTextFilter(library, field.data))
     throw new ServerError({ statusCode: 422, message: 'Unknown text filter' })
@@ -537,13 +548,14 @@ function sortOrder(
 function subscriptionBrowseSearch(
   query: SubscriptionItemQuery,
   sourceId = query.sourceId,
+  folders: ReadonlyMap<string, SQL> = new Map(),
 ): SubscriptionItemSearch {
   const { library } = query
   const conditions =
     sourceId === undefined ? [] : [sql`i.source_id = ${sourceId}`]
   const any: SQL[] = []
   for (const filter of query.filters) {
-    const match = filterMatch(filter, library)
+    const match = filterMatch(filter, library, folders)
     if (filter.mode === 'exclude') conditions.push(sql`not (${match})`)
     else if (filter.mode === 'required') conditions.push(match)
     else any.push(match)
@@ -575,6 +587,18 @@ function subscriptionBrowseSearch(
   }
 }
 
+async function prepareSubscriptionBrowseSearch(
+  query: SubscriptionItemQuery,
+  sourceId = query.sourceId,
+  folderPath?: readonly string[],
+) {
+  return subscriptionBrowseSearch(
+    query,
+    sourceId,
+    await playlistFolderFilterMembers(query.library, query.filters, folderPath),
+  )
+}
+
 async function subscriptionItemPage(
   search: SubscriptionItemSearch,
 ): Promise<SubscriptionItemPage> {
@@ -593,7 +617,9 @@ export async function listSubscriptionItems(
   query: SubscriptionItemQuery,
   sourceId = query.sourceId,
 ): Promise<SubscriptionItemPage> {
-  return subscriptionItemPage(subscriptionBrowseSearch(query, sourceId))
+  return subscriptionItemPage(
+    await prepareSubscriptionBrowseSearch(query, sourceId),
+  )
 }
 
 /**
@@ -772,7 +798,7 @@ export async function listSubscriptionMatchDiagnostics(
 
 export async function listSubscriptionBrowsePage(query: SubscriptionItemQuery) {
   const { readPage } = await subscriptionSearchQueries(
-    subscriptionBrowseSearch(query),
+    await prepareSubscriptionBrowseSearch(query),
   )
   const rows = await readPage(query.size + 1)
   return {
@@ -789,9 +815,20 @@ export async function querySubscriptionSelectionIds(
   limit: number,
 ) {
   const { readIds } = await subscriptionSearchQueries(
-    subscriptionBrowseSearch({ ...query, page: 1, size: limit }),
+    await prepareSubscriptionBrowseSearch({ ...query, page: 1, size: limit }),
   )
   return readIds(limit)
+}
+
+/** The complete stored view membership. Subscriptions and Mixes have no result cap. */
+export async function querySubscriptionPlaylistViewItems(
+  query: SubscriptionItemQuery,
+  folderPath: readonly string[],
+) {
+  const { shownItems } = await subscriptionSearchQueries(
+    await prepareSubscriptionBrowseSearch(query, query.sourceId, folderPath),
+  )
+  return shownItems
 }
 
 export async function querySubscriptionBrowseSelectionRows(
@@ -799,7 +836,7 @@ export async function querySubscriptionBrowseSelectionRows(
   selection: BrowseSelectionPositions,
 ) {
   const { readSelection } = await subscriptionSearchQueries(
-    subscriptionBrowseSearch(query),
+    await prepareSubscriptionBrowseSearch(query),
   )
   return readSelection(selection)
 }
@@ -844,7 +881,7 @@ export async function countSubscriptionBrowseItems(
   query: SubscriptionItemQuery,
 ) {
   const { members, readCount } = await subscriptionSearchQueries(
-    subscriptionBrowseSearch(query),
+    await prepareSubscriptionBrowseSearch(query),
   )
   const totalCount =
     query.library === 'mixes' && query.eligibleOnly === 'true'

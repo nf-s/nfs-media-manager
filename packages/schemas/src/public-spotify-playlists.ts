@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { PlaylistProviderSchema } from './soundcharts'
+import { SpotifyPlaylistImportDestinationSchema } from './tracks'
 
 const playlistId = z.string().regex(/^[A-Za-z0-9]{22}$/)
 export const PUBLIC_SPOTIFY_SEARCH_TASK = 'public-spotify-playlist-search'
@@ -90,4 +91,5 @@ export const PublicSpotifyPlaylistAddressSchema = z.object({
 export const PublicSpotifyPlaylistImportInputSchema =
   PublicSpotifyPlaylistAddressSchema.extend({
     refresh: z.boolean().optional(),
+    destination: SpotifyPlaylistImportDestinationSchema.optional(),
   })

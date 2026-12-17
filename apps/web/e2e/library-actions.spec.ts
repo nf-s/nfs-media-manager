@@ -776,7 +776,9 @@ test('Add to playlist… from a Tracks Browse row adds an outside track to an ex
   const picker = page.getByRole('dialog', {
     name: new RegExp(`${title}.* to a playlist$`),
   })
-  await picker.getByRole('searchbox', { name: 'Find a playlist' }).fill(name)
+  await picker
+    .getByRole('searchbox', { name: 'Find a playlist or folder' })
+    .fill(name)
   const appended = page.waitForResponse(
     (response) =>
       response.url() === entriesUrl && response.request().method() === 'POST',

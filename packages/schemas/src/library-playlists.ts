@@ -233,6 +233,7 @@ export const LibraryPlaylistBatchParamsSchema = z.object({
 /** PL-10: one library's playlists for pickers. */
 export const LibraryPlaylistListQuerySchema = z.object({
   library: LibraryPlaylistLibrarySchema,
+  searchFolders: z.literal('true').optional(),
   type: LibraryPlaylistTypeSchema.optional(),
   q: z.string().trim().max(200).optional(),
   page: z.coerce.number().int().positive().default(1),
@@ -313,6 +314,7 @@ export const CreateLibraryPlaylistSchema = z
         type: z.literal('playlist'),
         library: LibraryPlaylistLibrarySchema,
         name: LibraryPlaylistNameSchema,
+        folderId: LibraryPlaylistIdSchema.nullish(),
         selection: LibraryPlaylistSelectionSchema.optional(),
       })
       .strict(),
@@ -321,6 +323,7 @@ export const CreateLibraryPlaylistSchema = z
         type: z.literal('smart'),
         library: LibraryPlaylistLibrarySchema,
         name: LibraryPlaylistNameSchema,
+        folderId: LibraryPlaylistIdSchema.nullish(),
         view: LibraryPlaylistViewSchema,
       })
       .strict(),

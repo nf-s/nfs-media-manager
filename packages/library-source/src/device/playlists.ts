@@ -160,6 +160,8 @@ export const playlistQueryKeys: QueryKeys<PlaylistBrowseQuery> = {
   discoverySourceScope: 'served',
   eligibleOnly: 'api',
   includeCollections: 'api',
+  parentFolder: 'api',
+  playlistFolderLibrary: 'api',
   includeSources: 'api',
   collectionSources: 'api',
   seriesType: 'api',

@@ -597,7 +597,7 @@ test('a range over items selected by Select these holds each item once', async (
     exact: true,
   })
   await expect(
-    dialog.getByRole('searchbox', { name: 'Find a playlist' }),
+    dialog.getByRole('searchbox', { name: 'Find a playlist or folder' }),
   ).toBeEnabled()
   await expect(dialog.getByText(/already selected in Browse/)).toHaveCount(0)
   expect(failures).toEqual([])

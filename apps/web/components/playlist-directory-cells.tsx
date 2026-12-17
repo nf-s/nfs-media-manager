@@ -3,7 +3,10 @@
 import { useQuery } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { Ellipsis, LayoutGrid, Pencil, Trash2 } from 'lucide-react'
-import { BrowseCountSchema } from '@repo/schemas/browse'
+import {
+  BrowseCountSchema,
+  PLAYLIST_FOLDER_FILTER_FIELD,
+} from '@repo/schemas/browse'
 import {
   LIBRARY_PLAYLIST_FILTER_FIELD,
   parseLibraryBrowseView,
@@ -25,6 +28,7 @@ import { describeSavedView } from '@/utils/saved-view-sentence'
 import { subscriptionLibraryParams } from '@/utils/subscriptions'
 import { ActionMenu, type DetailMenuItem } from './action-menu'
 import { useLibraryPlaylistNames } from './library-playlist-name'
+import { playlistFolderPath, usePlaylistFolders } from './playlist-folders'
 import { useConfig } from './providers'
 import { SecondaryCell } from './secondary-table'
 import { SourcePlayButton } from './source-play-button'
@@ -166,8 +170,25 @@ export function SavedViewCell({
   const playlistName = useLibraryPlaylistNames(
     view ? viewPlaylistIds(library, view) : [],
   )
+  const parsed = view && parseLibraryBrowseView(library, view)
+  const usesFolders = Boolean(
+    parsed &&
+    parsed.success &&
+    parsed.data.query.filters.some(
+      (filter) => filter.field === PLAYLIST_FOLDER_FILTER_FIELD,
+    ),
+  )
+  const folders = usePlaylistFolders(library, usesFolders).data
   if (!view) return <EmptyValue />
-  const text = describeSavedView({ library, view, playlistName })
+  const text = describeSavedView({
+    library,
+    view,
+    playlistName,
+    folderName: (id) =>
+      folders?.folders.some((folder) => folder.id === id)
+        ? playlistFolderPath(folders, id)
+        : null,
+  })
   return <SecondaryCell text={text}>{text}</SecondaryCell>
 }
 

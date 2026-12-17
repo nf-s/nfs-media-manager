@@ -115,6 +115,7 @@ import {
 import { AlbumInlinePlayButton, TilePlayControls } from './play-controls'
 import { usePlayback } from './playback-provider'
 import { PlaylistNamePopover } from './playlist-name-popover'
+import { PlaylistLocation } from './playlist-folder-actions'
 import { useConfig } from './providers'
 import { ReadButton } from './read-button'
 import {
@@ -521,6 +522,11 @@ function LibraryPlaylistHeader({
                 {filterItemsLabel(playlist.library)}
               </Link>
             </Button>
+            <PlaylistLocation
+              library={playlist.library}
+              playlist={playlist}
+              origin="library"
+            />
             <DetailActionsSpacer />
             <DetailMore
               crumb={{ title: playlist.name }}

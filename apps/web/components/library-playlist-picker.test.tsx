@@ -50,7 +50,7 @@ function buttons(html: string) {
   )
 }
 
-test('the list step is headed by what is added, with Find a playlist', () => {
+test('the list step is headed by what is added and searches playlists or folders', () => {
   const many = renderToStaticMarkup(
     <PickerListStep
       headingId="heading"
@@ -67,7 +67,7 @@ test('the list step is headed by what is added, with Find a playlist', () => {
   )
   assert.match(
     many,
-    /<input type="search" placeholder="Find a playlist" aria-label="Find a playlist"/,
+    /<input type="search" placeholder="Find a playlist or folder" aria-label="Find a playlist or folder"/,
   )
   const single = renderToStaticMarkup(
     <PickerListStep headingId="h" subject={one} search="" onSearch={unexpected}>
@@ -88,7 +88,7 @@ test('a playlist shows its count, or a tick and Already added for one item it ho
   assert.match(counted, /lucide-list-music/)
   assert.match(
     counted,
-    /<span class="ds-truncate">Late shift<\/span><span class="ds-muted">52 tracks<\/span>/,
+    /<span class="ds-truncate">Late shift<\/span><span class="ds-muted">Library · 52 tracks<\/span>/,
   )
   const added = renderToStaticMarkup(
     <PickerPlaylistRow

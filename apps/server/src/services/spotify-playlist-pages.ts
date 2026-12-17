@@ -20,6 +20,7 @@ import {
   SPOTIFY_PLAYLIST_IMPORT_TASK,
   SPOTIFY_PLAYLIST_ITEM_LIMIT,
   SPOTIFY_PLAYLIST_PAGE_SIZE,
+  SpotifyPlaylistImportDestinationSchema,
 } from '@repo/schemas/tracks'
 import { db } from '@/lib/db'
 import { providerGetResponseKey } from '@/lib/provider-response-history'
@@ -79,7 +80,11 @@ export const TargetSchema = z.discriminatedUnion('source', [
   PlaylistTargetSchema,
   LikedTargetSchema,
 ])
-const Queued = { userId: z.string().min(1), groupKey: z.string().min(1) }
+const Queued = {
+  userId: z.string().min(1),
+  groupKey: z.string().min(1),
+  destination: SpotifyPlaylistImportDestinationSchema.optional(),
+}
 export const PlaylistImportOptionsSchema = z.discriminatedUnion('source', [
   PlaylistTargetSchema.extend({
     ...Queued,

@@ -18,6 +18,7 @@ import {
   type ResourceSearchResponse,
 } from '@repo/schemas/resource-search'
 import { EMPTY_VALUE, formatUntil } from '@repo/ui/lib/format'
+import type { RecentSource } from '@/utils/recently-played'
 import {
   playableSearchProviders,
   providerSearchView,
@@ -186,6 +187,7 @@ const noMore = { hasNextPage: false, loading: false, load: () => undefined }
 
 function results(
   o: Partial<Parameters<typeof SearchResultsComponent>[0]> = {},
+  client = newClient(),
 ) {
   const groups: ShownGroup[] = (o.response ?? response).groups.map((group) => ({
     group,
@@ -211,6 +213,8 @@ function results(
       onRetryProvider={async () => undefined}
       {...o}
     />,
+    '',
+    client,
   )
 }
 
@@ -590,6 +594,90 @@ test('videos and mixes are the Subscriptions and Mixes Browse list rows', () => 
       `<div class="ds-row-meta">${published}${empty}</div>`,
     ),
   )
+})
+
+test('playlist search and Recently opened show the same nested folders', () => {
+  const playlist = ResourceSearchResultSchema.parse({
+    ...base,
+    kind: 'playlist',
+    library: 'films',
+    id: 'weekly',
+    title: 'Screenings',
+    playlistType: 'library',
+    itemCount: 3,
+    view: null,
+    source: null,
+    ownerName: null,
+  })
+  const local = searchResponse([
+    { kind: 'playlist', total: 1, outsideTotal: 0, results: [playlist] },
+  ])
+  const client = newClient()
+  client.setQueryData(['library-playlists', 'folders', 'films'], {
+    folders: [
+      { id: 'parent', name: 'Archive', parentId: null },
+      { id: 'nested', name: 'Cinema', parentId: 'parent' },
+    ],
+    members: [{ folderId: 'nested', origin: 'library', playlistId: 'weekly' }],
+  })
+  try {
+    const recent = results({ text: '', recent: [film, playlist] }, client)
+    assert.match(recent, /Paper Lanterns/)
+    for (const markup of [recent, results({ response: local }, client)]) {
+      assert.match(
+        markup,
+        /Collapse Archive[\s\S]*Collapse Cinema[\s\S]*Screenings/,
+      )
+      assert.match(markup, /Browse films in Archive \/ Cinema/)
+    }
+  } finally {
+    client.clear()
+  }
+})
+
+test('Recently played from shows the current folder path without changing a smart playlist link', () => {
+  const client = newClient()
+  client.setQueryData(['library-playlists', 'folders', 'albums'], {
+    folders: [
+      { id: 'parent', name: 'Archive', parentId: null },
+      { id: 'nested', name: 'Weekend', parentId: 'parent' },
+    ],
+    members: [{ folderId: 'nested', origin: 'library', playlistId: 'weekly' }],
+  })
+  const entry: RecentSource = {
+    kind: 'library-playlist',
+    key: 'library-playlist:weekly',
+    itemId: 'weekly',
+    title: 'Sunday',
+    detail: 'Smart playlist',
+    href: '/albums?smartPlaylist=weekly',
+    artworkUrl: null,
+    mix: null,
+    playedAt: '2026-01-01T12:00:00.000Z',
+    replay: {
+      descriptor: { type: 'browse', collection: 'albums', params: '' },
+      label: 'Sunday',
+      length: 3,
+    },
+  }
+  try {
+    const markup = wrap(
+      <views.RecentSourceRow entry={entry} removed={false} />,
+      '',
+      client,
+    )
+    assert.match(
+      markup,
+      /href="\/albums\?smartPlaylist=weekly"[^>]*>Sunday<\/a>/,
+    )
+    assert.match(markup, /Archive \/ Weekend/)
+    assert.doesNotMatch(
+      wrap(<views.RecentSourceRow entry={entry} removed />, '', client),
+      /Archive \/ Weekend/,
+    )
+  } finally {
+    client.clear()
+  }
 })
 
 test('the empty field lists Recently opened with each kind named, and nothing when there is none', () => {

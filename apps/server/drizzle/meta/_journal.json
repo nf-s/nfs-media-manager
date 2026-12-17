@@ -848,6 +848,13 @@
       "when": 1797302453392,
       "tag": "0120_album_metadata_activity",
       "breakpoints": true
+    },
+    {
+      "idx": 121,
+      "version": "7",
+      "when": 1797464743963,
+      "tag": "0121_playlist_folders",
+      "breakpoints": true
     }
   ]
 }

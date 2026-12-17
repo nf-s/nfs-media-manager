@@ -21,6 +21,11 @@ import { SpotifyAlbumReferenceLink } from './spotify-album-reference-link'
 import { BrowseTagBadges } from './browse-controls'
 import { TrackArtistLinks } from './creator-links'
 import { DetailLink } from './detail-link'
+import {
+  playlistFolderPath,
+  playlistParent,
+  usePlaylistFolders,
+} from './playlist-folders'
 
 export function TrackBrowseAlbum({
   track,
@@ -120,19 +125,22 @@ export function TrackBrowsePlaylists({
 }: {
   playlists: TrackListItem['playlists'] | undefined
 }) {
+  const tree = usePlaylistFolders('tracks', Boolean(playlists?.length)).data
   return playlists?.length ? (
     <Pills max={2} label="Playlists">
-      {playlists.map((playlist) => (
-        <Pill asChild key={playlist.id}>
-          <DetailLink
-            kind="playlist"
-            id={playlist.id}
-            title={`Open ${playlist.name}`}
-          >
-            <PillLabel>{playlist.name}</PillLabel>
-          </DetailLink>
-        </Pill>
-      ))}
+      {playlists.map((playlist) => {
+        const parent = playlistParent(tree, 'imported', playlist.id)
+        const name = parent
+          ? playlistFolderPath(tree, parent) + ' / ' + playlist.name
+          : playlist.name
+        return (
+          <Pill asChild key={playlist.id}>
+            <DetailLink kind="playlist" id={playlist.id} title={`Open ${name}`}>
+              <PillLabel>{name}</PillLabel>
+            </DetailLink>
+          </Pill>
+        )
+      })}
     </Pills>
   ) : (
     <EmptyValue />

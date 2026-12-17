@@ -1,5 +1,7 @@
 'use client'
 
+import { PlaylistFolderFilters } from './playlist-folder-browse'
+
 import {
   BrowseSourceFilter,
   BrowseSourceFilterPill,
@@ -2091,6 +2093,17 @@ function TrackBrowse({
                   filters={filters}
                   onProviderChange={changeExploreProvider}
                   setParams={setParams}
+                />
+              )}
+              {smart && (
+                <PlaylistFolderFilters
+                  library={smart.library}
+                  filters={filters}
+                  onChange={(next) =>
+                    setParams({
+                      filters: next.length ? JSON.stringify(next) : null,
+                    })
+                  }
                 />
               )}
               {smart && <SmartPlaylistsSection smart={smart} />}

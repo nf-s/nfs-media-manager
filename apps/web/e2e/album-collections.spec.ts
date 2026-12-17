@@ -43,7 +43,7 @@ test('saved collection sources and series types work across the directory and de
   page,
 }) => {
   await page.goto('/collections?mediaType=album')
-  const table = page.getByRole('table', { name: 'Playlists' })
+  const table = page.getByRole('table', { name: 'Collections & series' })
   const core = table.getByRole('link', { name: 'Harbour Sessions Series' })
   const live = table.getByRole('link', { name: 'Lantern Sessions Series' })
   const filters = page.getByRole('button', {
@@ -65,7 +65,7 @@ test('saved collection sources and series types work across the directory and de
   await drawer.getByRole('button', { name: 'Close filters' }).click()
   await expect(core).toBeVisible()
   await expect(live).toHaveCount(0)
-  await expect(page.getByText('1 playlist', { exact: true })).toBeVisible()
+  await expect(page.getByText('1 result', { exact: true })).toBeVisible()
   await page.reload()
   await expect(core).toBeVisible()
   await expect(live).toHaveCount(0)
@@ -92,7 +92,7 @@ test('saved collection sources and series types work across the directory and de
   await expect(
     table.getByRole('link', { name: 'Harbour Pressings' }),
   ).toBeVisible()
-  await expect(page.getByText('2 playlists', { exact: true })).toBeVisible()
+  await expect(page.getByText('2 results', { exact: true })).toBeVisible()
   await page.reload()
   await expect(page.getByText('Search · MusicBrainz live')).toBeVisible()
   await expect(live).toBeVisible()
@@ -103,7 +103,7 @@ test('Film Collections can be filtered by their saved sources', async ({
   page,
 }) => {
   await page.goto('/collections?mediaType=film&libraryScope=all')
-  const table = page.getByRole('table', { name: 'Playlists' })
+  const table = page.getByRole('table', { name: 'Collections & series' })
   await expect(table.getByRole('row').nth(1)).toBeVisible()
   await page
     .getByRole('button', { name: /^Filters, columns and grid size/ })
@@ -349,7 +349,7 @@ test('album series open their roster and a series without a collection opens in 
 }) => {
   const { summary } = await savedSeriesFixture(page, true)
   await page.goto('/collections?mediaType=album&libraryScope=all')
-  const directory = page.getByRole('table', { name: 'Playlists' })
+  const directory = page.getByRole('table', { name: 'Collections & series' })
   const albumSeries = directory
     .getByRole('row')
     .filter({ hasText: summary.name })

@@ -52,6 +52,8 @@
     check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
     chevR: '<path d="m9 6 6 6-6 6"/>',
     chevD: '<path d="m6 9 6 6 6-6"/>',
+    folder:
+      '<path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M3 10h18"/>',
     chevL: '<path d="m15 6-6 6 6 6"/>',
     external: '<path d="M8 16 16.5 7.5M9.5 7.5h7v7"/>',
     expand: '<path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/>',

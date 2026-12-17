@@ -28,12 +28,14 @@ import {
   browseFilterFieldLabel,
   formatBrowseFilterValue,
   LIBRARY_PLAYLIST_FILTER_FIELD,
+  PLAYLIST_FOLDER_FILTER_FIELD,
   type BrowseField,
   type BrowseRange,
   type BrowseFilter,
 } from '@repo/schemas/browse'
 import { FilterPanelSection } from './browse-filter-panel'
 import { useLibraryPlaylistNames } from './library-playlist-name'
+import { PlaylistFolderChip } from './playlist-folder-browse'
 import { libraryPlaylistChipValue } from '@/utils/library-playlists'
 import {
   gridDensities,
@@ -336,6 +338,23 @@ export function BrowseFilterChips({
         : filter.mode === 'exclude'
           ? 'any'
           : 'required'
+    if (filter.field === PLAYLIST_FOLDER_FILTER_FIELD)
+      return (
+        <PlaylistFolderChip
+          key={filter.value}
+          id={filter.value}
+          mode={filterPillMode(filter.mode)}
+          label={label}
+          onCycle={() =>
+            onChange(
+              filters.map((item, i) =>
+                i === index ? { ...item, mode: nextMode } : item,
+              ),
+            )
+          }
+          onRemove={() => onChange(filters.filter((_, i) => i !== index))}
+        />
+      )
     const playlist = filter.field === LIBRARY_PLAYLIST_FILTER_FIELD
     const fieldLabel = playlist
       ? 'Playlist'

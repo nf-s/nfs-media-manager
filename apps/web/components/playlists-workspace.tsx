@@ -5,7 +5,7 @@ import {
   BrowseSourceFilterPill,
 } from './browse-source-filter'
 
-import { useTableBrowseSelection } from '@/hooks/useTableBrowseSelection'
+import { useBrowseSelection } from '@/hooks/useBrowseSelection'
 import {
   BrowseSelectAllMatching,
   BrowseSelectRow,
@@ -13,6 +13,7 @@ import {
   BrowseSelectionFooter,
   browseSelectableRow,
 } from '@/components/browse-selection'
+import { BrowseSelectionCheckbox } from './browse-selection-checkbox'
 import { rowSelectionWidth } from '@/components/merge-bar'
 
 import { ResultSection } from './result-feedback'
@@ -20,12 +21,21 @@ import { ResultSection } from './result-feedback'
 import { ReadButton } from '@/components/read-button'
 import { forgetLibraryAddition } from '@/hooks/use-library-addition'
 import Link from 'next/link'
-import { useRef, useState } from 'react'
-import { Plus, Trash2 } from 'lucide-react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { BrowseCountSchema } from '@repo/schemas/browse'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  PlaylistBrowsePageSchema,
+  ChevronDown,
+  ChevronRight,
+  FolderPlus,
+  Library,
+  ListMusic,
+  Plus,
+  Trash2,
+} from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { BrowseCountSchema } from '@repo/schemas/browse'
+import type { BrowseSelectionTable } from '@repo/schemas/browse-selection'
+import {
+  PlaylistBrowseQuerySchema,
   PlaylistBrowseSortSchema,
   PlaylistRemovalSchema,
   type PlaylistBrowseSort,
@@ -33,7 +43,7 @@ import {
 } from '@repo/schemas/tracks'
 import { Button, mutationFeedback } from '@repo/ui/components/ui/button'
 import { Notice, Skeleton } from '@repo/ui/components/ds/feedback'
-import { PageHead } from '@repo/ui/components/ds/toolbar'
+import { FilterLine, PageHead } from '@repo/ui/components/ds/toolbar'
 import { formatItemCount } from '@repo/ui/lib/format'
 import {
   TableBody,
@@ -52,6 +62,7 @@ import {
 } from './secondary-table'
 import { ConfirmAction } from './confirm-action'
 import { useCountedVirtualTable } from '@/hooks/useVirtualTable'
+import { browseCountOptions } from '@/hooks/useVirtualBrowse'
 import { usePageBrowse } from '@/hooks/useBrowseHost'
 import {
   libraryScopeFilterCount,
@@ -65,6 +76,7 @@ import { BrowseFilterChips, BrowseFilterPill } from './browse-controls'
 import {
   PlaylistDirectorySearch,
   playlistDestination,
+  playlistFolderDirectoryHref,
   playlistSearchFields,
 } from './playlist-directory-search'
 import { parseBrowseView } from '@/utils/media-grid'
@@ -86,6 +98,23 @@ import {
   PlaylistHeaderFilter,
 } from './playlist-directory-filters'
 import { ResultLineSlot } from './result-line'
+import {
+  playlistFolderPath,
+  playlistParent,
+  usePlaylistFolders,
+} from './playlist-folders'
+import {
+  DirectoryFolderHeading,
+  PlaylistDirectoryFolderDialog,
+  directoryFolderPath,
+  directoryPlaylistTarget,
+  type DirectoryFolderDialog,
+} from './playlist-directory-management'
+import {
+  playlistDirectoryPage,
+  usePlaylistDirectoryWindow,
+  type PlaylistDirectoryScope,
+} from './playlist-directory-window'
 import {
   PlaylistRowMenu,
   playlistTypeLabel,
@@ -123,6 +152,12 @@ const ACTIONS_WIDTH = 44
 // Keep the page's single trigger and its client-side portal linked across hydration.
 const newPlaylistId = 'playlists-create'
 
+function folderIndent(depth: number) {
+  return {
+    paddingInlineStart: `calc(${Math.min(depth, 8)} * var(--playlist-folder-step))`,
+  }
+}
+
 export default function PlaylistsWorkspace() {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
@@ -144,7 +179,31 @@ export default function PlaylistsWorkspace() {
   // The page lists the playlists of the library it is scoped to.
   const library = playlistLibraryForView(view) ?? 'tracks'
   const imports = listsImportedPlaylists(library)
-  const directory = usePlaylistDirectoryFilters(host, library)
+  const supportsCollections = library === 'albums' || library === 'films'
+  const selectedTypes = PlaylistBrowseQuerySchema.shape.types.safeParse(
+    host.params.get('types') ?? undefined,
+  ).data
+  const collectionOnly = Boolean(
+    selectedTypes?.length &&
+    selectedTypes.every((type) => type === 'collection' || type === 'series'),
+  )
+  const collections =
+    supportsCollections &&
+    (host.params.get('directory') === 'collections' || collectionOnly)
+  const directory = usePlaylistDirectoryFilters(host, library, collections)
+  const folderQuery = usePlaylistFolders(library, !collections)
+  const tree = folderQuery.data
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
+  const [located, setLocated] = useState<string | null>(null)
+  const [folderDialog, setFolderDialog] = useState<DirectoryFolderDialog>()
+  const [playlistFolder, setPlaylistFolder] = useState<string>()
+  const folderPlaylistAnchor = useRef<HTMLElement | null>(null)
+  const focusedFolder =
+    tree?.folders.find((folder) => folder.id === located)?.id ?? null
+  const folderLocation = host.params.get('folder')
+  const folderLocationHandled = useRef<string | null>(null)
+  const directoryScroller = useRef<HTMLDivElement | null>(null)
+  const [reveal, setReveal] = useState<string | null>(null)
   const importHref = scopedHref(
     '/imports/spotify-playlists',
     view === 'album' ? 'album' : 'track',
@@ -162,7 +221,15 @@ export default function PlaylistsWorkspace() {
     'album',
     host.params.get('density'),
   )
-  const collections = library === 'albums' || library === 'films'
+  const collectionTypes =
+    library === 'albums' ? ['collection', 'series'] : ['collection']
+  const collectionHref = scopedHref(
+    library === 'albums'
+      ? '/playlists?directory=collections&libraryScope=all'
+      : '/playlists?directory=collections',
+    view,
+  )
+  const label = collections ? 'Collections & series' : 'Playlists'
   const sortOptions = playlistColumns.flatMap((column) =>
     column.sortable ? [{ key: column.key, label: column.label }] : [],
   )
@@ -202,20 +269,80 @@ export default function PlaylistsWorkspace() {
       if (checked) params.set('eligibleOnly', 'true')
       else params.delete('eligibleOnly')
     })
-  const filters = {
-    ...(collections ? { includeCollections: 'true' } : {}),
+  const collectionTypeFilters = directory.filters.types?.filter(
+    (type) => type === 'collection' || type === 'series',
+  )
+  const filters: Record<string, string> = {
     ...(eligibleOnly ? { eligibleOnly: 'true' } : {}),
+    ...(q && !collections ? { playlistFolderLibrary: library } : {}),
     q,
     library,
     ...directory.params,
     ...scopeQuery,
+    ...(collections
+      ? {
+          includeCollections: 'true',
+          types: JSON.stringify(
+            collectionTypeFilters?.length
+              ? collectionTypeFilters
+              : collectionTypes,
+          ),
+        }
+      : {}),
   }
+  const filtered = Boolean(
+    q ||
+    active.length ||
+    eligibleOnly ||
+    directory.filters.filters?.length ||
+    libraryScopeFilterCount(scope),
+  )
+  const hierarchy = !collections && !filtered && Boolean(tree?.folders.length)
+  useEffect(() => {
+    if (!folderLocation) {
+      folderLocationHandled.current = null
+      return
+    }
+    if (!hierarchy || folderLocationHandled.current === folderLocation) return
+    const path = directoryFolderPath(tree, folderLocation)
+    if (!path.length) return
+    folderLocationHandled.current = folderLocation
+    setLocated(folderLocation)
+    setExpanded(
+      (previous) => new Set([...previous, ...path.map((folder) => folder.id)]),
+    )
+    setReveal(folderLocation)
+  }, [folderLocation, hierarchy, tree])
+  useEffect(() => {
+    if (!reveal || !hierarchy) return
+    const frame = requestAnimationFrame(() => {
+      const heading = directoryScroller.current?.querySelector(
+        `[data-directory-folder="${CSS.escape(reveal)}"]`,
+      )
+      heading?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      setReveal(null)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [reveal, hierarchy])
+  const request: PlaylistDirectoryScope = {
+    apiBaseUrl,
+    filters,
+    sortBy,
+    direction,
+  }
+  const countOptions = browseCountOptions({
+    apiBaseUrl,
+    collection: 'playlists',
+    params: new URLSearchParams(filters),
+  })
+  const count = useQuery({ ...countOptions, enabled: hierarchy })
   const {
     window: query,
     isCounting,
     countError,
     retryCount,
   } = useCountedVirtualTable({
+    enabled: !hierarchy,
     performanceScreen: 'playlists',
     presentation: { view: presentation, mediaType: 'album', density },
     queryKey: [
@@ -226,7 +353,7 @@ export default function PlaylistsWorkspace() {
       direction,
       ...(collections ? [columns.visible('source')] : []),
     ],
-    countKey: ['playlists', 'browse-count', filters],
+    countKey: countOptions.queryKey,
     loadCount: (signal) =>
       fetchApiData(
         apiBaseUrl,
@@ -235,13 +362,32 @@ export default function PlaylistsWorkspace() {
         { signal },
       ),
     loadPage: (page, size, signal) =>
-      fetchApiData(
-        apiBaseUrl,
-        `/api/v1/playlists/browse-page?${new URLSearchParams({ ...filters, ...(collections && columns.visible('source') ? { includeSources: 'true' } : {}), sortBy, direction, page: String(page), size: String(size) })}`,
-        PlaylistBrowsePageSchema,
-        { signal },
+      playlistDirectoryPage(
+        request,
+        page,
+        size,
+        signal,
+        collections && columns.visible('source')
+          ? { includeSources: 'true' }
+          : undefined,
       ),
   })
+  const attachVirtualScroller = query.scroller
+  const attachScroller = useCallback(
+    (element: HTMLDivElement | null) => {
+      directoryScroller.current = element
+      attachVirtualScroller(element)
+    },
+    [attachVirtualScroller],
+  )
+  const folderWindow = usePlaylistDirectoryWindow(
+    hierarchy ? tree : undefined,
+    expanded,
+    count.data?.totalCount,
+    request,
+    presentation,
+    query,
+  )
   const remove = useMutation({
     mutationFn: (playlist: PlaylistSummary) =>
       fetchApiData(
@@ -269,11 +415,37 @@ export default function PlaylistsWorkspace() {
       direction: sortBy === key && direction === 'asc' ? 'desc' : 'asc',
     })
   }
-  const selection = useTableBrowseSelection(
-    `${library}/playlists`,
-    new URLSearchParams({ ...filters, sortBy, direction }),
-    query,
-    presentation,
+  const selectionParams = { ...filters, sortBy, direction }
+  const selectionTable: BrowseSelectionTable = `${library}/playlists`
+  const hierarchicalRows = folderWindow.groups.flatMap((group) =>
+    group.kind === 'items'
+      ? group.slots.flatMap(({ item }) =>
+          item?.directoryPosition === undefined
+            ? []
+            : [{ index: item.directoryPosition, id: item.id }],
+        )
+      : [],
+  )
+  const selection = useBrowseSelection({
+    identity: JSON.stringify([selectionTable, presentation, selectionParams]),
+    request: { table: selectionTable, query: selectionParams },
+    rows: hierarchy
+      ? hierarchicalRows
+      : query.slots.flatMap(({ index, item }) =>
+          item ? [{ index, id: item.id }] : [],
+        ),
+    visible:
+      !hierarchy && query.visibleDataEnd > query.firstVisibleDataIndex
+        ? [query.firstVisibleDataIndex, query.visibleDataEnd - 1]
+        : null,
+    total: hierarchy
+      ? count.data?.totalCount
+      : query.hasTotal
+        ? query.total
+        : undefined,
+  })
+  const checkedVisible = folderWindow.visible.filter(({ index, id }) =>
+    selection.has(index, id),
   )
   const sorting = { sortBy, direction, onSort: sort } satisfies {
     sortBy: PlaylistBrowseSort
@@ -289,29 +461,87 @@ export default function PlaylistsWorkspace() {
       column.key === 'actions' ? ACTIONS_WIDTH : column.key,
     ),
   ])
-  function managementItems(playlist: PlaylistSummary) {
-    return playlistRowMenuItems(playlist, library, {
-      rename: (anchor) => {
-        renameAnchor.current = anchor
-        setRenaming(playlist)
-      },
-      remove: () =>
-        void actions.remove({
-          ...playlist,
-          library,
-          type: playlist.type === 'smart' ? 'smart' : 'playlist',
-        }),
+  function toggleFolder(id: string) {
+    setExpanded((previous) => {
+      const next = new Set(previous)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
     })
   }
+  function locateFolder(id: string) {
+    setLocated(id)
+    setExpanded(
+      (previous) =>
+        new Set([
+          ...previous,
+          ...directoryFolderPath(tree, id).map((folder) => folder.id),
+        ]),
+    )
+  }
+  function playlistFolderId(playlist: PlaylistSummary) {
+    const target = directoryPlaylistTarget(playlist)
+    if (!target || target.origin === 'folder') return null
+    return playlistParent(tree, target.origin, playlist.id)
+  }
+  function playlistFolderLink(playlist: PlaylistSummary) {
+    if (!filtered || collections) return
+    const id = playlistFolderId(playlist)
+    if (!id) return
+    const path = playlistFolderPath(tree, id)
+    return (
+      <Link
+        className="ds-cell-sub ds-truncate"
+        title={path}
+        href={playlistFolderDirectoryHref(view, id, host.params)}
+        prefetch={false}
+      >
+        {path}
+      </Link>
+    )
+  }
+  function managementItems(playlist: PlaylistSummary) {
+    const target = directoryPlaylistTarget(playlist)
+    const existing =
+      playlist.origin === 'library'
+        ? playlistRowMenuItems(playlist, library, {
+            rename: (anchor) => {
+              renameAnchor.current = anchor
+              setRenaming(playlist)
+            },
+            remove: () =>
+              void actions.remove({
+                ...playlist,
+                library,
+                type: playlist.type === 'smart' ? 'smart' : 'playlist',
+              }),
+          })
+        : []
+    return target
+      ? [
+          {
+            label: 'Move to folder…',
+            onSelect: () =>
+              setFolderDialog({
+                action: 'move',
+                target,
+                parentId: playlistFolderId(playlist),
+              }),
+          },
+          ...existing,
+        ]
+      : existing
+  }
   function phoneMenu(playlist: PlaylistSummary) {
-    return phonePlayback && playlist.origin === 'library' ? (
-      <RowMoreMenu title={playlist.name} items={managementItems(playlist)} />
+    const items = managementItems(playlist)
+    return phonePlayback && items.length ? (
+      <RowMoreMenu title={playlist.name} items={items} />
     ) : undefined
   }
   function rowActions(playlist: PlaylistSummary) {
     return (
       <>
-        {playlist.origin === 'library' && !phonePlayback && (
+        {!phonePlayback && playlist.origin !== 'collection' && (
           <PlaylistRowMenu row={playlist} items={managementItems(playlist)} />
         )}
         {playlist.source && outcome?.id !== playlist.id && (
@@ -343,26 +573,209 @@ export default function PlaylistsWorkspace() {
       </>
     )
   }
+  function renderCard(playlist: PlaylistSummary) {
+    if (presentation === 'table') return null
+    const target = playlistDestination(playlist, library)
+    const folder = playlistFolderLink(playlist)
+    return (
+      <NestedMediaCard
+        kind={target.kind}
+        {...(playlist.type === 'smart'
+          ? {
+              href: smartPlaylistHref(
+                library,
+                playlist.id,
+                playlist.view ?? {},
+              ),
+            }
+          : { id: playlist.id })}
+        mediaType={target.mediaType ?? 'album'}
+        view={presentation}
+        title={playlist.name}
+        artworkUrl={playlist.artworkUrl}
+        subtitle={
+          <>
+            {[
+              playlistTypeLabel(playlist),
+              playlist.collection?.series?.type,
+              playlist.inLibrary === false ? 'Outside library' : null,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+            {folder && <> · {folder}</>}
+          </>
+        }
+        metadata={
+          <PlaylistColumnValue
+            column="count"
+            playlist={playlist}
+            library={library}
+          />
+        }
+        actions={
+          <>
+            <PlaylistRowPlayback
+              playlist={playlist}
+              library={library}
+              more={phoneMenu(playlist)}
+            />
+            {rowActions(playlist)}
+          </>
+        }
+      />
+    )
+  }
+  function renderTableRow(playlist: PlaylistSummary, index: number, depth = 0) {
+    const position = hierarchy ? playlist.directoryPosition : index
+    return (
+      <TableRow
+        key={playlist.id}
+        aria-rowindex={hierarchy ? undefined : index + 2}
+        style={{ height: query.rowHeight }}
+        {...(position === undefined
+          ? {}
+          : browseSelectableRow(selection, position, playlist.id))}
+        selected={
+          playlist.id === selectedId ||
+          (position !== undefined && selection.has(position, playlist.id))
+        }
+      >
+        <TableCell sticky={0}>
+          {position !== undefined && (
+            <BrowseSelectRow
+              selection={selection}
+              index={position}
+              id={playlist.id}
+              title={playlist.name}
+            />
+          )}
+        </TableCell>
+        {shown.map((column) =>
+          column.key === 'actions' ? (
+            <TableCell key={column.key} align="end">
+              {rowActions(playlist)}
+            </TableCell>
+          ) : column.key === 'name' ? (
+            <TableCell key={column.key} sticky={rowSelectionWidth} stickyEdge>
+              <div style={folderIndent(depth)}>
+                <PlaylistNameCell
+                  playlist={playlist}
+                  library={library}
+                  more={phoneMenu(playlist)}
+                  notes={playlistFolderLink(playlist)}
+                />
+              </div>
+            </TableCell>
+          ) : (
+            <TableCell
+              key={column.key}
+              align={playlistNumericColumns.has(column.key) ? 'end' : undefined}
+            >
+              <PlaylistColumnValue
+                column={column.key}
+                playlist={playlist}
+                library={library}
+              />
+            </TableCell>
+          ),
+        )}
+      </TableRow>
+    )
+  }
+  function renderFolder(
+    folder: NonNullable<typeof tree>['folders'][number],
+    near: boolean,
+    playlistCount?: number,
+  ) {
+    return (
+      <DirectoryFolderHeading
+        folder={folder}
+        expanded={expanded.has(folder.id)}
+        selected={focusedFolder === folder.id}
+        showCount={near}
+        playlistCount={playlistCount}
+        onToggle={() => toggleFolder(folder.id)}
+        onLocate={() => locateFolder(folder.id)}
+        onNewPlaylist={(anchor) => {
+          folderPlaylistAnchor.current = anchor
+          setPlaylistFolder(folder.id)
+        }}
+        onDialog={setFolderDialog}
+      />
+    )
+  }
+  function emptyFolder(folderId: string) {
+    const folder = tree?.folders.find(({ id }) => id === folderId)
+    if (!folder) return null
+    return (
+      <div className="playlist-folder-empty">
+        <span className="ds-muted">No playlists in this folder.</span>
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          onClick={() => setFolderDialog({ action: 'fill', folder })}
+        >
+          Move playlists here
+        </Button>
+      </div>
+    )
+  }
+  const empty = filtered
+    ? collections
+      ? 'No collections or series match.'
+      : 'No playlists match.'
+    : collections
+      ? 'No collections or series.'
+      : 'No playlists.'
+  const folderErrors = folderWindow.groups.flatMap((group) =>
+    group.kind === 'items' ? group.retry : [],
+  )
+  const hierarchyBusy = folderWindow.groups.some(
+    (group) => group.kind === 'items' && group.busy,
+  )
+  const hasGroup = folderWindow.groups.some((group) => group.kind === 'folder')
+  const anyExpanded = tree?.folders.some((folder) => expanded.has(folder.id))
+  const total = hierarchy ? count.data?.totalCount : query.total
+  const knownCount = hierarchy ? count.data !== undefined : !isCounting
+  const failedCount = hierarchy ? count.isError : countError
   return (
     <ResultSection
       className="browse-workspace"
       identity={JSON.stringify([filters, sortBy, direction])}
-      result={query}
+      result={
+        hierarchy
+          ? { isFetching: hierarchyBusy, isError: folderErrors.length > 0 }
+          : query
+      }
     >
       <PageHead
-        title="Playlists"
+        title={label}
         actions={
           <>
-            <Button
-              ref={newPlaylistButton}
-              type="button"
-              popoverTarget={newPlaylistId}
-              aria-haspopup="dialog"
-              aria-controls={newPlaylistId}
-            >
-              <Plus className="ds-i" data-size="sm" aria-hidden />
-              New playlist
-            </Button>
+            {!collections && (
+              <Button
+                type="button"
+                onClick={() =>
+                  setFolderDialog({ action: 'create', parentId: focusedFolder })
+                }
+              >
+                <FolderPlus className="ds-i" data-size="sm" aria-hidden />
+                New folder
+              </Button>
+            )}
+            {!collections && (
+              <Button
+                ref={newPlaylistButton}
+                type="button"
+                popoverTarget={newPlaylistId}
+                aria-haspopup="dialog"
+                aria-controls={newPlaylistId}
+              >
+                <Plus className="ds-i" data-size="sm" aria-hidden />
+                New playlist
+              </Button>
+            )}
             {library === 'albums' && (
               <span className="ds-actions">
                 <DiscogsListImport
@@ -375,7 +788,7 @@ export default function PlaylistsWorkspace() {
                 />
               </span>
             )}
-            {imports && (
+            {imports && !collections && (
               <>
                 <Button asChild>
                   <Link href={scopedHref('/playlists/search', view)}>
@@ -390,12 +803,49 @@ export default function PlaylistsWorkspace() {
           </>
         }
       />
-      <PlaylistNamePopover
-        id={newPlaylistId}
-        mode="create"
-        anchor={newPlaylistButton}
-        onSubmit={(name) => actions.create(library, name)}
-      />
+      {!collections && (
+        <PlaylistNamePopover
+          id={newPlaylistId}
+          mode="create"
+          anchor={newPlaylistButton}
+          folderDestination={{ library, initialFolderId: focusedFolder }}
+          onSubmit={(name, id) => actions.create(library, name, id)}
+        />
+      )}
+      {playlistFolder && (
+        <PlaylistNamePopover
+          key={playlistFolder}
+          mode="create"
+          anchor={folderPlaylistAnchor}
+          showOnMount
+          sheet
+          folderDestination={{ library, initialFolderId: playlistFolder }}
+          onSubmit={async (name, id) => {
+            await actions.create(library, name, id)
+            if (id) locateFolder(id)
+          }}
+          onOpenChange={(open) => {
+            if (!open) setPlaylistFolder(undefined)
+          }}
+        />
+      )}
+      {folderDialog && (
+        <PlaylistDirectoryFolderDialog
+          dialog={folderDialog}
+          library={library}
+          tree={tree}
+          scope={request}
+          onClose={() => setFolderDialog(undefined)}
+          onSuccess={(id) => {
+            if (folderDialog.action === 'move-selection') selection.clear()
+            if (id) {
+              locateFolder(id)
+              setReveal(id)
+            } else setLocated(null)
+            setFolderDialog(undefined)
+          }}
+        />
+      )}
       {renaming && (
         <PlaylistNamePopover
           key={renaming.id}
@@ -416,16 +866,37 @@ export default function PlaylistsWorkspace() {
         />
       )}
       <div className="sec-notices">
-        {query.isError && (
+        {((!hierarchy && query.isError) || folderErrors.length > 0) && (
           <Notice
             tone="danger"
             action={
-              <ReadButton size="xs" read={query.retry}>
+              <ReadButton
+                size="xs"
+                read={() =>
+                  hierarchy
+                    ? Promise.all(folderErrors.map((retry) => retry()))
+                    : query.retry()
+                }
+              >
                 Retry
               </ReadButton>
             }
           >
-            Could not load playlists.
+            {collections
+              ? 'Could not load collections and series.'
+              : 'Could not load playlists.'}
+          </Notice>
+        )}
+        {!collections && folderQuery.isError && (
+          <Notice
+            tone="danger"
+            action={
+              <ReadButton size="xs" read={() => folderQuery.refetch()}>
+                Retry
+              </ReadButton>
+            }
+          >
+            Could not load folders.
           </Notice>
         )}
         {remove.isError && (
@@ -435,6 +906,46 @@ export default function PlaylistsWorkspace() {
         )}
         {outcome && <Notice>{outcome.message}</Notice>}
       </div>
+      {(hasGroup || supportsCollections) && (
+        <FilterLine>
+          {hasGroup && (
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() =>
+                setExpanded(
+                  anyExpanded
+                    ? new Set()
+                    : new Set(tree?.folders.map(({ id }) => id)),
+                )
+              }
+            >
+              {anyExpanded ? (
+                <ChevronDown className="ds-i" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="ds-i" aria-hidden="true" />
+              )}
+              {anyExpanded ? 'Collapse all' : 'Expand all'}
+            </Button>
+          )}
+          {supportsCollections && (
+            <Button asChild variant="ghost" size="xs">
+              <Link
+                href={
+                  collections ? scopedHref('/playlists', view) : collectionHref
+                }
+              >
+                {collections ? (
+                  <ListMusic className="ds-i" aria-hidden="true" />
+                ) : (
+                  <Library className="ds-i" aria-hidden="true" />
+                )}
+                {collections ? 'Back to playlists' : 'Collections & series'}
+              </Link>
+            </Button>
+          )}
+        </FilterLine>
+      )}
       {active.length > 0 ||
       eligibleOnly ||
       q ||
@@ -470,7 +981,9 @@ export default function PlaylistsWorkspace() {
             identity={JSON.stringify([filters, sortBy, direction])}
             params={{
               ...scopeQuery,
-              ...(collections ? { includeCollections: 'true' } : {}),
+              ...(collections
+                ? { includeCollections: 'true', types: filters.types }
+                : {}),
             }}
           />
         }
@@ -495,19 +1008,28 @@ export default function PlaylistsWorkspace() {
         }}
         libraryScope={{ value: scope, onChange: onScope }}
         count={
-          countError ? (
-            <ReadButton size="xs" read={retryCount}>
+          failedCount ? (
+            <ReadButton
+              size="xs"
+              read={hierarchy ? () => count.refetch() : retryCount}
+            >
               Retry count
             </ReadButton>
-          ) : !isCounting ? (
-            formatItemCount(query.total, PLAYLISTS)
+          ) : knownCount && total !== undefined ? (
+            formatItemCount(
+              total,
+              collections ? { one: 'result', other: 'results' } : PLAYLISTS,
+            )
           ) : (
             <Skeleton width={80} height={12} />
           )
         }
         countAction={
           presentation === 'table' && (
-            <BrowseSelectAllMatching selection={selection} noun={PLAYLISTS} />
+            <BrowseSelectAllMatching
+              selection={selection}
+              noun={collections ? undefined : PLAYLISTS}
+            />
           )
         }
         end={presentation === 'table' && columns.controls}
@@ -538,23 +1060,46 @@ export default function PlaylistsWorkspace() {
       />
       {presentation === 'table' ? (
         <SecondaryTableScroll
-          ref={query.scroller}
+          ref={attachScroller}
           onScroll={query.onScroll}
           role="region"
-          aria-label="Playlists"
-          aria-busy={query.isFetching}
+          aria-label={label}
+          aria-busy={hierarchy ? hierarchyBusy : query.isFetching}
         >
           <table
-            className="ds-table"
-            aria-label="Playlists"
-            aria-rowcount={query.hasTotal ? query.total + 1 : undefined}
+            className="ds-table playlist-folder-table"
+            aria-label={label}
+            aria-rowcount={
+              !hierarchy && query.hasTotal ? query.total + 1 : undefined
+            }
             {...layout.table}
           >
             {layout.colgroup}
             <TableHeader>
               <TableRow>
                 <TableHead sticky={0}>
-                  <BrowseSelectVisible selection={selection} />
+                  {hierarchy ? (
+                    <BrowseSelectionCheckbox
+                      aria-label="Select visible rows"
+                      checked={
+                        checkedVisible.length > 0 &&
+                        checkedVisible.length === folderWindow.visible.length
+                      }
+                      mixed={
+                        checkedVisible.length > 0 &&
+                        checkedVisible.length !== folderWindow.visible.length
+                      }
+                      disabled={!folderWindow.visible.length}
+                      onChange={(event) => {
+                        for (const { index, id } of folderWindow.visible) {
+                          if (selection.has(index, id) !== event.target.checked)
+                            selection.toggle(index, id, false)
+                        }
+                      }}
+                    />
+                  ) : (
+                    <BrowseSelectVisible selection={selection} />
+                  )}
                 </TableHead>
                 {shown.map((column) =>
                   column.key === 'savedView' || column.key === 'seriesType' ? (
@@ -604,145 +1149,165 @@ export default function PlaylistsWorkspace() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {query.hasTotal && query.total === 0 && (
+              {!hierarchy && query.hasTotal && query.total === 0 && (
                 <TableState colSpan={1 + columns.count}>
-                  {q || active.length || libraryScopeFilterCount(scope) ? (
-                    'No playlists match.'
-                  ) : imports ? (
+                  {!filtered && imports && !collections ? (
                     <>
                       No playlists.{' '}
                       <Link href={importHref}>Import playlists</Link>
                     </>
                   ) : (
-                    'No playlists.'
+                    empty
                   )}
                 </TableState>
               )}
-              <SecondaryVirtualRows
-                window={query}
-                colSpan={1 + columns.count}
-                renderRow={(playlist, index) => {
+              {hierarchy ? (
+                folderWindow.groups.map((group) => {
+                  if (group.kind === 'folder') {
+                    const { folder } = group
+                    return (
+                      <TableRow
+                        key={`folder-${folder.id}`}
+                        className="playlist-folder-row"
+                      >
+                        <TableCell sticky={0} />
+                        {shown.map((column) =>
+                          column.key === 'name' ? (
+                            <TableCell
+                              key={column.key}
+                              sticky={rowSelectionWidth}
+                              stickyEdge
+                            >
+                              <div style={folderIndent(group.depth)}>
+                                {renderFolder(folder, group.near)}
+                              </div>
+                            </TableCell>
+                          ) : (
+                            <TableCell key={column.key}>
+                              {column.key === 'type' && 'Folder'}
+                              {column.key === 'savedView' &&
+                                formatItemCount(group.playlistCount, PLAYLISTS)}
+                            </TableCell>
+                          ),
+                        )}
+                      </TableRow>
+                    )
+                  }
+                  if (group.emptyFolder && group.parentId)
+                    return (
+                      <TableRow key={`contents-${group.parentId}`}>
+                        <TableCell sticky={0} />
+                        <TableCell colSpan={columns.count}>
+                          <div style={folderIndent(group.depth)}>
+                            {emptyFolder(group.parentId)}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    )
                   return (
-                    <TableRow
-                      key={playlist.id}
-                      aria-rowindex={index + 2}
-                      style={{ height: query.rowHeight }}
-                      {...browseSelectableRow(selection, index, playlist.id)}
-                      selected={
-                        playlist.id === selectedId ||
-                        selection.has(index, playlist.id)
+                    <SecondaryVirtualRows
+                      key={`contents-${group.parentId ?? 'root'}`}
+                      window={{ ...group, rowHeight: query.rowHeight }}
+                      colSpan={1 + columns.count}
+                      renderRow={(playlist, index) =>
+                        renderTableRow(playlist, index, group.depth)
                       }
-                    >
-                      <TableCell sticky={0}>
-                        <BrowseSelectRow
-                          selection={selection}
-                          index={index}
-                          id={playlist.id}
-                          title={playlist.name}
-                        />
-                      </TableCell>
-                      {shown.map((column) =>
-                        column.key === 'actions' ? (
-                          <TableCell key={column.key} align="end">
-                            {rowActions(playlist)}
-                          </TableCell>
-                        ) : column.key === 'name' ? (
-                          <TableCell
-                            key={column.key}
-                            sticky={rowSelectionWidth}
-                            stickyEdge
-                          >
-                            <PlaylistNameCell
-                              playlist={playlist}
-                              library={library}
-                              more={phoneMenu(playlist)}
-                            />
-                          </TableCell>
-                        ) : (
-                          <TableCell
-                            key={column.key}
-                            align={
-                              playlistNumericColumns.has(column.key)
-                                ? 'end'
-                                : undefined
-                            }
-                          >
-                            <PlaylistColumnValue
-                              column={column.key}
-                              playlist={playlist}
-                              library={library}
-                            />
-                          </TableCell>
-                        ),
-                      )}
-                    </TableRow>
+                    />
                   )
-                }}
-              />
+                })
+              ) : (
+                <SecondaryVirtualRows
+                  window={query}
+                  colSpan={1 + columns.count}
+                  renderRow={(playlist, index) =>
+                    renderTableRow(playlist, index)
+                  }
+                />
+              )}
             </TableBody>
           </table>
         </SecondaryTableScroll>
+      ) : hierarchy ? (
+        <div
+          ref={attachScroller}
+          onScroll={query.onScroll}
+          className="browse-scroller playlist-folder-gallery"
+          role="region"
+          aria-label={label}
+          aria-busy={hierarchyBusy}
+          tabIndex={0}
+          data-inspector-scroll=""
+        >
+          {folderWindow.groups.map((group) => {
+            if (group.kind === 'folder')
+              return (
+                <div
+                  key={`folder-${group.folder.id}`}
+                  className="playlist-folder-row"
+                  style={folderIndent(group.depth)}
+                >
+                  {renderFolder(group.folder, group.near, group.playlistCount)}
+                </div>
+              )
+            return (
+              <div
+                key={`contents-${group.parentId ?? 'root'}`}
+                className="playlist-folder-group"
+                style={folderIndent(group.depth)}
+              >
+                {group.emptyFolder && group.parentId ? (
+                  emptyFolder(group.parentId)
+                ) : (
+                  <NestedMediaCards
+                    inline
+                    window={{
+                      ...query,
+                      ...group,
+                      height: group.window.height,
+                      hasTotal: group.known !== undefined,
+                    }}
+                    view={presentation}
+                    mediaType="album"
+                    label={label}
+                    renderItem={renderCard}
+                  />
+                )}
+              </div>
+            )
+          })}
+        </div>
       ) : (
         <NestedMediaCards
           window={query}
           view={presentation}
           mediaType="album"
-          label="Playlists"
+          label={label}
           busy={query.isFetching}
-          empty={
-            q || active.length || libraryScopeFilterCount(scope)
-              ? 'No playlists match.'
-              : 'No playlists.'
-          }
-          renderItem={(playlist) => {
-            const target = playlistDestination(playlist, library)
-            return (
-              <NestedMediaCard
-                kind={target.kind}
-                {...(playlist.type === 'smart'
-                  ? {
-                      href: smartPlaylistHref(
-                        library,
-                        playlist.id,
-                        playlist.view ?? {},
-                      ),
-                    }
-                  : { id: playlist.id })}
-                mediaType={target.mediaType ?? 'album'}
-                view={presentation}
-                title={playlist.name}
-                artworkUrl={playlist.artworkUrl}
-                subtitle={[
-                  playlistTypeLabel(playlist),
-                  playlist.collection?.series?.type,
-                  playlist.inLibrary === false ? 'Outside library' : null,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-                metadata={
-                  <PlaylistColumnValue
-                    column="count"
-                    playlist={playlist}
-                    library={library}
-                  />
-                }
-                actions={
-                  <>
-                    <PlaylistRowPlayback
-                      playlist={playlist}
-                      library={library}
-                      more={phoneMenu(playlist)}
-                    />
-                    {rowActions(playlist)}
-                  </>
-                }
-              />
-            )
-          }}
+          empty={empty}
+          renderItem={renderCard}
         />
       )}
       {presentation === 'table' && (
-        <BrowseSelectionFooter selection={selection} identityLabel="Playlist" />
+        <BrowseSelectionFooter
+          selection={selection}
+          identityLabel={collections ? 'Collection' : 'Playlist'}
+          actions={
+            !collections && (
+              <Button
+                type="button"
+                onClick={() =>
+                  setFolderDialog({
+                    action: 'move-selection',
+                    count: selection.count,
+                    resolve: selection.resolve,
+                  })
+                }
+              >
+                Move to folder
+              </Button>
+            )
+          }
+        />
       )}
       <ResultLineSlot place="content" />
     </ResultSection>

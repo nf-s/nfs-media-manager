@@ -84,7 +84,7 @@ test('with nothing to save the rail has no actions and the drawer disables Save 
   assert.match(drawer, /aria-label="Smart playlist"/)
   assert.match(
     drawer,
-    /<option value="" selected="">Choose a saved view<\/option>/,
+    /<span class="ds-help" role="status">Loading smart playlists…<\/span>/,
   )
   assert.match(
     drawer,
@@ -128,8 +128,11 @@ test('an open smart playlist shows its name and Close; nothing to update while u
   assert.deepEqual(buttons(rail), ['Close'])
   assert.match(rail, /title="Close this smart playlist and clear its filters"/)
   const drawer = render(<SmartPlaylistsSection smart={state} />)
-  assert.match(drawer, /<option value="smart-1" selected="">Ambient<\/option>/)
-  assert.deepEqual(buttons(drawer), [])
+  assert.match(
+    drawer,
+    /aria-pressed="true".*<span class="ds-truncate">Ambient<\/span>/,
+  )
+  assert.deepEqual(buttons(drawer), ['Ambient'])
 })
 
 test('a changed smart playlist reads Changed and offers Update and Save as new', () => {
@@ -142,7 +145,11 @@ test('a changed smart playlist reads Changed and offers Update and Save as new',
   assert.deepEqual(buttons(rail), ['Update', 'Save as new', 'Close'])
   assert.match(rail, /<button[^>]*data-variant="primary"[^>]*>Update<\/button>/)
   const drawer = render(<SmartPlaylistsSection smart={state} />)
-  assert.deepEqual(buttons(drawer), ['Update “Ambient”', 'Save as new'])
+  assert.deepEqual(buttons(drawer), [
+    'Ambient',
+    'Update “Ambient”',
+    'Save as new',
+  ])
 })
 
 test('while the named smart playlist is read the rail offers nothing yet', () => {
@@ -233,7 +240,7 @@ test('Save creates the smart playlist with the view, opens it and reports with P
   const created = detail({ id: 'smart-9', name: 'Ambient' })
   const requests = mockApi(t, [{ playlist: created, addition: null }, created])
   const run = harness(ambientView, null)
-  await run.actions.save('Ambient')
+  await run.actions.save('Ambient', 'folder-1')
   assert.deepEqual(requests[0], {
     method: 'POST',
     url: 'http://api.test/api/v1/library-playlists',
@@ -242,6 +249,7 @@ test('Save creates the smart playlist with the view, opens it and reports with P
       library: 'tracks',
       name: 'Ambient',
       view: ambientView,
+      folderId: 'folder-1',
     },
   })
   assert.equal(run.params.get('smartPlaylist'), 'smart-9')
@@ -350,15 +358,13 @@ test('Saved view lists every smart playlist of the library, beyond the first pag
     client,
   )
   t.after(() => client.clear())
-  const options = [...html.matchAll(/<option value="([^"]*)"[^>]*>([^<]*)</g)]
-  assert.equal(options.length, 131)
   assert.deepEqual(
-    options.slice(1).map(([, id]) => id),
-    manySmart.map((row) => row.id),
+    buttons(html),
+    manySmart.map((row) => row.name),
   )
   assert.match(
     html,
-    /<option value="smart-120" selected="">Saved view 120<\/option>/,
+    /aria-pressed="true"(?:(?!<\/button>).)*<span class="ds-truncate">Saved view 120<\/span>/,
   )
 })
 

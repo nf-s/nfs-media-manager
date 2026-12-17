@@ -332,7 +332,9 @@ test('opens the exact public snapshot and retains the track through inspector an
   const picker = page.getByRole('dialog', {
     name: /Add “.+” to a playlist/,
   })
-  const search = picker.getByRole('searchbox', { name: 'Find a playlist' })
+  const search = picker.getByRole('searchbox', {
+    name: 'Find a playlist or folder',
+  })
   await expect(search).toBeVisible()
   await expect(picker.getByText('Eligible IDs (1)')).toBeVisible()
   await search.press('Escape')
@@ -950,6 +952,10 @@ test('uses an exact public occurrence while its source loads, and ignores late p
     })
     if (isMobile) await importPlaylist.tap()
     else await importPlaylist.click()
+    await page
+      .getByRole('dialog', { name: 'Import playlist' })
+      .getByRole('button', { name: 'Import', exact: true })
+      .click()
     await expect.poll(() => queuedImports).toEqual([{ playlistId }])
 
     if (isMobile) {

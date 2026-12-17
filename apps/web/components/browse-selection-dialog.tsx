@@ -1,6 +1,20 @@
 'use client'
 
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import {
+  Fragment,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
+import { Folder } from 'lucide-react'
+import {
+  FolderStatus,
+  PlaylistFolderDisclosure,
+  playlistHierarchyGroups,
+  usePlaylistFolders,
+} from './playlist-folders'
 import { useQuery } from '@tanstack/react-query'
 import { X } from 'lucide-react'
 import {
@@ -126,6 +140,20 @@ export function BrowseSelectionEvidence({
 }) {
   const [page, setPage] = useState(0)
   const [open, setOpen] = useState(initiallyOpen)
+  const [collapsed, setCollapsed] = useState(new Set<string>())
+  const library =
+    table === 'tracks/playlists'
+      ? 'tracks'
+      : table === 'albums/playlists'
+        ? 'albums'
+        : table === 'films/playlists'
+          ? 'films'
+          : table === 'mixes/playlists'
+            ? 'mixes'
+            : table === 'subscriptions/playlists'
+              ? 'subscriptions'
+              : null
+  const folders = usePlaylistFolders(library, open && !!library)
   const start = page * evidencePageSize
   const items = ids.slice(start, start + evidencePageSize)
   const unnamed = items.filter((id) => titles?.[id] === undefined)
@@ -139,6 +167,65 @@ export function BrowseSelectionEvidence({
   ]
   const widths = useTableWidths('browse-selection-evidence', columns)
   const layout = widths.layout(columns.map((column) => column.key))
+  const placements = new Map(
+    folders.data?.members.map((m) => [m.playlistId, m.origin]),
+  )
+  const { groups, totals } = playlistHierarchyGroups(
+    folders.data,
+    items.map((id) => ({
+      playlistId: id,
+      origin: placements.get(id) ?? 'library',
+    })),
+  )
+  function renderEvidence(parent: string | null, depth: number): ReactNode {
+    return (
+      <>
+        {folders.data?.folders
+          .filter((f) => f.parentId === parent && totals.has(f.id))
+          .map((f) => {
+            const expanded = !collapsed.has(f.id)
+            return (
+              <Fragment key={f.id}>
+                <TableRow group depth={depth}>
+                  <TableCell colSpan={2}>
+                    <span className="ds-cell-id">
+                      <PlaylistFolderDisclosure
+                        name={f.name}
+                        expanded={expanded}
+                        onToggle={() =>
+                          setCollapsed((old) => {
+                            const next = new Set(old)
+                            if (expanded) next.add(f.id)
+                            else next.delete(f.id)
+                            return next
+                          })
+                        }
+                      />
+                      <Folder className="ds-i" aria-hidden />
+                      {f.name}
+                    </span>
+                  </TableCell>
+                </TableRow>
+                {expanded && renderEvidence(f.id, depth + 1)}
+              </Fragment>
+            )
+          })}
+        {groups.get(parent)?.map(({ playlistId: id }) => {
+          const title = titles?.[id] ?? found.get(id)
+          return (
+            <TableRow key={id} depth={depth}>
+              <TableCell title={title}>
+                {title ?? (identities.isFetching ? '…' : '–')}
+              </TableCell>
+              <TableCell>
+                <span className="ds-mono ds-selection-record-id">{id}</span>
+              </TableCell>
+            </TableRow>
+          )
+        })}
+      </>
+    )
+  }
   return (
     <details
       className="ds-selection-evidence"
@@ -150,6 +237,7 @@ export function BrowseSelectionEvidence({
       </summary>
       {open && (
         <>
+          {library && <FolderStatus read={folders} />}
           <Table
             aria-label={label}
             containerClassName="ds-selection-evidence-table"
@@ -168,23 +256,7 @@ export function BrowseSelectionEvidence({
                 ))}
               </TableRow>
             </TableHeader>
-            <TableBody>
-              {items.map((id) => {
-                const title = titles?.[id] ?? found.get(id)
-                return (
-                  <TableRow key={id}>
-                    <TableCell title={title}>
-                      {title ?? (identities.isFetching ? '…' : '–')}
-                    </TableCell>
-                    <TableCell>
-                      <span className="ds-mono ds-selection-record-id">
-                        {id}
-                      </span>
-                    </TableCell>
-                  </TableRow>
-                )
-              })}
-            </TableBody>
+            <TableBody>{renderEvidence(null, 0)}</TableBody>
           </Table>
           {identities.isError && (
             <Button

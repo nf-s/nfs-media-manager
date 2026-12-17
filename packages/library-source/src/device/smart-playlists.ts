@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   isTagBrowseField,
   LIBRARY_PLAYLIST_FILTER_FIELD,
+  PLAYLIST_FOLDER_FILTER_FIELD,
   type LibraryPlaylistLibrary,
   type LibraryPlaylistView,
 } from '@repo/schemas/browse'
@@ -51,8 +52,11 @@ async function readPlaylistNames(
   for (const { view } of playlists) {
     const parsed = parseLibraryBrowseView(library, view)
     if (!parsed.success) continue
-    for (const filter of parsed.data.query.filters)
+    for (const filter of parsed.data.query.filters) {
+      if (filter.field === PLAYLIST_FOLDER_FILTER_FIELD)
+        unsupported('playlist-folder')
       if (filter.field === LIBRARY_PLAYLIST_FILTER_FIELD) ids.add(filter.value)
+    }
   }
   if (ids.size === 0) return new Map()
   const rows = await readRows(

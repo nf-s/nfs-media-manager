@@ -25,6 +25,7 @@ import {
   SPOTIFY_PLAYLIST_IMPORT_TASK,
   SPOTIFY_PLAYLIST_ITEM_LIMIT,
   SPOTIFY_PLAYLIST_RECONCILIATION_TASK,
+  type SpotifyPlaylistImportDestination,
   TrackQuerySchema,
 } from '@repo/schemas/tracks'
 import { env } from '@/env'
@@ -532,6 +533,7 @@ beforeEach(async () => {
   await databaseClient.delete(schema.spotifyPlaylistListing)
   await databaseClient.delete(schema.lastfmScrobble)
   await databaseClient.delete(schema.playlist)
+  await databaseClient.delete(schema.playlistFolder)
   await databaseClient.delete(schema.mediaItem)
   await databaseClient.delete(schema.artist)
   await databaseClient.delete(schema.tag)
@@ -1681,7 +1683,7 @@ describe('Spotify playlist imports', () => {
     expect(third.job?.jobId).not.toBe(first.job?.jobId)
   })
 
-  it('imports a public followed playlist through Groundsocial by default, preserving repeat dates and identity', async () => {
+  it('imports a public followed playlist through Groundsocial by default, preserving repeat dates, identity and folder placement', async () => {
     playlists[2] = { ...playlists[2], public: true, items: { total: 3 } }
     const privateId = spotifyId('privateshared')
     playlists.push({
@@ -1718,6 +1720,15 @@ describe('Spotify playlist imports', () => {
       encryptedValue: 'offline-fixture',
     })
     expect(await tasks(SPOTIFY_LISTING_TASK)).toEqual([])
+    const destination: SpotifyPlaylistImportDestination = {
+      library: 'tracks',
+      folderId: 'public-import-folder',
+    }
+    await databaseClient.insert(schema.playlistFolder).values({
+      id: destination.folderId,
+      name: 'Public imports',
+      library: destination.library,
+    })
     request.mockClear()
     const chosenPlaylists = {
       playlists: [
@@ -1727,6 +1738,7 @@ describe('Spotify playlist imports', () => {
       ],
       likedSongs: false,
       confirmBroadRun: true,
+      destination,
     }
     expect(
       await queueSpotifyPlaylistImports(chosenPlaylists, USER_ID),
@@ -1746,6 +1758,7 @@ describe('Spotify playlist imports', () => {
       provider: LIBRARY_JOB_PROVIDER,
       status: 'queued',
       options: {
+        destination,
         publicSnapshot: {
           provider,
           playlistId: id,
@@ -1866,6 +1879,9 @@ describe('Spotify playlist imports', () => {
     expect((await getSpotifyPlaylistImports()).jobs[FOLLOWED]?.status).toBe(
       'succeeded',
     )
+    expect(
+      await databaseClient.select().from(schema.playlistFolderMember),
+    ).toMatchObject([{ ...destination, origin: 'imported', playlistId: id }])
     const detail = await getPlaylistDetail(
       id,
       detailQuery({ kind: 'track', sortBy: 'position', direction: 'asc' }),
@@ -1909,10 +1925,30 @@ describe('Spotify playlist imports', () => {
       ),
     ).toMatchObject({ current: true, stored: { playlistId: id } })
 
-    expect(await queuePublicSpotifyPlaylistImport(USER_ID, id)).toMatchObject({
-      queued: 1,
+    const cachedDestination = {
+      ...destination,
+      folderId: 'cached-import-folder',
+    }
+    await databaseClient.insert(schema.playlistFolder).values({
+      id: cachedDestination.folderId,
+      name: 'Cached imports',
+      library: cachedDestination.library,
     })
+    expect(
+      await queuePublicSpotifyPlaylistImport(
+        USER_ID,
+        id,
+        false,
+        cachedDestination,
+      ),
+    ).toMatchObject({ queued: 1 })
     await processQueuedJobs()
+    expect(request).not.toHaveBeenCalled()
+    expect(
+      await databaseClient.select().from(schema.playlistFolderMember),
+    ).toMatchObject([
+      { ...cachedDestination, origin: 'imported', playlistId: id },
+    ])
     expect(await tasks(SPOTIFY_LISTING_TASK)).toHaveLength(1)
     const stored = await databaseClient.select().from(schema.playlist)
     expect(
@@ -2750,11 +2786,116 @@ describe('Spotify playlist imports', () => {
     ])
   })
 
-  it('keeps the album members of a legacy playlist with the same name', async () => {
-    await addAlbum('legacy-album', 'Legacy Album')
+  it('places account imports when published or unchanged and preserves membership if the folder disappears', async () => {
+    await databaseClient.insert(schema.playlistFolder).values([
+      { id: 'spotify-tracks', name: 'Imported tracks', library: 'tracks' },
+      { id: 'spotify-albums', name: 'Imported albums', library: 'albums' },
+      { id: 'spotify-removed', name: 'Removed imports', library: 'tracks' },
+    ])
+    await listAll()
+    request.mockClear()
+    const input = {
+      playlists: [chosen(OWNED, 'Morning')],
+      likedSongs: false,
+      confirmBroadRun: false,
+    }
+    await expect(
+      queueSpotifyPlaylistImports(
+        {
+          ...input,
+          destination: { library: 'albums', folderId: 'spotify-tracks' },
+        },
+        USER_ID,
+      ),
+    ).rejects.toMatchObject({ response: { statusCode: 422 } })
+    expect(await tasks(SPOTIFY_PLAYLIST_IMPORT_TASK)).toHaveLength(0)
+    expect(request).not.toHaveBeenCalled()
+    const tracksDestination: SpotifyPlaylistImportDestination = {
+      library: 'tracks',
+      folderId: 'spotify-tracks',
+    }
+    await queueSpotifyPlaylistImports(
+      { ...input, destination: tracksDestination },
+      USER_ID,
+    )
+    await processQueuedJobs()
+    const id = await playlistId('Morning')
+    const member = schema.playlistFolderMember
+    const placements = () =>
+      databaseClient
+        .select({
+          library: member.library,
+          folderId: member.folderId,
+          playlistId: member.playlistId,
+          origin: member.origin,
+        })
+        .from(member)
+        .orderBy(member.library)
+    const entry = { ...tracksDestination, origin: 'imported', playlistId: id }
+    expect(await placements()).toEqual([entry])
+
+    request.mockClear()
+    const albumDestination: SpotifyPlaylistImportDestination = {
+      library: 'albums',
+      folderId: 'spotify-albums',
+    }
+    await queueSpotifyPlaylistImports(
+      { ...input, destination: albumDestination },
+      USER_ID,
+    )
+    await processQueuedJobs()
+    expect(requestedPaths()).not.toContain(`/v1/playlists/${OWNED}/items`)
+    const expected = [{ ...entry, ...albumDestination }, entry]
+    expect(await placements()).toEqual(expected)
+
+    playlists[0] = { ...playlists[0], snapshot_id: 'owned-next' }
+    entries[OWNED] = [
+      track('folderpublication', { title: 'Latest membership' }),
+    ]
+    await queueSpotifyPlaylistImports(
+      {
+        ...input,
+        destination: { library: 'tracks', folderId: 'spotify-removed' },
+      },
+      USER_ID,
+    )
     await databaseClient
-      .insert(schema.playlist)
-      .values({ id: 'legacy-morning', name: 'Morning', kind: 'playlist' })
+      .delete(schema.playlistFolder)
+      .where(eq(schema.playlistFolder.id, 'spotify-removed'))
+    await processQueuedJobs()
+    expect(await titles()).toEqual(['Latest membership'])
+    expect(await placements()).toEqual(expected)
+
+    await queueSpotifyPlaylistImports(input, USER_ID)
+    await processQueuedJobs()
+    expect(await placements()).toEqual(expected)
+  })
+
+  it('keeps the album members and folder placement when an import keeps the legacy playlist ID', async () => {
+    await addAlbum('legacy-album', 'Legacy Album')
+    await databaseClient.insert(schema.playlist).values([
+      { id: 'legacy-morning', name: 'Morning', kind: 'playlist' },
+      {
+        id: 'discovered-morning',
+        name: 'Discovered Morning',
+        kind: 'playlist',
+        catalogProvider: 'spotify',
+        catalogExternalId: OWNED,
+        spotifyId: OWNED,
+        addedToLibrary: true,
+      },
+    ])
+    await databaseClient.insert(schema.playlistFolder).values({
+      id: 'legacy-folder',
+      name: 'Legacy imports',
+      library: 'tracks',
+    })
+    await databaseClient.insert(schema.playlistFolderMember).values({
+      library: 'tracks',
+      folderId: 'legacy-folder',
+      origin: 'imported',
+      playlistId: 'discovered-morning',
+    })
     await databaseClient
       .insert(schema.playlistItem)
       .values({ playlistId: 'legacy-morning', mediaItemId: 'legacy-album' })
@@ -2770,6 +2911,11 @@ describe('Spotify playlist imports', () => {
       trackCount: 3,
       albumCount: 1,
     })
+    expect(
+      await databaseClient.select().from(schema.playlistFolderMember),
+    ).toMatchObject([
+      { folderId: 'legacy-folder', playlistId: 'legacy-morning' },
+    ])
     expect(await removeImportedPlaylist('legacy-morning')).toEqual({
       removedTracks: 3,
     })

@@ -2,9 +2,10 @@
 
 import { useId, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ListMusic } from 'lucide-react'
+import { ListMusic, Sparkles } from 'lucide-react'
 import {
   LIBRARY_PLAYLIST_FILTER_FIELD,
+  PLAYLIST_FOLDER_FILTER_FIELD,
   type BrowseField,
   type BrowseFilter,
 } from '@repo/schemas/browse'
@@ -18,8 +19,8 @@ import {
 import { Button, mutationFeedback } from '@repo/ui/components/ui/button'
 import { Notice } from '@repo/ui/components/ds/feedback'
 import { RailActions, RailView, ViewName } from '@repo/ui/components/ds/rail'
-import { Select } from '@repo/ui/components/ds/toolbar'
 import type { BrowseHost } from '@/hooks/useBrowseHost'
+import type { FilterSuggestion } from '@/utils/browse-suggestions'
 import { clientQueryDefaults } from '@/utils/query-cache'
 import {
   createLibraryPlaylist,
@@ -52,6 +53,13 @@ import {
 import { FilterPanelSection } from './browse-filter-panel'
 import { useLibraryPlaylistNames } from './library-playlist-name'
 import { PlaylistNamePopover } from './playlist-name-popover'
+import {
+  PlaylistHierarchy,
+  playlistFolderPath,
+  playlistParent,
+  usePlaylistFolders,
+} from './playlist-folders'
+import { errorMessage } from './lastfm-sync'
 import { useConfig } from './providers'
 import { ReadButton } from './read-button'
 import { useReportResult, type ResultReport } from './result-line'
@@ -80,7 +88,7 @@ export type SmartPlaylistBrowse = {
   /** The open smart playlist's view differs from the current one. */
   changed: boolean
   /** Creates a smart playlist with the current view and opens it. */
-  save: (name: string) => Promise<void>
+  save: (name: string, folderId?: string | null) => Promise<void>
   /** Saves the current view over the open smart playlist's. */
   update: () => Promise<void>
   /** Clears the view and the smart playlist's ID. */
@@ -154,6 +162,15 @@ export function useSmartPlaylistBrowse({
   })
   const current =
     enabled && library ? browseView(library, host.params, order) : {}
+  const parsed = library && parseLibraryBrowseView(library, current)
+  const usesFolders = Boolean(
+    parsed &&
+    parsed.success &&
+    parsed.data.query.filters.some(
+      (filter) => filter.field === PLAYLIST_FOLDER_FILTER_FIELD,
+    ),
+  )
+  const folders = usePlaylistFolders(library, enabled && usesFolders)
   const playlistName = useLibraryPlaylistNames(
     library ? playlistIds(library, current) : [],
   )
@@ -174,6 +191,12 @@ export function useSmartPlaylistBrowse({
       library,
       view: current,
       playlistName,
+      folderName: (folderId) => {
+        if (!folders.data) return undefined
+        return folders.data.folders.some((folder) => folder.id === folderId)
+          ? playlistFolderPath(folders.data, folderId)
+          : null
+      },
       fields,
     }),
     canSave: browseViewHasCriteria(library, current),
@@ -224,12 +247,13 @@ export function smartPlaylistActions({
 }): Pick<SmartPlaylistBrowse, 'save' | 'update' | 'close' | 'choose'> {
   const playlists = { label: 'Playlists', href: libraryPlaylistsHref(library) }
   return {
-    async save(name) {
+    async save(name, folderId) {
       const { playlist } = await createLibraryPlaylist(apiBaseUrl, {
         type: 'smart',
         library,
         name,
         view,
+        ...(folderId ? { folderId } : {}),
       })
       remember(playlist)
       updateBrowse((params) => params.set(SMART_PLAYLIST_PARAM, playlist.id))
@@ -309,6 +333,12 @@ function SaveSmartPlaylistButton({
 }) {
   const id = useId()
   const anchor = useRef<HTMLButtonElement>(null)
+  const parsed = parseLibraryBrowseView(smart.library, smart.view)
+  const exclude = parsed.success
+    ? parsed.data.query.filters.flatMap((filter) =>
+        filter.field === PLAYLIST_FOLDER_FILTER_FIELD ? [filter.value] : [],
+      )
+    : []
   return (
     <>
       <Button
@@ -331,6 +361,7 @@ function SaveSmartPlaylistButton({
           anchor={anchor}
           initialName={smart.suggestedName}
           help={<SaveHelp sentence={smart.sentence} />}
+          folderDestination={{ library: smart.library, exclude }}
           onSubmit={smart.save}
         />
       )}
@@ -352,7 +383,7 @@ function UpdateButton({
   const feedback = mutationFeedback(update, {
     pending: 'Updating…',
     success: 'Updated',
-    error: 'Could not update · retry',
+    error: errorMessage(update.error, 'Could not update · retry'),
   })
   return (
     <Button
@@ -433,12 +464,12 @@ export function SmartPlaylistActions({
   return place === 'rail' ? <RailActions>{actions}</RailActions> : actions
 }
 
-/** The read of every smart playlist of a library, for the Saved view select. */
+/** The read of every smart playlist of a library, for the Saved view list. */
 export function smartPlaylistChoicesKey(library: LibraryPlaylistLibrary) {
   return [...libraryPlaylistsKey, 'smart', library]
 }
 
-/** Every smart playlist of one library, in name order, for the select. */
+/** Every smart playlist of one library, in name order, for the chooser. */
 function useSmartPlaylistChoices(
   library: LibraryPlaylistLibrary,
   enabled: boolean,
@@ -468,6 +499,7 @@ export function useLibraryPlaylistSuggestions(
   const { apiBaseUrl } = useConfig()
   const library = smart?.library ?? null
   const enabled = library !== null && search.trim() !== ''
+  const folders = usePlaylistFolders(library, enabled)
   const read = useQuery({
     queryKey: [...libraryPlaylistsKey, 'suggestions', library],
     queryFn: ({ signal }) =>
@@ -475,16 +507,43 @@ export function useLibraryPlaylistSuggestions(
     enabled,
     ...clientQueryDefaults,
   })
+  const tree = enabled ? folders.data : undefined
+  const suggestions =
+    enabled && library && read.data
+      ? libraryPlaylistSuggestions(
+          library,
+          read.data.map((playlist) => {
+            const parent = playlistParent(tree, 'library', playlist.id)
+            return parent
+              ? {
+                  ...playlist,
+                  name: `${playlistFolderPath(tree, parent)} / ${playlist.name}`,
+                }
+              : playlist
+          }),
+        )
+      : noPlaylistSuggestions
+  const folderSuggestions: FilterSuggestion[] =
+    tree?.folders.map((folder) => {
+      const path = playlistFolderPath(tree, folder.id)
+      return {
+        field: PLAYLIST_FOLDER_FILTER_FIELD,
+        value: folder.id,
+        name: path,
+        label: `Folder: ${path}`,
+        uncounted: true,
+        count: 0,
+      }
+    }) ?? []
   return {
-    ...(enabled && library && read.data
-      ? libraryPlaylistSuggestions(library, read.data)
-      : noPlaylistSuggestions),
-    isError: enabled && read.isError,
+    options: [...suggestions.options, ...folderSuggestions],
+    smartPlaylists: suggestions.smartPlaylists,
+    isError: enabled && (read.isError || folders.isError),
   }
 }
 
 /**
- * Filters → Smart playlists (PL-42): the Saved view select, the current view
+ * Filters → Smart playlists (PL-42): the Saved view list, the current view
  * written out, and Save current view, or Update “Name” and Save as new while
  * the open smart playlist is changed.
  */
@@ -507,30 +566,43 @@ export function SmartPlaylistsSection({
       onToggle={setShown}
     >
       <div className="browse-form">
-        <label className="ds-field">
+        <div className="ds-field">
           <span className="ds-label">Saved view</span>
-          <Select
-            controlSize="md"
-            aria-label="Smart playlist"
-            value={open?.id ?? ''}
-            onChange={(event) => {
-              const playlist = listed.find(
-                (row) => row.id === event.target.value,
+          <div role="group" aria-label="Smart playlist" className="ds-pop-list">
+            {listed.length ? (
+              <PlaylistHierarchy
+                library={smart.library}
+                entries={listed.map((playlist) => ({
+                  ...playlist,
+                  playlistId: playlist.id,
+                  origin: 'library',
+                }))}
+                renderItem={(playlist) => (
+                  <button
+                    type="button"
+                    className="ds-menu-item"
+                    aria-pressed={open?.id === playlist.id}
+                    onClick={() => {
+                      if (playlist.view)
+                        smart.choose({ id: playlist.id, view: playlist.view })
+                    }}
+                  >
+                    <Sparkles className="ds-i" data-size="sm" aria-hidden />
+                    <span className="ds-truncate">{playlist.name}</span>
+                  </button>
+                )}
+              />
+            ) : (
+              !choices.isError && (
+                <span className="ds-help" role="status">
+                  {choices.isPending
+                    ? 'Loading smart playlists…'
+                    : 'No smart playlists.'}
+                </span>
               )
-              if (playlist?.view)
-                smart.choose({ id: playlist.id, view: playlist.view })
-            }}
-          >
-            <option value="">
-              {choices.isPending && shown ? 'Loading…' : 'Choose a saved view'}
-            </option>
-            {listed.map((playlist) => (
-              <option key={playlist.id} value={playlist.id}>
-                {playlist.name}
-              </option>
-            ))}
-          </Select>
-        </label>
+            )}
+          </div>
+        </div>
         {choices.isError && (
           <Notice
             tone="danger"

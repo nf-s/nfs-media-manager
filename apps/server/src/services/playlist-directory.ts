@@ -3,6 +3,7 @@ import { playlistChoiceId } from './public-playlist-source'
 import { z } from 'zod'
 import {
   LIBRARY_PLAYLIST_FILTER_FIELD,
+  PLAYLIST_FOLDER_FILTER_FIELD,
   LibraryPlaylistLibrarySchema,
   LibraryPlaylistTypeSchema,
   LibraryPlaylistViewSchema,
@@ -47,6 +48,10 @@ import { collectionDirectoryReader } from './collection-directory-query'
 import { listedEntry } from './library-playlist-entries'
 import { ensureLegacySavedViews } from './library-playlist-legacy-views'
 import { listsImportedPlaylists } from './library-playlist-names'
+import {
+  matchesPlaylistPath,
+  playlistFolderPaths,
+} from './playlist-folder-search'
 import {
   latestPublicPlaylistSnapshot,
   playlistAlbumMembers,
@@ -412,11 +417,32 @@ function playlistDirectoryFilter(query: PlaylistBrowseQuery) {
     conditions.push(sql`false`)
   if (query.q) {
     const pattern = escapedSubstring(query.q)
+    const library = query.playlistFolderLibrary
+    const name = library
+      ? matchesPlaylistPath(
+          library,
+          'imported',
+          sql`p.id`,
+          sql`p.name`,
+          query.q,
+        )
+      : sql`p.name ilike ${pattern}`
     conditions.push(
-      sql`(p.name ilike ${pattern} or p.owner_name ilike ${pattern} or p.description ilike ${pattern})`,
+      sql`(${name} or p.owner_name ilike ${pattern} or p.description ilike ${pattern})`,
     )
   }
-  if (query.name) conditions.push(matchesSubstring(sql`p.name`, query.name))
+  if (query.name)
+    conditions.push(
+      query.playlistFolderLibrary
+        ? matchesPlaylistPath(
+            query.playlistFolderLibrary,
+            'imported',
+            sql`p.id`,
+            sql`p.name`,
+            query.name,
+          )
+        : matchesSubstring(sql`p.name`, query.name),
+    )
   if (query.owner)
     conditions.push(matchesSubstring(sql`p.owner_name`, query.owner))
   if (query.description)
@@ -715,8 +741,19 @@ function libraryDirectoryFilter(
   ]
   if (query.seriesType || (query.collectionSources && !query.sources?.length))
     conditions.push(sql`false`)
-  for (const text of [query.q, query.name])
-    if (text) conditions.push(matchesSubstring(sql`lp.name`, text))
+  if (query.q)
+    conditions.push(
+      query.playlistFolderLibrary
+        ? matchesPlaylistPath(
+            library,
+            'library',
+            sql`lp.id`,
+            sql`lp.name`,
+            query.q,
+          )
+        : matchesSubstring(sql`lp.name`, query.q),
+    )
+  if (query.name) conditions.push(matchesSubstring(sql`lp.name`, query.name))
   if (query.sources?.length && !query.sources.includes('library'))
     conditions.push(sql`false`)
   if (query.types?.length) conditions.push(oneOf(sql`lp.type`, query.types))
@@ -778,15 +815,19 @@ async function filterSavedViewText(
   names: Map<string, string | null>,
 ) {
   const ids = new Set<string>()
+  const folderIds = new Set<string>()
   for (const { view } of candidates) {
     const parsed = parseLibraryBrowseView(library, view)
     if (!parsed.success) continue
-    for (const filter of parsed.data.query.filters)
+    for (const filter of parsed.data.query.filters) {
+      if (filter.field === PLAYLIST_FOLDER_FILTER_FIELD)
+        folderIds.add(filter.value)
       if (
         filter.field === LIBRARY_PLAYLIST_FILTER_FIELD &&
         !names.has(filter.value)
       )
         ids.add(filter.value)
+    }
   }
   const references = [...ids]
   const batchSize = 500
@@ -800,9 +841,24 @@ async function filterSavedViewText(
       names.set(row.id, row.name)
   }
   const playlistName = (id: string) => names.get(id) ?? null
+  const folders = new Map<string, string>()
+  if (folderIds.size) {
+    const result = await db.execute(sql`${playlistFolderPaths(library)}
+      select id, path as name from paths where ${oneOf(sql`id`, [...folderIds])}`)
+    for (const row of PlaylistNameRowsSchema.parse(result.rows))
+      folders.set(row.id, row.name)
+  }
+  const folderName = (id: string) => folders.get(id) ?? null
   const needle = text.toLowerCase()
   return candidates.filter(({ view }) =>
-    describeSavedView({ library, view, playlistName, timeZone, keyNotation })
+    describeSavedView({
+      library,
+      view,
+      playlistName,
+      folderName,
+      timeZone,
+      keyNotation,
+    })
       .toLowerCase()
       .includes(needle),
   )
@@ -898,13 +954,16 @@ async function readSmartPlaylistCounts(
     }
     return results
   }
-  const rolling = entries.some(
+  const dynamic = entries.some(
     ([, { query }]) =>
-      'listening' in query &&
-      query.listening?.rules.some(({ period }) => period.kind === 'rolling'),
+      query.filters.some(
+        ({ field }) => field === PLAYLIST_FOLDER_FILTER_FIELD,
+      ) ||
+      ('listening' in query &&
+        query.listening?.rules.some(({ period }) => period.kind === 'rolling')),
   )
   const key = checksumJson([library, [...views.keys()].sort()])
-  return new Map(rolling ? await load() : await smartCountCache(key, load))
+  return new Map(dynamic ? await load() : await smartCountCache(key, load))
 }
 
 async function countSmartCandidates(
@@ -1035,6 +1094,7 @@ const CollectionDataSchema = z.object({
 })
 const CombinedRowsSchema = z.array(
   DirectoryRowsSchema.element.extend({
+    directory_position: z.number().int().optional(),
     origin: z.enum(['imported', 'library', 'collection']),
     type: PlaylistDirectoryTypeSchema,
     collection: CollectionDataSchema.nullable(),
@@ -1156,12 +1216,22 @@ async function orderedPlaylistDirectory(
     : sql``
   const order = sql`order by sort_value ${direction} nulls last, lower(name), id, origin`
   const collections = await collectionPart(query, library)
-  const combined = (playlists: SQL) => ({
-    directory: collections
+  const combined = (playlists: SQL) => {
+    const directory = collections
       ? sql`${playlists} union all ${collections}`
-      : playlists,
-    order,
-  })
+      : playlists
+    if (!query.parentFolder) return { directory, order }
+    // Selection positions refer to the whole matching directory, including collapsed branches.
+    return {
+      directory: sql`select ranked.* from (
+      select all_rows.*, (row_number() over (${order})-1)::int as directory_position
+      from (${directory}) all_rows
+    ) ranked left join playlist_folder_member assignment on assignment.library=${library}
+      and assignment.origin=ranked.origin and assignment.playlist_id=ranked.id
+    where ${query.parentFolder === 'root' ? sql`assignment.folder_id is null` : sql`assignment.folder_id=${query.parentFolder}`}`,
+      order,
+    }
+  }
   if (eligibleOnly) return combined(imported)
   const smart = await libraryDirectoryRead(query, library)
   const directory = sql`${listsImportedPlaylists(library) ? sql`${imported} union all` : sql``}
@@ -1205,6 +1275,7 @@ async function listDirectoryPage(
       await directoryReader(query)((database) =>
         database.execute(sql`
     select origin, id, name, library, type, view, collection,
+      ${query.parentFolder ? sql`directory_position,` : sql``}
       ${isoTimestamp(sql`created_at`)} as created_at,
       ${isoTimestamp(sql`updated_at`)} as updated_at,
       case when origin = 'library' and type = 'playlist' then (
@@ -1252,7 +1323,12 @@ async function listDirectoryPage(
   )
   const items = page.flatMap((row): PlaylistSummary[] => {
     if (row.origin === 'library')
-      return [librarySummary(DirectoryRowsSchema.element.parse(row), library)]
+      return [
+        {
+          ...librarySummary(DirectoryRowsSchema.element.parse(row), library),
+          directoryPosition: row.directory_position,
+        },
+      ]
     if (row.origin === 'collection' && row.collection) {
       const data = row.collection
       const series =
@@ -1284,6 +1360,7 @@ async function listDirectoryPage(
         PlaylistSummarySchema.parse({
           ...collection,
           origin: 'collection',
+          directoryPosition: row.directory_position,
           type: row.type,
           collection,
           source: null,
@@ -1307,6 +1384,7 @@ async function listDirectoryPage(
           {
             ...summary,
             origin: 'imported',
+            directoryPosition: row.directory_position,
             type: 'playlist',
             library: null,
             view: null,
@@ -1331,7 +1409,7 @@ async function countDirectory(
   library: LibraryPlaylistLibrary,
   userId: string | null,
 ) {
-  if (query.includeCollections) {
+  if (query.includeCollections || query.parentFolder) {
     const { directory } = await orderedPlaylistDirectory(
       { ...query, sortBy: 'name' },
       library,

@@ -36,10 +36,12 @@ test('imports a Discogs list on request and links to the job', async ({
 
   const trigger = page.getByRole('button', { name: 'Import Discogs list' })
   await page.goto('/collections?mediaType=film')
-  await expect(page.getByRole('table', { name: 'Playlists' })).toBeVisible()
+  await expect(
+    page.getByRole('table', { name: 'Collections & series' }),
+  ).toBeVisible()
   await expect(trigger).toHaveCount(0)
 
-  await page.goto('/collections?mediaType=album')
+  await page.goto('/playlists?mediaType=album')
   await expect(page.getByRole('table', { name: 'Playlists' })).toBeVisible()
   // The server-rendered actions must still target their dialogs after hydration.
   const create = page.getByRole('button', { name: 'New playlist', exact: true })
@@ -56,6 +58,10 @@ test('imports a Discogs list on request and links to the job', async ({
   await page.keyboard.press('Escape')
   await expect(playlist).toBeHidden()
   await expect(create).toBeFocused()
+  await page.goto('/collections?mediaType=album')
+  await expect(
+    page.getByRole('table', { name: 'Collections & series' }),
+  ).toBeVisible()
   await trigger.click()
   const dialog = page.getByRole('dialog', { name: 'Import Discogs list' })
   await expect(dialog).toBeInViewport({ ratio: 1 })

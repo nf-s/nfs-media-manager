@@ -6,6 +6,7 @@ import {
   formatBrowseFilterValue,
   isTagBrowseField,
   LIBRARY_PLAYLIST_FILTER_FIELD,
+  PLAYLIST_FOLDER_FILTER_FIELD,
   trackBrowseFields,
   type BrowseField,
   type BrowseFilter,
@@ -426,10 +427,11 @@ export function invalidateLibraryPlaylists(
         head === 'item-appearances'
       )
         return true
+      if (!browseCollections.has(String(head))) return false
+      const key = JSON.stringify(queryKey)
       return (
-        playlistId !== undefined &&
-        browseCollections.has(String(head)) &&
-        JSON.stringify(queryKey).includes(playlistId)
+        key.includes(PLAYLIST_FOLDER_FILTER_FIELD) ||
+        (playlistId !== undefined && key.includes(playlistId))
       )
     },
   })
@@ -452,7 +454,7 @@ export function fetchLibraryPlaylistPage(
     page: String(parsed.page),
     size: String(parsed.size),
     ...(parsed.type ? { type: parsed.type } : {}),
-    ...(parsed.q ? { q: parsed.q } : {}),
+    ...(parsed.q ? { q: parsed.q, searchFolders: 'true' } : {}),
     ...(parsed.itemId ? { itemId: parsed.itemId } : {}),
   })
   return fetchApiData(

@@ -149,6 +149,7 @@ export function NestedMediaCards<Item>({
   browseList = false,
   head,
   className = '',
+  inline = false,
 }: {
   window: NestedMediaWindow<Item>
   view: CardView
@@ -167,6 +168,8 @@ export function NestedMediaCards<Item>({
   /** The List's column labels, as Browse lists show them above the rows. */
   head?: ReactNode
   className?: string
+  /** A grouped directory supplies its own shared scroller. */
+  inline?: boolean
 }) {
   const grid = view === 'grid'
   // Narrow Browse lists show artwork, title and the play pair only, as Browse
@@ -252,17 +255,8 @@ export function NestedMediaCards<Item>({
       </div>
     )
   }
-  return (
-    <div
-      ref={window.scroller}
-      onScroll={window.onScroll}
-      className={`browse-scroller ${className}`.trim()}
-      role="region"
-      aria-label={label}
-      aria-busy={busy}
-      tabIndex={0}
-      data-inspector-scroll=""
-    >
+  const content = (
+    <>
       {browseList && !grid && head && !compact && window.height > 0 && (
         <div className="bi-listhead">{head}</div>
       )}
@@ -285,6 +279,21 @@ export function NestedMediaCards<Item>({
               {empty}
             </div>
           ))}
+    </>
+  )
+  if (inline) return content
+  return (
+    <div
+      ref={window.scroller}
+      onScroll={window.onScroll}
+      className={`browse-scroller ${className}`.trim()}
+      role="region"
+      aria-label={label}
+      aria-busy={busy}
+      tabIndex={0}
+      data-inspector-scroll=""
+    >
+      {content}
     </div>
   )
 }

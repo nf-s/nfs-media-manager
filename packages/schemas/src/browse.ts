@@ -448,6 +448,9 @@ export type LibraryPlaylistView = z.infer<typeof LibraryPlaylistViewSchema>
  */
 export const LIBRARY_PLAYLIST_FILTER_FIELD = 'libraryPlaylist'
 
+/** The exact ID of a folder in the current library's playlist directory. */
+export const PLAYLIST_FOLDER_FILTER_FIELD = 'playlistFolder'
+
 /** Providers explicitly included in the current Browse selection, in chip order. */
 export function selectedBrowseProviders(filters: readonly BrowseFilter[]) {
   return [

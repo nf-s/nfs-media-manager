@@ -51,6 +51,7 @@ export function PickerDuplicatesStep({
   feedback,
   busy,
   onCancel,
+  onBack,
   onAdd,
 }: {
   headingId: string
@@ -62,6 +63,7 @@ export function PickerDuplicatesStep({
   ) => ButtonFeedback | undefined
   busy: boolean
   onCancel: () => void
+  onBack?: () => void
   onAdd: (duplicates: LibraryPlaylistDuplicates) => void
 }) {
   const every = allPresent(subject, check)
@@ -72,6 +74,11 @@ export function PickerDuplicatesStep({
       title={playlistName}
       actions={
         <>
+          {onBack && (
+            <Button variant="ghost" disabled={busy} onClick={onBack}>
+              Back
+            </Button>
+          )}
           <Button variant="ghost" disabled={busy} onClick={onCancel}>
             Cancel
           </Button>

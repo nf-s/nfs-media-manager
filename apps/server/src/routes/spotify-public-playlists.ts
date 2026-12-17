@@ -191,13 +191,14 @@ app.openapi(
     },
   }),
   async (c) => {
-    const { playlistId, refresh } = c.req.valid('json')
+    const { playlistId, refresh, destination } = c.req.valid('json')
     return generateJsonResponse(
       c,
       await queuePublicSpotifyPlaylistImport(
         requireOwnerUser(c).id,
         playlistId,
         refresh === true,
+        destination,
       ),
       200,
     )

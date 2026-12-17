@@ -67,7 +67,9 @@ test('add a scrolled range, open its playlist and scrape its actual members', as
     exact: true,
   })
   await expect(dialog.getByText(/Select up to 500 tracks/)).toBeVisible()
-  await dialog.getByRole('searchbox', { name: 'Find a playlist' }).fill(name)
+  await dialog
+    .getByRole('searchbox', { name: 'Find a playlist or folder' })
+    .fill(name)
   const appended = page.waitForResponse(
     (r) =>
       r.url().endsWith(`/library-playlists/${playlist.id}/entries`) &&

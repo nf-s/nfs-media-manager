@@ -11,6 +11,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { useMutation } from '@tanstack/react-query'
+import type { LibraryPlaylistLibrary } from '@repo/schemas/library-playlists'
 import {
   Button,
   mutationFeedback,
@@ -19,6 +20,8 @@ import {
 import { Input } from '@repo/ui/components/ui/input'
 import { Label } from '@repo/ui/components/ui/label'
 import { useAnchoredPopover } from './action-menu'
+import { errorMessage } from './lastfm-sync'
+import { PlaylistFolderField } from './playlist-folders'
 import { playlistNameTaken } from '@/utils/library-playlists'
 
 /** What the name popover is for: its heading and its primary button. */
@@ -48,6 +51,12 @@ export const playlistNameWording: Record<
   },
 }
 
+type FolderDestination = {
+  library: LibraryPlaylistLibrary
+  initialFolderId?: string | null
+  exclude?: readonly string[]
+}
+
 /**
  * The name step: heading, Name, any help lines, "A playlist with this name
  * exists." on a clash, then Cancel and the primary button. Enter submits.
@@ -58,6 +67,7 @@ export function PlaylistNameForm({
   name,
   taken,
   help,
+  folder,
   feedback,
   onName,
   onCancel,
@@ -69,6 +79,7 @@ export function PlaylistNameForm({
   taken: boolean
   /** Lines under the field, such as a smart playlist's view written out. */
   help?: ReactNode
+  folder?: ReactNode
   feedback?: ButtonFeedback
   onName: (name: string) => void
   onCancel: () => void
@@ -102,6 +113,7 @@ export function PlaylistNameForm({
           />
         </div>
         {help}
+        {folder}
         {taken && (
           <span className="ds-help" role="alert">
             A playlist with this name exists.
@@ -144,6 +156,7 @@ export function PlaylistNamePopover({
   anchor,
   initialName = '',
   help,
+  folderDestination,
   isTaken = () => false,
   showOnMount = false,
   sheet = false,
@@ -155,11 +168,12 @@ export function PlaylistNamePopover({
   anchor: RefObject<HTMLElement | null>
   initialName?: string
   help?: ReactNode
+  folderDestination?: FolderDestination
   isTaken?: (name: string) => boolean
   showOnMount?: boolean
   /** A sheet at the bottom of a phone screen, as from a row's menu. */
   sheet?: boolean
-  onSubmit: (name: string) => Promise<unknown>
+  onSubmit: (name: string, folderId?: string | null) => Promise<unknown>
   onOpenChange?: (open: boolean) => void
 }) {
   const ownId = useId()
@@ -215,6 +229,7 @@ export function PlaylistNamePopover({
           mode={mode}
           initialName={initialName}
           help={help}
+          folderDestination={folderDestination}
           isTaken={isTaken}
           panel={panel}
           close={close}
@@ -231,6 +246,7 @@ function NameContent({
   mode,
   initialName,
   help,
+  folderDestination,
   isTaken,
   panel,
   close,
@@ -240,15 +256,20 @@ function NameContent({
   mode: PlaylistNameMode
   initialName: string
   help?: ReactNode
+  folderDestination?: FolderDestination
   isTaken: (name: string) => boolean
   panel: RefObject<HTMLDivElement | null>
   close: () => void
-  onSubmit: (name: string) => Promise<unknown>
+  onSubmit: (name: string, folderId?: string | null) => Promise<unknown>
 }) {
   const [name, setName] = useState(initialName)
+  const [folderId, setFolderId] = useState(
+    folderDestination?.initialFolderId ?? null,
+  )
   const [takenName, setTakenName] = useState<string | null>(null)
   const submit = useMutation({
-    mutationFn: onSubmit,
+    mutationFn: (submitted: string) =>
+      folderDestination ? onSubmit(submitted, folderId) : onSubmit(submitted),
     onSuccess: close,
     onError: (error, submitted) => {
       if (playlistNameTaken(error)) setTakenName(submitted.toLowerCase())
@@ -274,13 +295,26 @@ function NameContent({
       name={name}
       taken={taken}
       help={help}
+      folder={
+        folderDestination && (
+          <PlaylistFolderField
+            library={folderDestination.library}
+            value={folderId}
+            onChange={setFolderId}
+            exclude={folderDestination.exclude}
+            disabled={submit.isPending}
+          />
+        )
+      }
       feedback={
         submit.isError && playlistNameTaken(submit.error)
           ? undefined
           : mutationFeedback(submit, {
               pending: wording.pending,
               success: wording.submit,
-              error: wording.failed,
+              error: folderDestination
+                ? errorMessage(submit.error, wording.failed)
+                : wording.failed,
             })
       }
       onName={setName}

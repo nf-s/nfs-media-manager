@@ -10,7 +10,7 @@ import {
   useSyncExternalStore,
   type KeyboardEvent,
 } from 'react'
-import { Library, Search } from 'lucide-react'
+import { Folder, Library, Search } from 'lucide-react'
 import {
   keepPreviousData,
   skipToken,
@@ -18,6 +18,16 @@ import {
   useQuery,
 } from '@tanstack/react-query'
 import type { PlayableSearchProvider } from '@repo/schemas/provider-search'
+import type { LibraryPlaylistLibrary } from '@repo/schemas/browse'
+import Link from 'next/link'
+import { PlaylistFolderCount, PlaylistHierarchy } from './playlist-folders'
+import { useLibraryView } from './media-scope'
+import { scopedHref } from '@/utils/media-scope'
+import {
+  libraryItemsTitle,
+  libraryPlaylistsKey,
+  playlistLibraryViews,
+} from '@/utils/library-playlists'
 import type {
   ResourceSearchGroup,
   ResourceSearchGroupKind,
@@ -70,7 +80,6 @@ import { useLocalTrackSelection } from '@/hooks/useTrackSelection'
 import { TrackSelectionBar } from './track-merge-bar'
 import { RecentSourceRow, SearchResultRow } from './resource-search-row'
 import { fetchApiData } from '@/utils/api'
-import { libraryPlaylistsKey } from '@/utils/library-playlists'
 import {
   ExistingSourcesSchema,
   noRecentSources,
@@ -81,6 +90,69 @@ import {
   ProviderSearchSection,
   ProviderSearchToggle,
 } from './resource-search-provider'
+
+function PlaylistResults({
+  results,
+  start = 0,
+  highlighted,
+  rowId,
+}: Partial<Pick<LibraryResultsProps, 'highlighted' | 'rowId'>> & {
+  results: ResourceSearchResult[]
+  start?: number
+}) {
+  const view = useLibraryView()
+  type Entry = {
+    playlistId: string
+    origin: 'library' | 'imported'
+    position: number
+    result: ResourceSearchResult
+  }
+  const groups = new Map<LibraryPlaylistLibrary, Entry[]>()
+  results.forEach((result, offset) => {
+    if (result.kind !== 'playlist') return
+    const library = result.library ?? (view === 'album' ? 'albums' : 'tracks')
+    const rows = groups.get(library) ?? []
+    rows.push({
+      playlistId: result.id,
+      origin: result.playlistType === 'imported' ? 'imported' : 'library',
+      position: start + offset,
+      result,
+    })
+    groups.set(library, rows)
+  })
+  return [...groups].map(([library, entries]) => (
+    <PlaylistHierarchy
+      key={library}
+      library={library}
+      entries={entries}
+      renderFolder={(folder) => (
+        <>
+          <Link
+            className="ds-menu-item"
+            prefetch={false}
+            href={scopedHref(
+              '/playlists?folder=' + encodeURIComponent(folder.id),
+              playlistLibraryViews[library],
+            )}
+          >
+            <Folder className="ds-i" aria-hidden />
+            {folder.name}
+            <span className="ds-muted">{libraryItemsTitle(library)}</span>
+          </Link>
+          <PlaylistFolderCount library={library} folderId={folder.id} />
+        </>
+      )}
+      renderItem={({ result, position }) => (
+        <SearchResultRow
+          result={result}
+          id={rowId?.(position)}
+          kind={!rowId}
+          selected={position === highlighted}
+        />
+      )}
+    />
+  ))
+}
 
 /** The rows a group shows: its first results, or every page with Show all. */
 export type ShownGroup = {
@@ -228,6 +300,9 @@ function LibraryResults({
   if (!text) {
     const played = <RecentSources phone={phone} />
     if (!recent.length) return played
+    const recentPlaylists = recent.filter(
+      (result) => result.kind === 'playlist',
+    )
     const maxScrobbles = phone
       ? undefined
       : maximumTrackScrobbles(recent, (item) =>
@@ -238,15 +313,24 @@ function LibraryResults({
         {played}
         <Section title="Recently opened" flush>
           <List compact={phone}>
-            {recent.map((result) => (
-              <SearchResultRow
-                key={searchResultKey(result)}
-                result={result}
-                maxScrobbles={maxScrobbles}
-                tracks={result.kind === 'track' ? tracks : undefined}
-                kind
-              />
-            ))}
+            {recent.map((result) =>
+              result.kind === 'playlist' ? (
+                result === recentPlaylists[0] ? (
+                  <PlaylistResults
+                    key="recent-playlists"
+                    results={recentPlaylists}
+                  />
+                ) : null
+              ) : (
+                <SearchResultRow
+                  key={searchResultKey(result)}
+                  result={result}
+                  maxScrobbles={maxScrobbles}
+                  tracks={result.kind === 'track' ? tracks : undefined}
+                  kind
+                />
+              ),
+            )}
           </List>
           {tracks.indices.size > 0 && (
             <TrackSelectionBar selection={tracks.selection} />
@@ -304,6 +388,8 @@ function LibraryResults({
   }
   let index = 0
   return groups.map(({ group, results, expanded }) => {
+    const start = index
+    index += results.length
     const remaining = group.total - results.length
     const maxScrobbles =
       !phone && group.kind === 'track' && remaining === 0
@@ -332,19 +418,28 @@ function LibraryResults({
         }
       >
         <List compact={phone}>
-          {results.map((result) => {
-            const position = index++
-            return (
-              <SearchResultRow
-                key={searchResultKey(result)}
-                id={rowId(position)}
-                result={result}
-                maxScrobbles={maxScrobbles}
-                selected={position === highlighted}
-                tracks={result.kind === 'track' ? tracks : undefined}
-              />
-            )
-          })}
+          {group.kind === 'playlist' ? (
+            <PlaylistResults
+              results={results}
+              start={start}
+              highlighted={highlighted}
+              rowId={rowId}
+            />
+          ) : (
+            results.map((result, offset) => {
+              const position = start + offset
+              return (
+                <SearchResultRow
+                  key={searchResultKey(result)}
+                  id={rowId(position)}
+                  result={result}
+                  maxScrobbles={maxScrobbles}
+                  selected={position === highlighted}
+                  tracks={result.kind === 'track' ? tracks : undefined}
+                />
+              )
+            })
+          )}
           {expanded && remaining > 0 && more.hasNextPage && (
             <MoreRows
               count={Math.min(remaining, searchPageSize)}
@@ -639,9 +734,9 @@ export function ResourceSearch() {
   }
 
   function openHighlighted(event: KeyboardEvent<HTMLInputElement>) {
-    const link = document
-      .getElementById(rowId(highlighted))
-      ?.querySelector<HTMLAnchorElement>('a.ds-row-title')
+    const row = document.getElementById(rowId(highlighted))
+    if (!row || row.closest('[hidden]')) return
+    const link = row.querySelector<HTMLAnchorElement>('a.ds-row-title')
     if (!link) return
     const action = searchEnterAction({
       workspaceTabGesture: isWorkspaceTabGesture(event.nativeEvent),
@@ -671,7 +766,21 @@ export function ResourceSearch() {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       if (!rowCount) return
       event.preventDefault()
-      const index = moveSearchHighlight(highlighted, rowCount, event.key)
+      // A playlist branch may reorder or hide rows without changing their result IDs.
+      const prefix = rowPrefix + '-result-'
+      const shown = Array.from(document.querySelectorAll(`[id^="${prefix}"]`))
+        .filter((row) => !row.closest('[hidden]'))
+        .map((row) => Number(row.id.slice(prefix.length)))
+      const at = shown.indexOf(highlighted)
+      const index =
+        shown[
+          moveSearchHighlight(
+            at === -1 && event.key === 'ArrowUp' ? 0 : at,
+            shown.length,
+            event.key,
+          )
+        ]
+      if (index === undefined) return
       setHighlight({ key: highlightKey, index })
       document
         .getElementById(rowId(index))

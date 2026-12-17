@@ -2697,6 +2697,98 @@ a:focus-visible > .ds-logo[data-none] {
   gap: var(--ds-2);
   white-space: nowrap;
 }
+/* Inline playlist destinations. Leave room for names on deep branches. */
+.ds-playlist-disclosure > svg {
+  /* Swapping the arrow under a stationary pointer must not start another hover. */
+  pointer-events: none;
+}
+.ds-playlist-tree {
+  container-type: inline-size;
+  --ds-folder-step: var(--ds-7);
+}
+.ds-playlist-branch {
+  margin-inline-start: clamp(
+    0%,
+    (100cqi - var(--ds-rail) - var(--ds-8)) / var(--ds-folder-levels),
+    var(--ds-folder-step)
+  );
+  border-inline-start: 1px solid var(--ds-line);
+}
+.ds-playlist-line {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--ds-3);
+  min-height: var(--ds-h-md);
+}
+.ds-playlist-line > .ds-btn,
+.ds-playlist-line > .ds-i,
+.ds-playlist-line .ds-check {
+  flex: none;
+}
+.ds-playlist-line > .ds-menu-item {
+  flex: 1;
+  min-width: 0;
+}
+.ds-playlist-line .ds-check,
+.ds-playlist-line .ds-select {
+  margin-inline-start: auto;
+  width: auto;
+}
+.ds-playlist-line .ds-check {
+  width: var(--ds-6);
+}
+.ds-playlist-spacer {
+  flex: 0 0 var(--ds-h-xs);
+}
+.ds-playlist-tree .ds-menu-item,
+.ds-playlist-line .ds-menu-item {
+  height: auto;
+  min-height: var(--ds-h-md);
+  white-space: normal;
+  text-align: start;
+}
+.ds-playlist-tree .ds-menu-item .ds-truncate,
+.ds-playlist-tree .ds-playlist-line .ds-truncate,
+.ds-playlist-destination .ds-muted {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ds-playlist-tree .ds-menu-item > .ds-muted {
+  max-width: 45%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ds-playlist-leaf {
+  padding-inline-start: var(--ds-8);
+  min-width: 0;
+}
+.ds-playlist-destination {
+  min-width: 0;
+}
+.ds-playlist-destination .ds-pop-list {
+  max-height: min(40dvh, calc(var(--ds-h-touch) * 7));
+}
+.ds-pop-dialog:has(.ds-playlist-tree) {
+  width: min(calc(var(--ds-rail) * 2 + var(--ds-9)), 100%);
+}
+.ds-pop-dialog:has(.ds-playlist-tree) > .ds-pop-list {
+  max-height: min(60dvh, calc(var(--ds-h-touch) * 14));
+}
+@media (max-width: 700px) {
+  .ds-playlist-tree {
+    --ds-folder-step: var(--ds-6);
+  }
+  .ds-playlist-line,
+  .ds-playlist-tree .ds-menu-item,
+  .ds-playlist-line .ds-menu-item {
+    min-height: var(--ds-h-touch);
+  }
+  .ds-playlist-line {
+    padding-inline: var(--ds-4);
+    gap: var(--ds-4);
+  }
+}
 /* The place of a choice not loaded yet */
 .ds-pop-slot {
   display: flex;

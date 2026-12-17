@@ -109,8 +109,9 @@ async function identifyPlaylist(
     )
     .orderBy(playlist.id)
     .limit(1)
-  // Only publication competes with an append for the playlist's local tail.
-  const [stored] = await (publishing ? lookup.for('update') : lookup)
+  // Publication serializes with local appends. Folder membership writes can
+  // still check the playlist foreign key.
+  const [stored] = await (publishing ? lookup.for('no key update') : lookup)
   const name = target.source === 'spotify' ? target.name : LIKED_SONGS_NAME
   // A playlist that came with the legacy library keeps its album members.
   const [legacy] =
@@ -174,6 +175,18 @@ async function publishPlaylist(
         subjectId: stored.id,
       },
     )
+    // Keep the former import's placement if the surviving playlist does not
+    // already have one in that library.
+    await tx.execute(sql`
+      with previous_placements as (
+        select library, folder_id from playlist_folder_member
+        where origin = 'imported' and playlist_id = ${stored.id}
+        for update
+      )
+      insert into playlist_folder_member (library, folder_id, origin, playlist_id)
+      select library, folder_id, 'imported', ${id} from previous_placements
+      on conflict (library, origin, playlist_id) do nothing
+    `)
     await tx.delete(playlist).where(eq(playlist.id, stored.id))
   }
   const now = new Date()

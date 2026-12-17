@@ -20,6 +20,7 @@ import {
   type PlaylistPickerPlayback,
 } from './library-playlist-picker'
 import { useConfig } from './providers'
+import { PlaylistHierarchy } from './playlist-folders'
 import { ReadButton } from './read-button'
 import type { LibraryAddition } from '@/hooks/use-library-addition'
 import {
@@ -165,24 +166,35 @@ export function LibraryPlaylistMembershipRows({
 }: {
   playlists: readonly LibraryPlaylistSummary[]
 }) {
-  return playlists.map((playlist) => (
-    <ListRow
-      key={playlist.id}
-      thumb={
-        <Thumb size={40}>
-          <ListMusic className="ds-i" aria-hidden="true" />
-        </Thumb>
-      }
-      title={
-        <RowTitle>
-          <DetailLink kind="library-playlist" id={playlist.id}>
-            {playlist.name}
-          </DetailLink>
-        </RowTitle>
-      }
-      by={membershipLine(playlist)}
+  const library = playlists[0]?.library
+  if (!library) return null
+  return (
+    <PlaylistHierarchy
+      library={library}
+      entries={playlists.map((playlist) => ({
+        playlist,
+        playlistId: playlist.id,
+        origin: 'library',
+      }))}
+      renderItem={({ playlist }) => (
+        <ListRow
+          thumb={
+            <Thumb size={40}>
+              <ListMusic className="ds-i" aria-hidden="true" />
+            </Thumb>
+          }
+          title={
+            <RowTitle>
+              <DetailLink kind="library-playlist" id={playlist.id}>
+                {playlist.name}
+              </DetailLink>
+            </RowTitle>
+          }
+          by={membershipLine(playlist)}
+        />
+      )}
     />
-  ))
+  )
 }
 
 /** A failed read of the playlists that hold an item, with Retry. */

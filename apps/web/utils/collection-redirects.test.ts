@@ -21,6 +21,7 @@ test('old directories retain scope, selection, order and source filters', () => 
     'http://localhost',
   )
   assert.equal(url.pathname, '/playlists')
+  assert.equal(url.searchParams.get('directory'), 'collections')
   assert.deepEqual(JSON.parse(url.searchParams.get('types') ?? '[]'), [
     'collection',
     'series',

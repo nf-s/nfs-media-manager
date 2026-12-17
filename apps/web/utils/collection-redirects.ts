@@ -21,6 +21,7 @@ export function collectionRedirect(
     : mediaScope(params.get('mediaType'))
   params.set('mediaType', mediaType)
   if (path === '/playlists') {
+    params.set('directory', 'collections')
     params.set(
       'types',
       JSON.stringify(

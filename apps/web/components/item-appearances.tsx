@@ -1,11 +1,21 @@
 'use client'
 
-import { useDeferredValue, useState } from 'react'
+import {
+  Fragment,
+  useDeferredValue,
+  useLayoutEffect,
+  useState,
+  type ReactNode,
+} from 'react'
+import Link from 'next/link'
+import { useInfiniteQuery } from '@tanstack/react-query'
+import { Folder } from 'lucide-react'
 import {
   ItemAppearancePageSchema,
   type AppearanceSubject,
   type AppearanceType,
   type ItemAppearance,
+  type ItemAppearancePage,
   type ItemAppearanceSort,
 } from '@repo/schemas/appearances'
 import type { LibraryPlaylistLibrary } from '@repo/schemas/library-playlists'
@@ -27,10 +37,13 @@ import {
   formatDateTime,
   formatItemCount,
 } from '@repo/ui/lib/format'
-import { useEvidenceTableRows, useVirtualTable } from '@/hooks/useVirtualTable'
+import { useEvidenceTableRows } from '@/hooks/useVirtualTable'
 import { fetchApiData } from '@/utils/api'
+import { fitDetailList } from '@/utils/detail-list-space'
 import { itemAppearancesKey } from '@/utils/item-appearances'
+import { playlistLibraryViews } from '@/utils/library-playlists'
 import type { LibraryScopeState } from '@/utils/library-scope'
+import { scopedHref } from '@/utils/media-scope'
 import {
   MembershipEvidence,
   membershipRows,
@@ -38,6 +51,11 @@ import {
 } from './media-collection-memberships'
 import { SourcePopover } from './metadata-source-control'
 import { PublicPlaylistLookup } from './public-playlist-appearances'
+import {
+  PlaylistFolderDisclosure,
+  playlistHierarchyGroups,
+  usePlaylistFolders,
+} from './playlist-folders'
 import { ReadButton } from './read-button'
 import { useConfig } from './providers'
 import {
@@ -52,7 +70,6 @@ import {
   SecondaryTableScroll,
   SecondaryTableSearch,
   SecondaryTableToolbar,
-  SecondaryVirtualRows,
   useTableColumns,
   type TableColumn,
 } from './secondary-table'
@@ -362,33 +379,66 @@ export function ItemAppearances({
       ? { sortBy: 'name', direction: 'asc' }
       : { sortBy: 'subscribers', direction: 'desc' })
   const library = subjectLibraries[subject]
+  const tree = usePlaylistFolders(library)
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set())
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null)
+  useLayoutEffect(() => {
+    if (scroller) return fitDetailList(scroller)
+  }, [scroller])
+  useLayoutEffect(() => {
+    if (scroller) scroller.scrollTop = 0
+  }, [scroller, id, q, scope.scope, sortBy, direction])
   const columns = appearanceColumns(subject)
   const table = useTableColumns(`item-appearances-${subject}`, columns)
   const shown = columns.filter((column) => table.visible(column.key))
   const layout = table.layout(shown.map((column) => column.key))
   const filters = { libraryScope: scope.scope, q, sortBy, direction }
-  // Album and film memberships carry their evidence; tracks and artists
-  // reach theirs through the album.
-  const media = subject === 'album' || subject === 'film' ? subject : null
-  const rows = useEvidenceTableRows(media !== null && table.visible('name'))
-  const query = useVirtualTable({
-    rowHeight: rows.rowHeight,
+  const query = useInfiniteQuery({
     queryKey: [...itemAppearancesKey(subject, id), filters],
-    pageSize: PAGE_SIZE,
-    // As tall as the detail's spare room, as its other lists are: a table
-    // that grew with its rows would show every row and read every page.
-    fitDetail: true,
-    loadPage: (page, size, signal) =>
+    initialPageParam: 1,
+    retry: false,
+    queryFn: ({ pageParam, signal }) =>
       fetchApiData(
         apiBaseUrl,
         `/api/v1/${subjectPaths[subject]}/${encodeURIComponent(id)}/appearances?${new URLSearchParams(
-          { ...filters, page: String(page), size: String(size) },
+          { ...filters, page: String(pageParam), size: String(PAGE_SIZE) },
         )}`,
         ItemAppearancePageSchema,
         { signal },
       ),
+    getNextPageParam: (page: ItemAppearancePage) =>
+      page.page < page.pageCount ? page.page + 1 : undefined,
   })
-  const counts = query.firstPage?.scopeCounts
+  const counts = query.data?.pages[0]?.scopeCounts
+  const totalCount = query.data?.pages[0]?.totalCount
+  const rows = query.data?.pages.flatMap((page) => page.items) ?? []
+  const playlistRows = rows.flatMap(
+    (
+      row,
+    ): {
+      playlistId: string
+      origin: 'library' | 'imported'
+      row: ItemAppearance
+    }[] => {
+      if (row.entity === 'library-playlist')
+        return [{ playlistId: row.id, origin: 'library', row }]
+      return row.entity === 'playlist' && row.inLibrary
+        ? [{ playlistId: row.id, origin: 'imported', row }]
+        : []
+    },
+  )
+  const { groups, totals } = playlistHierarchyGroups(tree.data, playlistRows)
+  const nested = new Set(
+    [...groups].flatMap(([parent, entries]) =>
+      parent ? entries.map(({ row }) => row) : [],
+    ),
+  )
+  // Album and film memberships carry their evidence; tracks and artists
+  // reach theirs through the album.
+  const media = subject === 'album' || subject === 'film' ? subject : null
+  const evidenceRows = useEvidenceTableRows(
+    media !== null && table.visible('name'),
+  )
   const evidence = useCollectionMemberships(
     media ?? 'album',
     id,
@@ -419,6 +469,117 @@ export function ItemAppearances({
     <PublicPlaylistLookup key="lookup" trackId={id} onLookUp={showOutside} />
   )
   const sorting = { sortBy, direction, onSort: sort }
+  const retry = () =>
+    query.isFetchNextPageError ? query.fetchNextPage() : query.refetch()
+  function renderRow(row: ItemAppearance, depth: number) {
+    return (
+      <TableRow key={`${row.entity}:${row.id}`} depth={depth}>
+        {shown.map((column) =>
+          column.key === 'name' ? (
+            <TableCell key={column.key} sticky={0} stickyEdge>
+              <PlaylistNameCell
+                playlist={row}
+                library={library}
+                opens={opensCollection(row, subject)}
+                notes={
+                  media &&
+                  (row.entity === 'collection' ||
+                    row.entity === 'musicbrainz-series') && (
+                    <MembershipSources row={row} memberships={memberships} />
+                  )
+                }
+              />
+            </TableCell>
+          ) : column.key === 'type' ? (
+            <TableCell key={column.key}>
+              {typeLabels[row.appearanceType]}
+            </TableCell>
+          ) : column.key === 'itemTracks' ||
+            column.key === 'itemAlbums' ||
+            column.key === 'listedAs' ||
+            column.key === 'subscribers' ||
+            column.key === 'position' ||
+            column.key === 'enteredAt' ||
+            column.key === 'positionAt' ? (
+            <TableCell
+              key={column.key}
+              align={itemNumericColumns.has(column.key) ? 'end' : undefined}
+            >
+              <ItemValue column={column.key} row={row} />
+            </TableCell>
+          ) : column.key === 'actions' ||
+            column.key === 'savedView' ? null : column.key ===
+              tracksColumn(subject) &&
+            // An imported playlist's Tracks link to its tracks, as on Playlists.
+            !(
+              column.key === 'tracks' &&
+              row.inLibrary &&
+              row.entity === 'playlist'
+            ) ? (
+            <TableCell key={column.key} align="end">
+              <PlaylistTrackCount row={row} />
+            </TableCell>
+          ) : (
+            <TableCell
+              key={column.key}
+              align={playlistNumericColumns.has(column.key) ? 'end' : undefined}
+            >
+              <PlaylistColumnValue
+                column={column.key}
+                playlist={row}
+                library={library}
+              />
+            </TableCell>
+          ),
+        )}
+      </TableRow>
+    )
+  }
+  function branches(parent: string | null, depth: number) {
+    return tree.data?.folders
+      .filter((folder) => folder.parentId === parent && totals.has(folder.id))
+      .map((folder): ReactNode => {
+        const expanded = !collapsed.has(folder.id)
+        return (
+          <Fragment key={folder.id}>
+            <TableRow group depth={depth}>
+              <TableCell colSpan={table.count}>
+                <span className="ds-cell-id">
+                  <PlaylistFolderDisclosure
+                    name={folder.name}
+                    expanded={expanded}
+                    onToggle={() =>
+                      setCollapsed((current) => {
+                        const next = new Set(current)
+                        if (next.has(folder.id)) next.delete(folder.id)
+                        else next.add(folder.id)
+                        return next
+                      })
+                    }
+                  />
+                  <Folder className="ds-i" aria-hidden />
+                  <Link
+                    href={scopedHref(
+                      `/playlists?${new URLSearchParams({ folder: folder.id })}`,
+                      playlistLibraryViews[library],
+                    )}
+                    prefetch={false}
+                    className="ds-cell-title"
+                  >
+                    {folder.name}
+                  </Link>
+                </span>
+              </TableCell>
+            </TableRow>
+            {expanded && branches(folder.id, depth + 1)}
+            {expanded &&
+              groups
+                .get(folder.id)
+                ?.map(({ row }) => renderRow(row, depth + 1))}
+          </Fragment>
+        )
+      })
+  }
   // The counts follow the search, so only an unsearched list says the item
   // is in nothing.
   // The lookup's key keeps it mounted when its first rows replace the
@@ -447,7 +608,9 @@ export function ItemAppearances({
           showDiscovery: false,
         }}
         count={
-          query.hasTotal ? formatItemCount(query.total, ENTRIES) : undefined
+          totalCount === undefined
+            ? undefined
+            : formatItemCount(totalCount, ENTRIES)
         }
         columns={table.controls}
       />
@@ -455,7 +618,7 @@ export function ItemAppearances({
         <Notice
           tone="danger"
           action={
-            <ReadButton size="xs" read={query.retry}>
+            <ReadButton size="xs" read={retry}>
               Retry
             </ReadButton>
           }
@@ -463,9 +626,32 @@ export function ItemAppearances({
           Could not load playlists and collections.
         </Notice>
       )}
+      {tree.isError && (
+        <Notice
+          tone="danger"
+          action={
+            <ReadButton size="xs" read={() => tree.refetch()}>
+              Retry
+            </ReadButton>
+          }
+        >
+          Could not load playlist folders.
+        </Notice>
+      )}
       <SecondaryTableScroll
-        ref={query.scroller}
-        onScroll={query.onScroll}
+        ref={setScroller}
+        onScroll={(event) => {
+          const element = event.currentTarget
+          const bottom =
+            element.scrollTop + element.clientHeight >= element.scrollHeight - 1
+          if (
+            bottom &&
+            query.hasNextPage &&
+            !query.isFetching &&
+            !query.isError
+          )
+            void query.fetchNextPage({ cancelRefetch: false })
+        }}
         className="dtl-entries"
         role="region"
         aria-label="Appears in"
@@ -474,9 +660,13 @@ export function ItemAppearances({
       >
         <table
           className="ds-table"
-          data-touch={rows.dataTouch}
+          data-touch={evidenceRows.dataTouch}
           aria-label="Appears in"
-          aria-rowcount={query.hasTotal ? query.total + 1 : undefined}
+          aria-rowcount={
+            totalCount !== undefined && !totals.size
+              ? totalCount + 1
+              : undefined
+          }
           {...layout.table}
         >
           {layout.colgroup}
@@ -512,7 +702,7 @@ export function ItemAppearances({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {query.hasTotal && query.total === 0 && (
+            {totalCount === 0 && (
               <TableState colSpan={table.count}>
                 {q
                   ? 'No playlists or collections match.'
@@ -521,85 +711,23 @@ export function ItemAppearances({
                     : 'In no playlist or collection in the library.'}
               </TableState>
             )}
-            <SecondaryVirtualRows
-              window={query}
-              colSpan={table.count}
-              renderRow={(row: ItemAppearance, index) => (
-                <TableRow
-                  key={`${row.entity}:${row.id}`}
-                  aria-rowindex={index + 2}
-                  style={{ height: query.rowHeight }}
-                >
-                  {shown.map((column) =>
-                    column.key === 'name' ? (
-                      <TableCell key={column.key} sticky={0} stickyEdge>
-                        <PlaylistNameCell
-                          playlist={row}
-                          library={library}
-                          opens={opensCollection(row, subject)}
-                          notes={
-                            media &&
-                            (row.entity === 'collection' ||
-                              row.entity === 'musicbrainz-series') && (
-                              <MembershipSources
-                                row={row}
-                                memberships={memberships}
-                              />
-                            )
-                          }
-                        />
-                      </TableCell>
-                    ) : column.key === 'type' ? (
-                      <TableCell key={column.key}>
-                        {typeLabels[row.appearanceType]}
-                      </TableCell>
-                    ) : column.key === 'itemTracks' ||
-                      column.key === 'itemAlbums' ||
-                      column.key === 'listedAs' ||
-                      column.key === 'subscribers' ||
-                      column.key === 'position' ||
-                      column.key === 'enteredAt' ||
-                      column.key === 'positionAt' ? (
-                      <TableCell
-                        key={column.key}
-                        align={
-                          itemNumericColumns.has(column.key) ? 'end' : undefined
-                        }
-                      >
-                        <ItemValue column={column.key} row={row} />
-                      </TableCell>
-                    ) : column.key === 'actions' ||
-                      column.key === 'savedView' ? null : column.key ===
-                        tracksColumn(subject) &&
-                      // An imported playlist's Tracks link to its tracks, as on Playlists.
-                      !(
-                        column.key === 'tracks' &&
-                        row.inLibrary &&
-                        row.entity === 'playlist'
-                      ) ? (
-                      <TableCell key={column.key} align="end">
-                        <PlaylistTrackCount row={row} />
-                      </TableCell>
-                    ) : (
-                      <TableCell
-                        key={column.key}
-                        align={
-                          playlistNumericColumns.has(column.key)
-                            ? 'end'
-                            : undefined
-                        }
-                      >
-                        <PlaylistColumnValue
-                          column={column.key}
-                          playlist={row}
-                          library={library}
-                        />
-                      </TableCell>
-                    ),
-                  )}
-                </TableRow>
-              )}
-            />
+            {branches(null, 0)}
+            {rows.map((row) => !nested.has(row) && renderRow(row, 0))}
+            {(query.isPending || query.hasNextPage) && (
+              <TableState colSpan={table.count}>
+                {query.isPending ? (
+                  <span role="status">Loading appearances…</span>
+                ) : (
+                  <ReadButton
+                    size="xs"
+                    disabled={query.isFetching}
+                    read={() => query.fetchNextPage({ cancelRefetch: false })}
+                  >
+                    Load more appearances
+                  </ReadButton>
+                )}
+              </TableState>
+            )}
           </TableBody>
         </table>
       </SecondaryTableScroll>

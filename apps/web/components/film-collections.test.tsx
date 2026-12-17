@@ -183,7 +183,10 @@ async function render(
   })
   const params = new URLSearchParams(search)
   const mediaType = params.get('mediaType') === 'album' ? 'album' : 'film'
-  if (path === '/playlists') params.set('mediaType', mediaType)
+  if (path === '/playlists') {
+    params.set('mediaType', mediaType)
+    params.set('directory', 'collections')
+  }
   const fixture = mediaType === 'album' ? albumCollection : collection
   const details = members ?? fixture
   const page =
@@ -194,6 +197,9 @@ async function render(
     q: '',
     library: `${mediaType}s`,
     includeCollections: 'true',
+    types: JSON.stringify(
+      mediaType === 'album' ? ['collection', 'series'] : ['collection'],
+    ),
   }
   if (page)
     client.setQueryData(
@@ -222,10 +228,13 @@ async function render(
         totalCount: page.hasMore ? undefined : page.items.length,
       },
     )
-  if (directory.totalCount !== undefined)
-    client.setQueryData(['playlists', 'browse-count', matchParams], {
+  if (directory.totalCount !== undefined) {
+    const countParams = new URLSearchParams(matchParams)
+    countParams.sort()
+    client.setQueryData(['playlists', 'browse-count', countParams.toString()], {
       totalCount: directory.totalCount,
     })
+  }
   client.setQueryData(
     [`${mediaType}-collection`, fixture.id, 'position', 'asc', '', [], {}, 1],
     { ...details.items, summary: { ...details, sourceLinks: [] } },
@@ -303,7 +312,7 @@ test('the collection directory renders a bounded window before and after countin
       assert.match(html, /ds-skel/)
       assert.doesNotMatch(html, /aria-rowcount=/)
     } else {
-      assert.match(html, /305 playlists/)
+      assert.match(html, /305 results/)
       assert.match(html, /aria-rowcount="306"/)
       assert.match(html, /style="height:9152px;padding:0;border:0"/)
     }
@@ -328,7 +337,7 @@ test('Films navigation exposes Playlists and its shared sortable table controls'
   const html = await render('')
   assert.match(
     html,
-    /aria-current="page" href="\/playlists\?mediaType=film"><svg.*?<\/svg><span>Playlists</,
+    /aria-current="page" href="\/playlists\?mediaType=film&amp;directory=collections"><svg.*?<\/svg><span>Playlists</,
   )
   assert.match(html, /aria-label="Search and filter library"/)
   assert.match(html, /secondary-table-scroll/)
@@ -511,7 +520,7 @@ test('album and track navigation retain Playlists without a second Collections l
 
 test('the album collection directory opens a scoped collection with album actions', async () => {
   const html = await render('mediaType=album')
-  assert.match(html, /aria-label="Playlists"/)
+  assert.match(html, /aria-label="Collections &amp; series"/)
   assert.match(html, /title="Sort by Albums"/)
   assert.match(html, /title="Filter albums by Synthetic album collection"/)
   const href =

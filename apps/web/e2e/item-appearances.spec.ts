@@ -114,9 +114,13 @@ test('keeps the Appears in table one view tall while it loads and reads further 
   expect(loaded.height).toBeLessThan(page.viewportSize()?.height ?? 0)
   expect([...new Set(pages)]).toEqual([1])
 
-  await region.evaluate((element) =>
-    element.scrollTo({ top: element.scrollHeight }),
-  )
+  for (let next = 2; next <= Math.ceil(total / size); next += 1) {
+    await region.evaluate((element) =>
+      element.scrollTo({ top: element.scrollHeight }),
+    )
+    const first = String((next - 1) * size + 1).padStart(3, '0')
+    await expect(table.getByText(`Synthetic list ${first}`)).toBeVisible()
+  }
   await expect(table.getByText('Synthetic list 160')).toBeVisible()
   expect(pages).toContain(4)
 })

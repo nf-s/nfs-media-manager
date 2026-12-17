@@ -809,7 +809,9 @@ test('the bulk playlist picker finds a destination and adds the two selected tra
     name: 'Add 2 tracks to a playlist',
     exact: true,
   })
-  const search = picker.getByRole('searchbox', { name: 'Find a playlist' })
+  const search = picker.getByRole('searchbox', {
+    name: 'Find a playlist or folder',
+  })
   await expect(search).toBeFocused()
   await search.fill(name)
   await picker.getByRole('button', { name: 'New playlist…' }).click()
@@ -860,7 +862,9 @@ test('the bulk playlist picker finds a destination and adds the two selected tra
     .getByRole('button', { name: 'Add to playlist', exact: true })
     .click()
   const single = page.getByRole('dialog', { name: /Add “.+” to a playlist/ })
-  await single.getByRole('searchbox', { name: 'Find a playlist' }).fill(name)
+  await single
+    .getByRole('searchbox', { name: 'Find a playlist or folder' })
+    .fill(name)
   await expect(
     single.getByRole('button', { name: new RegExp(name) }),
   ).toHaveAccessibleName(/Already added/)
@@ -994,7 +998,7 @@ test('Tracks Browse adds an outside track from its More menu', async ({
   await bulkAdd.click()
   const picker = page.getByRole('dialog', { name: /Add .+ to a playlist/ })
   await picker
-    .getByRole('searchbox', { name: 'Find a playlist' })
+    .getByRole('searchbox', { name: 'Find a playlist or folder' })
     .fill('road trip')
   await picker.getByRole('button', { name: /Road Trip/ }).click()
   const confirm = page.getByRole('dialog', {
@@ -1005,7 +1009,7 @@ test('Tracks Browse adds an outside track from its More menu', async ({
   ).toBeVisible()
   await confirm.getByRole('button', { name: 'Cancel' }).click()
   await picker
-    .getByRole('searchbox', { name: 'Find a playlist' })
+    .getByRole('searchbox', { name: 'Find a playlist or folder' })
     .press('Escape')
   await expect(bulkAdd).toBeFocused()
   await expect(
@@ -1171,7 +1175,7 @@ test('Outside Tracks confirms selected admissions and retries only failed record
     name: 'Add 2 tracks to a playlist',
   })
   await picker
-    .getByRole('searchbox', { name: 'Find a playlist' })
+    .getByRole('searchbox', { name: 'Find a playlist or folder' })
     .fill(destination)
   await picker.getByRole('button', { name: new RegExp(destination) }).click()
   const confirmation = page.getByRole('dialog', {

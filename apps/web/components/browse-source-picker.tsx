@@ -197,6 +197,14 @@ function SourcePickerBody({
           ? `${count} across ${formatItemCount(request.ids.length, playlistNoun)} · shared items counted once`
           : `${count} selected`}
       </p>
+      {members && (
+        <BrowseSelectionEvidence
+          label="Selected playlists"
+          ids={request.ids}
+          table={picker.table}
+          identityLabel="Playlist"
+        />
+      )}
       <label className="ds-checkrow">
         <BrowseSelectionCheckbox
           checked={all}

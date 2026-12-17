@@ -279,7 +279,7 @@ test('the bulk playlist picker searches editable Spotify playlists and submits t
     name: 'Add 2 tracks to a playlist',
   })
   await picker
-    .getByRole('searchbox', { name: 'Find a playlist' })
+    .getByRole('searchbox', { name: 'Find a playlist or folder' })
     .fill('morning comm')
   const destination = picker.getByRole('button', { name: /Morning Commute/ })
   await expect(destination).toHaveAccessibleName(/Spotify/)
@@ -352,7 +352,7 @@ test('a mixed Browse selection adds only the existing Spotify recording without 
     ),
   ).toBeVisible()
   await picker
-    .getByRole('searchbox', { name: 'Find a playlist' })
+    .getByRole('searchbox', { name: 'Find a playlist or folder' })
     .fill('morning comm')
   await picker.getByRole('button', { name: /Morning Commute/ }).click()
   await expect(page.getByRole('link', { name: 'Open playlist' })).toBeVisible()
@@ -412,7 +412,9 @@ test('the track header searches imported playlists and stores only that track wi
   await expect(picker.getByRole('button').first()).toHaveAccessibleName(
     /Morning Commute/,
   )
-  const search = picker.getByRole('searchbox', { name: 'Find a playlist' })
+  const search = picker.getByRole('searchbox', {
+    name: 'Find a playlist or folder',
+  })
   await search.fill('morning comm')
   await expect(recent).toHaveCount(0)
   const destination = picker.getByRole('button', { name: /Morning Commute/ })
@@ -523,7 +525,9 @@ async function prepareTrackPlaylistMatch(
     return route.fulfill(reply({ ...stored, repeated: 0 }))
   })
   const picker = page.getByRole('dialog', { name: /Add .+ to a playlist/ })
-  const search = picker.getByRole('searchbox', { name: 'Find a playlist' })
+  const search = picker.getByRole('searchbox', {
+    name: 'Find a playlist or folder',
+  })
   const dialog = page.getByRole('dialog', { name: 'Spotify track search' })
 
   async function reviewMatch() {
@@ -532,7 +536,7 @@ async function prepareTrackPlaylistMatch(
       picker.getByText('This track has no Spotify recording to add.'),
     ).toBeVisible()
     await search.fill('morning comm')
-    await expect(picker.getByText('No playlist matches')).toBeVisible()
+    await expect(picker.getByText('No editable playlists match.')).toBeVisible()
     await expect(
       picker.getByRole('button', { name: /Morning Commute/ }),
     ).toHaveCount(0)
@@ -556,7 +560,7 @@ async function prepareTrackPlaylistMatch(
 
   async function addToSpotify() {
     await expect(
-      picker.getByRole('region', { name: 'Spotify playlists' }),
+      picker.getByRole('region', { name: 'Playlists' }),
     ).toBeVisible()
     await search.fill('morning comm')
     await picker.getByRole('button', { name: /Morning Commute/ }).click()
@@ -754,7 +758,7 @@ test('the track header asks before adding a track a Spotify playlist already hol
     .click()
   const picker = page.getByRole('dialog', { name: /Add .+ to a playlist/ })
   await picker
-    .getByRole('searchbox', { name: 'Find a playlist' })
+    .getByRole('searchbox', { name: 'Find a playlist or folder' })
     .fill('morning comm')
   await picker.getByRole('button', { name: /Morning Commute/ }).click()
   const duplicates = page.getByRole('dialog', {
@@ -777,7 +781,7 @@ test('the track header asks before adding a track a Spotify playlist already hol
     .getByRole('button', { name: 'Add to playlist', exact: true })
     .click()
   await picker
-    .getByRole('searchbox', { name: 'Find a playlist' })
+    .getByRole('searchbox', { name: 'Find a playlist or folder' })
     .fill('morning comm')
   await picker.getByRole('button', { name: /Morning Commute/ }).click()
   await duplicates.getByRole('button', { name: 'Add again' }).click()
@@ -805,9 +809,9 @@ test('Add to another playlist excludes the imported playlist being viewed', asyn
   await page.getByRole('menuitem', { name: 'Add to another playlist…' }).click()
   const picker = page.getByRole('dialog', { name: /Add .+ to a playlist/ })
   await picker
-    .getByRole('searchbox', { name: 'Find a playlist' })
+    .getByRole('searchbox', { name: 'Find a playlist or folder' })
     .fill('morning comm')
-  await expect(picker.getByText('No matching Spotify playlists.')).toBeVisible()
+  await expect(picker.getByText('No editable playlists match.')).toBeVisible()
   await expect(
     picker.getByRole('button', { name: /Morning Commute/ }),
   ).toHaveCount(0)
@@ -825,7 +829,7 @@ test('Skip duplicates reports a held album without offering Undo', async ({
   await page.goto(albumPath)
   const picker = await openAlbumPlaylistPicker(page)
   await picker
-    .getByRole('searchbox', { name: 'Find a playlist' })
+    .getByRole('searchbox', { name: 'Find a playlist or folder' })
     .fill('morning comm')
   await picker.getByRole('button', { name: /Morning Commute/ }).click()
   await expect(
@@ -852,7 +856,9 @@ test('the album header finds editable Spotify playlists and stores the selected 
 
   await page.goto(albumPath)
   const picker = await openAlbumPlaylistPicker(page)
-  const search = picker.getByRole('searchbox', { name: 'Find a playlist' })
+  const search = picker.getByRole('searchbox', {
+    name: 'Find a playlist or folder',
+  })
   await search.fill('rainy')
   await expect(
     picker.getByRole('button', { name: /Rainy Sundays/ }),
@@ -873,7 +879,7 @@ test('the album header finds editable Spotify playlists and stores the selected 
   await search.fill('new finds')
   expect((await readOnlySearch).ok()).toBe(true)
   await expect(
-    picker.getByText('No matching Spotify playlists.', { exact: true }),
+    picker.getByText('No editable playlists match.', { exact: true }),
   ).toBeVisible()
   await expect(picker.getByRole('button', { name: /New Finds/ })).toHaveCount(0)
 
@@ -930,7 +936,7 @@ test('the album header warns about tracks a Spotify playlist already holds', asy
   await page.goto(albumPath)
   const picker = await openAlbumPlaylistPicker(page)
   await picker
-    .getByRole('searchbox', { name: 'Find a playlist' })
+    .getByRole('searchbox', { name: 'Find a playlist or folder' })
     .fill('morning comm')
   await picker.getByRole('button', { name: /Morning Commute/ }).click()
   const duplicates = page.getByRole('dialog', {
@@ -979,7 +985,7 @@ test('an album without a stored track list counts the tracks found and offers Sk
   await page.goto(albumPath)
   const picker = await openAlbumPlaylistPicker(page)
   await picker
-    .getByRole('searchbox', { name: 'Find a playlist' })
+    .getByRole('searchbox', { name: 'Find a playlist or folder' })
     .fill('morning comm')
   await picker.getByRole('button', { name: /Morning Commute/ }).click()
   const duplicates = page.getByRole('dialog', {
@@ -999,7 +1005,9 @@ test('the album header can still add to a library playlist and show duplicate ch
 }) => {
   await page.goto(albumPath)
   const picker = await openAlbumPlaylistPicker(page)
-  const search = picker.getByRole('searchbox', { name: 'Find a playlist' })
+  const search = picker.getByRole('searchbox', {
+    name: 'Find a playlist or folder',
+  })
   const destination = picker.getByRole('button', { name: /Empty Shelf/ })
   await search.fill('empty shelf')
   const additionResponse = page.waitForResponse(

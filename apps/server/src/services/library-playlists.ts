@@ -59,6 +59,11 @@ import {
   loadSubscriptionItems,
 } from './subscription-library'
 import { loadTracks } from './tracks'
+import {
+  checkPlaylistFolderDependencies,
+  placeNewPlaylist,
+} from './playlist-folders'
+import { matchesPlaylistPath } from './playlist-folder-search'
 
 type Reader = Pick<typeof db, 'execute' | 'select'>
 type PlaylistRow = {
@@ -314,10 +319,18 @@ export async function listLibraryPlaylists(
         isNull(libraryPlaylist.deletedAt),
         query.type ? eq(libraryPlaylist.type, query.type) : undefined,
         query.q
-          ? ilike(
-              libraryPlaylist.name,
-              `%${query.q.replace(/[\\%_]/g, '\\$&')}%`,
-            )
+          ? query.searchFolders
+            ? matchesPlaylistPath(
+                query.library,
+                'library',
+                sql`${libraryPlaylist.id}`,
+                sql`${libraryPlaylist.name}`,
+                query.q,
+              )
+            : ilike(
+                libraryPlaylist.name,
+                `%${query.q.replace(/[\\%_]/g, '\\$&')}%`,
+              )
           : undefined,
       ),
     )
@@ -444,6 +457,10 @@ export async function createLibraryPlaylist(
       view: input.type === 'smart' ? input.view : null,
       createdByUserId: userId,
     })
+    if (input.folderId)
+      await placeNewPlaylist(tx, input.library, id, input.folderId)
+    if (input.type === 'smart')
+      await checkPlaylistFolderDependencies(tx, input.library)
     const addition = ids
       ? await appendEntries(tx, { id, library: input.library }, ids, 'again')
       : null
@@ -464,6 +481,7 @@ export function updateLibraryPlaylist(
           message: 'Only a smart playlist has a view.',
         })
       parseLibraryPlaylistView(playlist.library, input.view)
+      await lockLibraryPlaylistNames(tx, playlist.library)
     }
     if (input.name !== undefined) {
       await lockLibraryPlaylistNames(tx, playlist.library)
@@ -480,6 +498,7 @@ export function updateLibraryPlaylist(
         updatedAt: sql`now()`,
       })
       .where(eq(libraryPlaylist.id, id))
+    if (input.view) await checkPlaylistFolderDependencies(tx, playlist.library)
     return readDetail(tx, id)
   })
 }
@@ -514,6 +533,8 @@ export function restoreLibraryPlaylist(id: string) {
       .update(libraryPlaylist)
       .set({ deletedAt: null })
       .where(eq(libraryPlaylist.id, id))
+    if (playlist.type === 'smart')
+      await checkPlaylistFolderDependencies(tx, playlist.library)
     return readDetail(tx, id)
   })
 }

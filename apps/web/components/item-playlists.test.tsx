@@ -3,7 +3,10 @@ import { mock, test } from 'node:test'
 import React, { type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { LibraryPlaylistSummarySchema } from '@repo/schemas/library-playlists'
+import {
+  LibraryPlaylistSummarySchema,
+  type LibraryPlaylistLibrary,
+} from '@repo/schemas/library-playlists'
 import {
   ItemPlaylistsSection,
   LibraryPlaylistMembershipRows,
@@ -88,6 +91,41 @@ test('each playlist that holds the item opens it and reads Library and its count
     html,
     /<a class="ds-row-title" href="\/playlists\/library\/lp-1">Late Shift<\/a><span class="ds-row-by">Library · 18 tracks<\/span>/,
   )
+})
+
+test('subscription and mix detail keep membership links under their parent folders', () => {
+  const libraries: LibraryPlaylistLibrary[] = ['subscriptions', 'mixes']
+  for (const library of libraries) {
+    const html = render(
+      <ItemPlaylistsSection library={library} itemId="item" />,
+      [
+        [
+          libraryPlaylistMembershipsKey(library, 'item'),
+          [{ ...lateShift, library }],
+        ],
+        [
+          ['library-playlists', 'folders', library],
+          {
+            folders: [
+              { id: 'root', name: 'Archive', parentId: null },
+              { id: 'child', name: 'Spoken', parentId: 'root' },
+            ],
+            members: [
+              {
+                folderId: 'child',
+                origin: 'library',
+                playlistId: lateShift.id,
+              },
+            ],
+          },
+        ],
+      ],
+    )
+    assert.match(
+      html,
+      /Collapse Archive[\s\S]*Collapse Spoken[\s\S]*Late Shift<\/a>/,
+    )
+  }
 })
 
 test('details without imported playlists list them under Playlists, or In no playlist', () => {

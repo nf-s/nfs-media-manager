@@ -324,6 +324,7 @@ export async function ratingsBrowse(
   sources: Source[],
   sorting?: RatingSort,
   scopeOnly = false,
+  folderPath?: readonly string[],
 ) {
   if (!request.browse) return undefined
   const parsed = parseLibraryBrowseView(
@@ -351,7 +352,7 @@ export async function ratingsBrowse(
   const expressions = await ratingsBrowseExpressions(
     request.library,
     { ...request.browse, sortBy: useBrowseSort ? sort : 'title' },
-    { scopeOnly, sort: useBrowseSort },
+    { scopeOnly, sort: useBrowseSort, folderPath },
   )
   return {
     reference: expressions.reference,
@@ -666,9 +667,18 @@ function rankingTotals() {
     (select total from counts) as total`
 }
 
-export async function ratingsBrowseMembership(request: RatingsRankingRequest) {
+export async function ratingsBrowseMembership(
+  request: RatingsRankingRequest,
+  folderPath?: readonly string[],
+) {
   const sources = await rankingSources(request)
-  const browse = await ratingsBrowse(request, sources)
+  const browse = await ratingsBrowse(
+    request,
+    sources,
+    undefined,
+    false,
+    folderPath,
+  )
   return sql`with ${scoringCtes(request, sources, browse)}
     select id from (${ratingsChartItems(request, sources, browse)}) ranked_items`
 }

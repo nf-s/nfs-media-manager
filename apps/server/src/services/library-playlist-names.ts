@@ -51,7 +51,7 @@ export async function isLibraryPlaylistNameTaken(
       where lp.library = ${library} and lp.deleted_at is null
         and lower(lp.name) = lower(${name}::text)
         ${exceptId === undefined ? sql`` : sql`and lp.id <> ${exceptId}`}
-    ) ${imported}) as taken`)
+    ) or exists (select 1 from playlist_folder f where f.library=${library} and lower(f.name)=lower(${name}::text)) ${imported}) as taken`)
   return TakenRowsSchema.parse(result.rows)[0]?.taken ?? false
 }
 
@@ -67,6 +67,7 @@ export async function readTakenLibraryPlaylistNames(
     : sql``
   const result = await tx.execute(sql`select lower(lp.name) as name
     from library_playlist lp
-    where lp.library = ${library} and lp.deleted_at is null ${imported}`)
+    where lp.library = ${library} and lp.deleted_at is null
+    union select lower(f.name) from playlist_folder f where f.library=${library} ${imported}`)
   return new Set(NameRowsSchema.parse(result.rows).map((row) => row.name))
 }

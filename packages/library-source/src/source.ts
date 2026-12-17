@@ -97,6 +97,8 @@ export type UnsupportedReason =
   | 'creator-tag-sort'
   /** A non-exclude Provider filter on Tracks or Artists: rows carry per-request links. */
   | 'provider-filter'
+  /** Playlist folders and their recursive membership are read by the API. */
+  | 'playlist-folder'
   /** Films inside a creator scope: the service adds films linked through catalog observations. */
   | 'creator-films'
   /** Album facets with archived albums whose artist tags the service leaves out. */

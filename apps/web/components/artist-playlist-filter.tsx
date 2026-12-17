@@ -9,7 +9,6 @@ import { PlaylistBrowsePageSchema } from '@repo/schemas/tracks'
 import { Pill, PillLabel, PillModeGlyph } from '@repo/ui/components/ds/pill'
 import { Notice, Skeleton, State } from '@repo/ui/components/ds/feedback'
 import { formatItemCount } from '@repo/ui/lib/format'
-import { useCountedVirtualTable } from '@/hooks/useVirtualTable'
 import { fetchApiData } from '@/utils/api'
 import { detailPageHref } from '@/utils/detail-inspector'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
@@ -17,8 +16,14 @@ import { useDetailView } from './detail-inspector-context'
 import { useConfig } from './providers'
 import { SecondaryHeaderFilter, SecondaryTableSearch } from './secondary-table'
 import { RetryButton } from './browse-items'
-
-const pageSize = 25
+import { ReadButton } from './read-button'
+import { useImportedPlaylistMatches } from './playlist-addition-controls'
+import {
+  PlaylistHierarchy,
+  playlistFolderPath,
+  playlistParent,
+  usePlaylistFolders,
+} from './playlist-folders'
 
 export function useArtistPlaylistFilter(disabled = false) {
   const view = useDetailView()
@@ -68,35 +73,19 @@ function ArtistPlaylistChoices({
   const { apiBaseUrl } = useConfig()
   const [search, setSearch] = useState('')
   const name = useDeferredValue(search.trim())
-  const filters = name ? { name } : undefined
-  const {
-    window: choices,
-    countError,
-    retryCount,
-  } = useCountedVirtualTable({
-    queryKey: ['playlists', 'artist-filter', name],
-    countKey: ['playlists', 'artist-filter-count', name],
-    pageSize,
-    rowHeight: 32,
-    headerHeight: 0,
-    loadCount: (signal) =>
+  const library = 'tracks'
+  const folders = usePlaylistFolders(library)
+  const choices = useImportedPlaylistMatches({ library, name })
+  const count = useQuery({
+    queryKey: ['playlists', 'artist-filter-count', name],
+    retry: false,
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
-        `/api/v1/playlists/browse-count?${new URLSearchParams(filters)}`,
+        `/api/v1/playlists/browse-count?${new URLSearchParams(
+          name ? { name, playlistFolderLibrary: library } : undefined,
+        )}`,
         BrowseCountSchema,
-        { signal },
-      ),
-    loadPage: (page, size, signal) =>
-      fetchApiData(
-        apiBaseUrl,
-        `/api/v1/playlists/browse-page?${new URLSearchParams({
-          ...filters,
-          sortBy: 'name',
-          direction: 'asc',
-          page: String(page),
-          size: String(size),
-        })}`,
-        PlaylistBrowsePageSchema,
         { signal },
       ),
   })
@@ -114,17 +103,18 @@ function ArtistPlaylistChoices({
         { signal },
       ),
   })
+  const items = choices.data?.pages.flatMap((page) => page.items) ?? []
   const names = new Map<string, string>()
-  for (const { item } of choices.loadedSlots) names.set(item.id, item.name)
+  for (const item of items) names.set(item.id, item.name)
   for (const item of selectedNames.data?.items ?? [])
     names.set(item.id, item.name)
-  const failed = choices.isError || countError
+  const failed = choices.isError || count.isError
 
   return (
     <div className="grid w-64 max-w-full gap-2">
       <SecondaryTableSearch
         label="Search playlist filters"
-        placeholder="Search playlists"
+        placeholder="Search playlists or folders"
         maxLength={200}
         value={search}
         onChange={setSearch}
@@ -139,6 +129,10 @@ function ArtistPlaylistChoices({
         >
           {selected.map((id) => {
             const title = names.get(id) ?? 'Selected playlist'
+            const parent = playlistParent(folders.data, 'imported', id)
+            const path = parent
+              ? `${playlistFolderPath(folders.data, parent)} / ${title}`
+              : title
             return (
               <Pill asChild mode="required" key={id}>
                 <button
@@ -148,7 +142,7 @@ function ArtistPlaylistChoices({
                   )}
                   type="button"
                   aria-label={`Remove playlist filter: ${title}`}
-                  title={title}
+                  title={path}
                   disabled={disabled}
                   onClick={() =>
                     onChange(selected.filter((value) => value !== id))
@@ -177,7 +171,13 @@ function ArtistPlaylistChoices({
           action={
             <RetryButton
               onClick={() =>
-                Promise.all([choices.retry(), countError && retryCount()])
+                Promise.all([
+                  choices.isError &&
+                    (choices.isFetchNextPageError
+                      ? choices.fetchNextPage()
+                      : choices.refetch()),
+                  count.isError && count.refetch(),
+                ])
               }
             />
           }
@@ -185,77 +185,62 @@ function ArtistPlaylistChoices({
           Could not load playlists.
         </Notice>
       )}
-      {choices.hasTotal && (
+      {count.data && (
         <span className="ds-muted">
-          {formatItemCount(choices.total, {
+          {formatItemCount(count.data.totalCount, {
             one: 'playlist',
             other: 'playlists',
           })}
         </span>
       )}
-      {choices.hasTotal && choices.total === 0 ? (
+      {choices.isSuccess && !items.length && !choices.hasNextPage ? (
         <State size="sm" title="No playlists match" />
       ) : (
         <div
-          ref={choices.scroller}
-          onScroll={choices.onScroll}
           className="max-h-[min(256px,40dvh)] overflow-auto overscroll-contain [overflow-anchor:none]"
           role="region"
           aria-label="Playlist filter choices"
-          aria-busy={!choices.hasTotal || choices.isFetching}
+          aria-busy={choices.isFetching}
           tabIndex={0}
           data-inspector-scroll=""
         >
-          <ul className="grid">
-            {choices.padTop > 0 && (
-              <li aria-hidden="true" style={{ height: choices.padTop }} />
+          <PlaylistHierarchy
+            library={library}
+            entries={items.map((item) => ({
+              ...item,
+              playlistId: item.id,
+              origin: 'imported',
+            }))}
+            search={name}
+            showCounts={choices.isSuccess && !choices.hasNextPage}
+            renderItem={(item) => (
+              <label className="ds-menu-item" title={item.name}>
+                <input
+                  type="checkbox"
+                  className="ds-check"
+                  checked={selected.includes(item.id)}
+                  disabled={
+                    disabled ||
+                    (selected.length >= 100 && !selected.includes(item.id))
+                  }
+                  onChange={(event) =>
+                    onChange(
+                      event.target.checked
+                        ? [...selected, item.id]
+                        : selected.filter((id) => id !== item.id),
+                    )
+                  }
+                />
+                <span className="ds-truncate">{item.name}</span>
+              </label>
             )}
-            {choices.slots.map(({ index, item }) =>
-              item ? (
-                <li
-                  key={index}
-                  style={{ height: choices.rowHeight }}
-                  aria-posinset={index + 1}
-                  aria-setsize={choices.hasTotal ? choices.total : undefined}
-                >
-                  <label
-                    className="ds-checkrow flex h-full min-w-0"
-                    title={item.name}
-                  >
-                    <input
-                      type="checkbox"
-                      className="ds-check"
-                      checked={selected.includes(item.id)}
-                      disabled={
-                        disabled ||
-                        (selected.length >= 100 && !selected.includes(item.id))
-                      }
-                      onChange={(event) =>
-                        onChange(
-                          event.target.checked
-                            ? [...selected, item.id]
-                            : selected.filter((id) => id !== item.id),
-                        )
-                      }
-                    />
-                    <span className="truncate">{item.name}</span>
-                  </label>
-                </li>
-              ) : (
-                <li
-                  key={index}
-                  className="flex items-center"
-                  aria-hidden="true"
-                  style={{ height: choices.rowHeight }}
-                >
-                  <Skeleton height={10} width="70%" />
-                </li>
-              ),
-            )}
-            {choices.padBottom > 0 && (
-              <li aria-hidden="true" style={{ height: choices.padBottom }} />
-            )}
-          </ul>
+          />
+          {choices.isPending && <Skeleton height={10} width="70%" />}
+          {choices.hasNextPage && (
+            <ReadButton size="xs" read={() => choices.fetchNextPage()}>
+              Load more playlists
+            </ReadButton>
+          )}
         </div>
       )}
     </div>

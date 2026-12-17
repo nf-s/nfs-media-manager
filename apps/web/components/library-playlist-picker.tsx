@@ -14,15 +14,22 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, ChevronDown, ListMusic, Plus, Search } from 'lucide-react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
+import Link from 'next/link'
 import type {
   LibraryPlaylistDuplicates,
   LibraryPlaylistEligible,
   LibraryPlaylistEntryCheck,
+  LibraryPlaylistPage,
   LibraryPlaylistSummary,
   RecentPlaylists,
 } from '@repo/schemas/library-playlists'
-import type { TrackDetail } from '@repo/schemas/tracks'
+import type { PlaylistSummary, TrackDetail } from '@repo/schemas/tracks'
 import {
   Button,
   ButtonFeedbackLabel,
@@ -48,13 +55,20 @@ import {
 } from './browse-selection-dialog'
 import type { BrowseSelection } from '@/hooks/useBrowseSelection'
 import {
-  ImportedPlaylistResults,
   RecentSpotifyPlaylistRow,
   SpotifyDuplicatesStep,
   type SpotifyDestination,
   type TrackPlayback,
   useAddToPlaylist,
+  useImportedPlaylistMatches,
 } from './playlist-addition-controls'
+import {
+  PlaylistFolderField,
+  PlaylistHierarchy,
+  playlistFolderPath,
+  playlistParent,
+  usePlaylistFolders,
+} from './playlist-folders'
 import {
   PENDING_ADDITION_TRACK_MAX,
   PendingAdditionUndoSchema,
@@ -63,9 +77,9 @@ import { formatCount } from '@repo/ui/lib/format'
 import { playlistHref } from '@/utils/playlist-links'
 import { invalidatePlaylists } from '@/utils/playlist-sync'
 import { fetchApiData } from '@/utils/api'
-import { useVirtualTable } from '@/hooks/useVirtualTable'
 import { useRecentPlaylists } from '@/hooks/useRecentPlaylists'
 import { trackDetailOptions } from '@/utils/detail-queries'
+import { scopedHref } from '@/utils/media-scope'
 import {
   addLibraryPlaylistEntries,
   additionResultText,
@@ -96,10 +110,6 @@ import { playedSpotifyTrackId } from '@/utils/playback-catalog'
 import { canMatchTrackToSpotify } from './track-spotify-match-action'
 
 const PAGE_SIZE = 25
-/** Row heights of the list: a menu item, and a sheet's touch-height item. */
-const ROW_HEIGHT = 32
-const TOUCH_ROW_HEIGHT = 40
-const phone = '(max-width: 700px)'
 
 export type PlaylistDestination = RecentPlaylists['items'][number]
 
@@ -131,7 +141,7 @@ type Addition = {
 
 type DestinationWrite =
   | { kind: 'add'; addition: Addition }
-  | { kind: 'create'; name: string }
+  | { kind: 'create'; name: string; folderId: string | null }
 
 type Step =
   | PickerStep
@@ -211,6 +221,8 @@ export function LibraryPlaylistPicker({
   }, [host, showOnMount])
   useAnchoredPopover(anchor, panel, open, sheet)
   function close() {
+    // A quick reopen can coalesce the two native toggle events.
+    setOpen(false)
     panel.current?.hidePopover()
     if (anchor.current?.isConnected)
       anchor.current.focus({ preventScroll: true })
@@ -226,7 +238,6 @@ export function LibraryPlaylistPicker({
   const content = {
     panel,
     headingId,
-    touch: sheet,
     suggestedName,
     excludePlaylistId,
     prepare,
@@ -330,7 +341,6 @@ type PickerContentProps = {
   outsideIds?: readonly string[]
   panel: RefObject<HTMLDivElement | null>
   headingId: string
-  touch: boolean
   suggestedName: string
   excludePlaylistId?: string
   prepare?: () => Promise<PlaylistSubject>
@@ -582,7 +592,7 @@ function ResolvedPickerContent({
 }
 
 /** Library playlists and the Spotify playlists that accept the selection. */
-function MusicPickerContent({
+export function MusicPickerContent({
   itemId,
   mediaType,
   playlistEntryKey,
@@ -675,7 +685,6 @@ function PickerContent({
   outsideIds = [],
   panel,
   headingId,
-  touch,
   suggestedName,
   excludePlaylistId,
   prepare,
@@ -701,12 +710,22 @@ function PickerContent({
   const [step, setStep] = useState<Step>({ kind: 'list' })
   const [search, setSearch] = useState('')
   const [name, setName] = useState('')
+  const [folderId, setFolderId] = useState<string | null>(null)
   const [takenName, setTakenName] = useState<string | null>(null)
+  const [browseCollapsed, setBrowseCollapsed] = useState<ReadonlySet<string>>(
+    new Set(),
+  )
+  const [searchCollapsed, setSearchCollapsed] = useState<ReadonlySet<string>>(
+    new Set(),
+  )
+  const scroller = useRef<HTMLDivElement>(null)
+  const scrollTop = useRef(0)
   const q = useDeferredValue(search.trim())
   const itemId = singleItemId(subject)
   const single = singleTitle(subject) !== null
   const destinations = spotify?.control.destinations
   const first = useContext(FirstPlaylistContext)
+  const folders = usePlaylistFolders(subject.library)
   const recent = useRecentPlaylists({
     library: subject.library,
     scope: spotifyOnly ? 'spotify' : destinations ? 'both' : 'library',
@@ -714,28 +733,35 @@ function PickerContent({
     excludePlaylistId,
     enabled: !spotify || Boolean(destinations || spotify.control.notice),
   })
-  const [rowHeight] = useState(() =>
-    touch && window.matchMedia(phone).matches ? TOUCH_ROW_HEIGHT : ROW_HEIGHT,
-  )
-  const choices = useVirtualTable({
-    queryKey: libraryPlaylistPickerKey(subject.library, q, itemId),
+  const choices = useInfiniteQuery({
+    queryKey: [
+      ...libraryPlaylistPickerKey(subject.library, q, itemId),
+      'hierarchy',
+    ],
     enabled: !spotifyOnly,
-    pageSize: PAGE_SIZE,
-    rowHeight,
-    // New playlist… sits above the rows in the same scrolling list.
-    headerHeight: rowHeight,
-    loadPage: async (page, size, signal) => {
-      const result = await fetchLibraryPlaylistPage(
+    retry: false,
+    initialPageParam: 1,
+    queryFn: ({ pageParam, signal }) =>
+      fetchLibraryPlaylistPage(
         apiBaseUrl,
-        { library: subject.library, type: 'playlist', q, page, size, itemId },
+        {
+          library: subject.library,
+          type: 'playlist',
+          q,
+          page: pageParam,
+          size: PAGE_SIZE,
+          itemId,
+        },
         signal,
-      )
-      return {
-        ...result,
-        totalCount:
-          page === 1 && !result.hasMore ? result.items.length : undefined,
-      }
-    },
+      ),
+    getNextPageParam: (page: LibraryPlaylistPage, _, pageNumber) =>
+      page.hasMore ? pageNumber + 1 : undefined,
+  })
+  const imported = useImportedPlaylistMatches({
+    library: subject.library,
+    name: q,
+    writable: true,
+    enabled: Boolean(destinations),
   })
 
   const review = spotify?.control.review
@@ -747,6 +773,7 @@ function PickerContent({
     target?.focus({ preventScroll: true })
     if (step.kind === 'new' && target instanceof HTMLInputElement)
       target.select()
+    if (scroller.current) scroller.current.scrollTop = scrollTop.current
   }, [panel, step.kind, review])
 
   function finish(result: ResultReport, ids?: string[]) {
@@ -815,12 +842,16 @@ function PickerContent({
     },
   })
   const create = useMutation({
-    mutationFn: async (playlistName: string) => {
+    mutationFn: async ({
+      name: playlistName,
+      folderId,
+    }: Extract<DestinationWrite, { kind: 'create' }>) => {
       const prepared = prepare ? await prepare() : subject
       const result = await createLibraryPlaylist(apiBaseUrl, {
         type: 'playlist',
         library: subject.library,
         name: playlistName,
+        ...(folderId ? { folderId } : {}),
         selection: prepared.selection,
       })
       return { result, prepared }
@@ -845,8 +876,8 @@ function PickerContent({
         'ids' in prepared.selection ? prepared.selection.ids : undefined,
       )
     },
-    onError: (error, playlistName) => {
-      if (playlistNameTaken(error)) setTakenName(playlistName.toLowerCase())
+    onError: (error, destination) => {
+      if (playlistNameTaken(error)) setTakenName(destination.name.toLowerCase())
     },
   })
   const busy =
@@ -857,7 +888,7 @@ function PickerContent({
 
   function write(destination: DestinationWrite) {
     if (destination.kind === 'add') add.mutate(destination.addition)
-    else create.mutate(destination.name)
+    else create.mutate(destination)
   }
 
   function submit(destination: DestinationWrite) {
@@ -899,8 +930,10 @@ function PickerContent({
   }
 
   const trimmed = name.trim()
-  const known = choices.loadedSlots.some(
-    ({ item }) => item.name.toLowerCase() === trimmed.toLowerCase(),
+  const known = choices.data?.pages.some((page) =>
+    page.items.some(
+      (item) => item.name.toLowerCase() === trimmed.toLowerCase(),
+    ),
   )
   const taken =
     Boolean(trimmed) && (known || takenName === trimmed.toLowerCase())
@@ -910,6 +943,7 @@ function PickerContent({
       <SpotifyDuplicatesStep
         headingId={headingId}
         review={review}
+        onBack={review.onCancel}
         onCancel={() => {
           review.onCancel()
           close()
@@ -927,7 +961,7 @@ function PickerContent({
         ids={outsideIds}
         destination={
           destination.kind === 'create'
-            ? `Create “${destination.name}”.`
+            ? `Create “${destination.name}” in ${playlistFolderPath(folders.data, destination.folderId)}.`
             : `Add to “${destination.addition.playlist.name}”.`
         }
         action={
@@ -964,6 +998,14 @@ function PickerContent({
         subject={subject}
         name={name}
         taken={taken}
+        folder={
+          <PlaylistFolderField
+            library={subject.library}
+            value={folderId}
+            onChange={setFolderId}
+            disabled={create.isPending}
+          />
+        }
         feedback={
           create.isError && playlistNameTaken(create.error)
             ? undefined
@@ -972,7 +1014,7 @@ function PickerContent({
                 success: 'Created',
                 error:
                   selectionRejection(create.error) ??
-                  'Could not create · retry',
+                  errorMessage(create.error, 'Could not create · retry'),
               })
         }
         onName={setName}
@@ -982,7 +1024,7 @@ function PickerContent({
         }}
         onSubmit={() => {
           if (!trimmed || taken || create.isPending) return
-          submit({ kind: 'create', name: trimmed })
+          submit({ kind: 'create', name: trimmed, folderId })
         }}
       />
     )
@@ -1004,6 +1046,10 @@ function PickerContent({
             : undefined
         }
         busy={add.isPending}
+        onBack={() => {
+          add.reset()
+          setStep({ kind: 'list' })
+        }}
         onCancel={close}
         onAdd={(duplicates) =>
           submit({
@@ -1032,49 +1078,113 @@ function PickerContent({
           row.playlist.id !== preferred.playlist.id,
       )
   const pinned = preferred ? [preferred, ...shortcuts] : shortcuts
-  const rows = choices.slots.filter(
-    ({ item }) =>
-      !item ||
-      (item.id !== excludePlaylistId &&
-        !pinned.some(
-          (row) => row.source === 'library' && row.playlist.id === item.id,
-        )),
-  )
-  function libraryRow(playlist: LibraryPlaylistSummary) {
+  type DestinationEntry =
+    | {
+        playlistId: string
+        origin: 'library'
+        name: string
+        playlist: LibraryPlaylistSummary
+      }
+    | {
+        playlistId: string
+        origin: 'imported'
+        name: string
+        playlist: PlaylistSummary
+      }
+  const eligible = (id: string, source: PlaylistDestination['source']) =>
+    id !== excludePlaylistId &&
+    !pinned.some((row) => row.source === source && row.playlist.id === id)
+  const rows: DestinationEntry[] = []
+  for (const page of choices.data?.pages ?? []) {
+    if (spotifyOnly) break
+    for (const playlist of page.items) {
+      if (eligible(playlist.id, 'library'))
+        rows.push({
+          playlistId: playlist.id,
+          origin: 'library',
+          name: playlist.name,
+          playlist,
+        })
+    }
+  }
+  for (const page of imported.data?.pages ?? []) {
+    if (!destinations) break
+    for (const playlist of page.items) {
+      if (eligible(playlist.id, 'spotify'))
+        rows.push({
+          playlistId: playlist.id,
+          origin: 'imported',
+          name: playlist.name,
+          playlist,
+        })
+    }
+  }
+  rows.sort((left, right) => left.name.localeCompare(right.name))
+  function startCreate(destination: string | null) {
+    setFolderId(destination)
+    setName(destination ? suggestedName : search.trim() || suggestedName)
+    setTakenName(null)
+    setStep({ kind: 'new' })
+  }
+  function libraryRow(playlist: LibraryPlaylistSummary, path?: string) {
     return (
       <PickerPlaylistRow
-        key={playlist.id}
+        key={`library:${playlist.id}`}
         subject={subject}
         playlist={playlist}
+        folderPath={path}
         feedback={rowFeedback(playlist.id)}
         disabled={busy}
         onChoose={() => choose(playlist)}
       />
     )
   }
+  function spotifyRow(
+    playlist: SpotifyDestination,
+    path?: string,
+    trackCount?: number,
+  ) {
+    return (
+      spotify &&
+      destinations && (
+        <RecentSpotifyPlaylistRow
+          key={`imported:${playlist.id}`}
+          playlist={playlist}
+          folderPath={path}
+          trackCount={trackCount}
+          disabled={busy || destinations.busy(playlist.id)}
+          pending={
+            spotify.control.pendingDestination === playlist.id
+              ? spotify.control.pendingLabel
+              : undefined
+          }
+          onChoose={spotify.choose}
+        />
+      )
+    )
+  }
   function shortcut({ source, playlist }: PlaylistDestination) {
+    const parent = playlistParent(
+      folders.data,
+      source === 'library' ? 'library' : 'imported',
+      playlist.id,
+    )
+    const path = parent ? playlistFolderPath(folders.data, parent) : undefined
     return source === 'library'
-      ? libraryRow(playlist)
-      : spotify && destinations && (
-          <RecentSpotifyPlaylistRow
-            key={playlist.id}
-            playlist={playlist}
-            disabled={busy || destinations.busy(playlist.id)}
-            pending={
-              spotify.control.pendingDestination === playlist.id
-                ? spotify.control.pendingLabel
-                : undefined
-            }
-            onChoose={spotify.choose}
-          />
-        )
+      ? libraryRow(playlist, path)
+      : spotifyRow(playlist, path)
   }
   return (
     <PickerListStep
       headingId={headingId}
       subject={subject}
       search={search}
-      onSearch={setSearch}
+      onSearch={(value) => {
+        scrollTop.current = 0
+        if (scroller.current) scroller.current.scrollTop = 0
+        setSearchCollapsed(new Set())
+        setSearch(value)
+      }}
     >
       {recordingNotice}
       {browse &&
@@ -1100,25 +1210,6 @@ function PickerContent({
             to a Spotify playlist.
           </Notice>
         )}
-      {preferred && (
-        <div role="group" aria-label="Current playlist" className="ds-pop-list">
-          <div className="ds-pop-head">Current playlist</div>
-          {shortcut(preferred)}
-        </div>
-      )}
-      {shortcuts.length > 0 && (
-        <div
-          role="group"
-          aria-label="Recently added to"
-          className="ds-pop-list"
-        >
-          <div className="ds-pop-head">Recently added to</div>
-          {shortcuts.map(shortcut)}
-        </div>
-      )}
-      {spotify && !spotifyOnly && (
-        <div className="ds-pop-head">Library playlists</div>
-      )}
       {destinations && outsideIds.length > 0 && (
         <Notice>
           Spotify playlists use the{' '}
@@ -1126,85 +1217,162 @@ function PickerContent({
           library.
         </Notice>
       )}
-      {choices.isError ? (
-        <Notice
-          tone="danger"
-          action={
-            <ReadButton size="xs" read={() => choices.retry()}>
-              Retry
-            </ReadButton>
-          }
-        >
-          Could not load playlists.
-        </Notice>
-      ) : null}
-      {!spotifyOnly && (
-        <div
-          className="ds-pop-list"
-          ref={choices.scroller}
-          onScroll={choices.onScroll}
-          aria-busy={!choices.hasTotal || choices.isFetching}
-        >
+      {spotify?.control.notice}
+      <div
+        className="ds-pop-list"
+        ref={scroller}
+        onScroll={(event) => {
+          scrollTop.current = event.currentTarget.scrollTop
+        }}
+        role="region"
+        aria-label="Playlists"
+        aria-busy={
+          (!spotifyOnly && choices.isFetching) ||
+          (Boolean(destinations) && imported.isFetching)
+        }
+      >
+        {preferred && (
+          <div role="group" aria-label="Current playlist">
+            <div className="ds-pop-head">Current playlist</div>
+            {shortcut(preferred)}
+          </div>
+        )}
+        {shortcuts.length > 0 && (
+          <div role="group" aria-label="Recently added to">
+            <div className="ds-pop-head">Recently added to</div>
+            {shortcuts.map(shortcut)}
+          </div>
+        )}
+        <div className="ds-pop-head">Playlists</div>
+        {!spotifyOnly && (
           <PickerMenuItem
             icon={<Plus className="ds-i" data-size="sm" aria-hidden />}
             label="New playlist…"
             disabled={busy}
-            onSelect={() => {
-              setName(search.trim() || suggestedName)
-              setTakenName(null)
-              setStep({ kind: 'new' })
-            }}
+            onSelect={() => startCreate(null)}
           />
-          {choices.padTop > 0 && (
-            <div aria-hidden="true" style={{ height: choices.padTop }} />
-          )}
-          {rows.map(({ index, item: playlist }) =>
-            playlist ? (
-              libraryRow(playlist)
-            ) : (
-              <div
-                key={`slot-${index}`}
-                className="ds-pop-slot"
-                aria-hidden="true"
-                style={{ height: choices.rowHeight }}
+        )}
+        <PlaylistHierarchy
+          library={subject.library}
+          entries={rows}
+          renderItem={(row) =>
+            row.origin === 'library'
+              ? libraryRow(row.playlist)
+              : spotifyRow(row.playlist, undefined, row.playlist.trackCount)
+          }
+          onCreate={spotifyOnly ? undefined : startCreate}
+          createDisabled={busy}
+          showCounts={
+            (spotifyOnly || (choices.isSuccess && !choices.hasNextPage)) &&
+            (!destinations || (imported.isSuccess && !imported.hasNextPage))
+          }
+          search={q}
+          collapsed={q ? searchCollapsed : browseCollapsed}
+          onToggle={(id) =>
+            (q ? setSearchCollapsed : setBrowseCollapsed)((current) => {
+              const next = new Set(current)
+              if (next.has(id)) next.delete(id)
+              else next.add(id)
+              return next
+            })
+          }
+        />
+        {((!spotifyOnly && choices.isPending) ||
+          (destinations && imported.isPending) ||
+          (spotify && !destinations && !spotify.control.notice)) && (
+          <Skeleton width="70%" height={12} />
+        )}
+        {!spotifyOnly && choices.isError && (
+          <Notice
+            tone="danger"
+            action={
+              <ReadButton
+                size="xs"
+                read={() =>
+                  choices.isFetchNextPageError
+                    ? choices.fetchNextPage()
+                    : choices.refetch()
+                }
               >
-                <Skeleton width="70%" height={12} />
-              </div>
-            ),
+                Retry
+              </ReadButton>
+            }
+          >
+            Could not load library playlists.
+          </Notice>
+        )}
+        {destinations && imported.isError && (
+          <Notice
+            tone="danger"
+            action={
+              <ReadButton
+                size="xs"
+                read={() =>
+                  imported.isFetchNextPageError
+                    ? imported.fetchNextPage()
+                    : imported.refetch()
+                }
+              >
+                Retry
+              </ReadButton>
+            }
+          >
+            Could not load Spotify playlists.
+          </Notice>
+        )}
+        {q &&
+          !rows.length &&
+          !choices.isError &&
+          !imported.isError &&
+          (spotifyOnly || choices.isSuccess) &&
+          (!destinations || imported.isSuccess) && (
+            <p className="ds-sortpop-none">No editable playlists match.</p>
           )}
-          {choices.padBottom > 0 && (
-            <div aria-hidden="true" style={{ height: choices.padBottom }} />
-          )}
-          {q && choices.hasTotal && choices.total === 0 && (
-            <p className="ds-sortpop-none">
-              {spotify
-                ? 'No matching library playlists.'
-                : 'No playlist matches'}
+        {!q &&
+          spotify &&
+          destinations &&
+          imported.isSuccess &&
+          imported.data.pages.every((page) => !page.items.length) && (
+            <p className="ds-help">
+              No imported playlist accepts{' '}
+              {spotify.mediaType === 'album' ? 'albums' : 'tracks'}.{' '}
+              <Link
+                href={scopedHref(
+                  '/imports/spotify-playlists',
+                  spotify.mediaType,
+                )}
+              >
+                Import a playlist you own or collaborate on
+              </Link>
             </p>
           )}
-        </div>
-      )}
-      {spotify && (
-        <>
-          {spotify.control.notice}
-          {!destinations && !spotify.control.notice && <Skeleton />}
-          {destinations && (
-            <ImportedPlaylistResults
-              mediaType={spotify.mediaType}
-              excludePlaylistId={excludePlaylistId}
-              recentIds={pinned.flatMap((row) =>
-                row.source === 'spotify' ? [row.playlist.id] : [],
-              )}
-              name={q}
-              rowHeight={rowHeight}
-              pendingDestination={spotify.control.pendingDestination}
-              pendingLabel={spotify.control.pendingLabel}
-              busy={(id) => busy || destinations.busy(id)}
-              onChoose={spotify.choose}
-            />
-          )}
-        </>
-      )}
+        {((!spotifyOnly && choices.hasNextPage) ||
+          (destinations && imported.hasNextPage)) && (
+          <ReadButton
+            size="xs"
+            read={() =>
+              Promise.all([
+                !spotifyOnly && choices.hasNextPage && choices.fetchNextPage(),
+                destinations &&
+                  imported.hasNextPage &&
+                  imported.fetchNextPage(),
+              ])
+            }
+          >
+            Load more playlists
+          </ReadButton>
+        )}
+      </div>
+      <div className="ds-pop-form">
+        {destinations && (
+          <span className="ds-help">Only editable playlists appear here.</span>
+        )}
+        <span className="ds-actions">
+          <Button type="button" variant="ghost" disabled={busy} onClick={close}>
+            Cancel
+          </Button>
+        </span>
+      </div>
     </PickerListStep>
   )
 }
@@ -1213,12 +1381,14 @@ function PickerMenuItem({
   icon,
   label,
   hint,
+  folderPath,
   disabled,
   onSelect,
 }: {
   icon: ReactNode
   label: string
   hint?: ReactNode
+  folderPath?: string
   disabled?: boolean
   onSelect: () => void
 }) {
@@ -1226,18 +1396,25 @@ function PickerMenuItem({
     <button
       type="button"
       className="ds-menu-item"
-      title={label}
+      title={folderPath ? `${folderPath} / ${label}` : label}
       disabled={disabled}
       onClick={onSelect}
     >
       {icon}
-      <span className="ds-truncate">{label}</span>
+      {folderPath ? (
+        <span className="ds-row-main">
+          <span className="ds-truncate">{label}</span>
+          <span className="ds-row-by">{folderPath}</span>
+        </span>
+      ) : (
+        <span className="ds-truncate">{label}</span>
+      )}
       {hint !== undefined && <span className="ds-muted">{hint}</span>}
     </button>
   )
 }
 
-/** The list step: heading, Find a playlist, then the list it is given. */
+/** The list step: heading, search, then the list it is given. */
 export function PickerListStep({
   headingId,
   subject,
@@ -1260,8 +1437,8 @@ export function PickerListStep({
         <Search className="ds-i" data-size="sm" aria-hidden />
         <input
           type="search"
-          placeholder="Find a playlist"
-          aria-label="Find a playlist"
+          placeholder="Find a playlist or folder"
+          aria-label="Find a playlist or folder"
           value={search}
           maxLength={200}
           autoComplete="off"
@@ -1281,12 +1458,14 @@ export function PickerPlaylistRow({
   subject,
   playlist,
   feedback,
+  folderPath,
   disabled = false,
   onChoose,
 }: {
   subject: PlaylistSubject
   playlist: LibraryPlaylistSummary
   feedback?: ButtonFeedback
+  folderPath?: string
   disabled?: boolean
   onChoose: () => void
 }) {
@@ -1296,13 +1475,14 @@ export function PickerPlaylistRow({
     <PickerMenuItem
       icon={<Icon className="ds-i" data-size="sm" aria-hidden />}
       label={playlist.name}
+      folderPath={folderPath}
       hint={
         feedback ? (
           <ButtonFeedbackLabel feedback={feedback} />
         ) : added ? (
           'Already added'
         ) : (
-          libraryItemCount(subject.library, playlist.entryCount ?? 0)
+          `Library · ${libraryItemCount(subject.library, playlist.entryCount ?? 0)}`
         )
       }
       disabled={disabled && !feedback}
@@ -1317,6 +1497,7 @@ export function PickerNewStep({
   subject,
   name,
   taken,
+  folder,
   feedback,
   onName,
   onBack,
@@ -1326,6 +1507,7 @@ export function PickerNewStep({
   subject: PlaylistSubject
   name: string
   taken: boolean
+  folder?: ReactNode
   feedback?: ButtonFeedback
   onName: (name: string) => void
   onBack: () => void
@@ -1357,6 +1539,7 @@ export function PickerNewStep({
             onChange={(event) => onName(event.target.value)}
           />
         </div>
+        {folder}
         {taken && (
           <span className="ds-help" role="alert">
             A playlist with this name exists.

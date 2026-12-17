@@ -58,6 +58,19 @@ import {
   updateLibraryPlaylist,
 } from '@/services/library-playlists'
 import { listRecentPlaylists } from '@/services/recent-playlists'
+import {
+  PlaylistFolderQuerySchema,
+  PlaylistFolderTreeSchema,
+  PlaylistFolderRequestSchema,
+  PlaylistFolderResultSchema,
+  PlaylistFolderEvidenceSchema,
+  PlaylistFolderEvidenceQuerySchema,
+} from '@repo/schemas/playlist-folders'
+import {
+  changePlaylistFolders,
+  readPlaylistFolders,
+} from '@/services/playlist-folders'
+import { readPlaylistFolderEvidence } from '@/services/playlist-folder-members'
 
 const ok = <T extends z.ZodTypeAny>(description: string, schema: T) => ({
   description,
@@ -80,6 +93,72 @@ const writeMiddleware = [authMiddleware(), mutationOriginMiddleware()]
 
 /** Mounted at `/library-playlists`. */
 const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
+  .openapi(
+    createRoute({
+      method: 'get',
+      path: '/folders',
+      middleware: [authMiddleware()],
+      request: { query: PlaylistFolderQuerySchema },
+      responses: {
+        200: ok(
+          'Playlist folders and placements in this library',
+          PlaylistFolderTreeSchema,
+        ),
+        ...readErrors,
+      },
+    }),
+    async (c) =>
+      generateJsonResponse(
+        c,
+        await readPlaylistFolders(c.req.valid('query').library),
+        200,
+      ),
+  )
+  .openapi(
+    createRoute({
+      method: 'get',
+      path: '/folders/evidence',
+      middleware: [authMiddleware()],
+      request: { query: PlaylistFolderEvidenceQuerySchema },
+      responses: {
+        200: ok(
+          'Folder contents and distinct item count',
+          PlaylistFolderEvidenceSchema,
+        ),
+        ...readErrors,
+      },
+    }),
+    async (c) => {
+      const { library, folderId } = c.req.valid('query')
+      return generateJsonResponse(
+        c,
+        await readPlaylistFolderEvidence(library, folderId),
+        200,
+      )
+    },
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/folders',
+      middleware: writeMiddleware,
+      request: { body: jsonBody(PlaylistFolderRequestSchema) },
+      responses: {
+        200: ok('Updated playlist folders', PlaylistFolderResultSchema),
+        ...writeErrors,
+        409: jsonErrorResponse('Conflicting folder change'),
+      },
+    }),
+    async (c) => {
+      requireOwnerUser(c)
+      const { library, change } = c.req.valid('json')
+      return generateJsonResponse(
+        c,
+        await changePlaylistFolders(library, change),
+        200,
+      )
+    },
+  )
   .openapi(
     createRoute({
       method: 'post',

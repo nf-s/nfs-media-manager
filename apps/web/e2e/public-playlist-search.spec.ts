@@ -106,7 +106,39 @@ test('selects a public followed playlist even on a short touch screen', async ({
     })
   })
   const submitted: unknown[] = []
+  const destinations: unknown[] = []
+  await page.route('**/api/v1/library-playlists/folders?*', (route) =>
+    ok(route, {
+      folders: [
+        {
+          id: 'parent',
+          library: 'tracks',
+          parentId: null,
+          name: 'Archive',
+          updatedAt: '2026-01-02T00:00:00.000Z',
+        },
+        {
+          id: 'child',
+          library: 'tracks',
+          parentId: 'parent',
+          name: 'Radio',
+          updatedAt: '2026-01-02T00:00:00.000Z',
+        },
+      ],
+      members: [],
+    }),
+  )
   await page.route('**/api/v1/spotify/playlists/import', (route) => {
+    destinations.push(route.request().postDataJSON()?.destination)
+    if (destinations.length === 1)
+      return route.fulfill({
+        status: 409,
+        json: {
+          statusCode: 409,
+          message: 'Import unavailable for this test.',
+          data: null,
+        },
+      })
     submitted.push(route.request().postDataJSON()?.playlists)
     return ok(route, {
       batchId: 'fixture-import-job',
@@ -139,9 +171,25 @@ test('selects a public followed playlist even on a short touch screen', async ({
   })
   if (isMobile) await action.tap()
   else await action.click()
+  const destination = page.getByRole('dialog', { name: 'Import selected' })
+  await expect(
+    destination.getByRole('radio', { name: 'Playlists', exact: true }),
+  ).toBeChecked()
+  const radio = destination.getByRole('radio', { name: 'Radio', exact: true })
+  await radio.check()
+  await destination.getByRole('button', { name: 'Import', exact: true }).click()
+  await expect(
+    destination.getByText('Import unavailable for this test.'),
+  ).toBeVisible()
+  await expect(radio).toBeChecked()
+  await destination.getByRole('button', { name: 'Import', exact: true }).click()
   await expect
     .poll(() => submitted)
     .toEqual([[{ spotifyId: spotifyPlaylistId, name: playlistName }]])
+  await expect(destination).toHaveCount(0)
+  expect(destinations).toEqual(
+    Array(2).fill({ library: 'tracks', folderId: 'child' }),
+  )
 })
 
 test('searches Groundsocial by default and opens the playlist without loading tracks', async ({
@@ -376,6 +424,10 @@ test('opens a copied Spotify playlist URL directly and lets the user import it',
   })
   if (isMobile) await importPlaylist.tap()
   else await importPlaylist.click()
+  await page
+    .getByRole('dialog', { name: 'Import playlist' })
+    .getByRole('button', { name: 'Import', exact: true })
+    .click()
   await expect(page.getByText('Playlist already imported.')).toBeVisible()
   expect(imports).toEqual([{ playlistId }])
   expect(opens).toEqual([{ provider: 'groundsocial', url }])

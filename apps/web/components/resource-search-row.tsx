@@ -26,6 +26,11 @@ import {
   type RecentSource,
 } from '@/utils/recently-played'
 import { useLibraryPlaylistActions } from './library-playlist-actions'
+import {
+  playlistFolderPath,
+  playlistParent,
+  usePlaylistFolders,
+} from './playlist-folders'
 import { PlaylistNamePopover } from './playlist-name-popover'
 import type { MixItem } from '@/utils/mix-queue'
 import { useMixPlayback } from './mix-playback-provider'
@@ -114,6 +119,14 @@ function sourceTooltip({ kind, title }: RecentSource) {
   }
 }
 
+function recentPlaylistLibrary(entry: RecentSource) {
+  const descriptor = entry.replay?.descriptor
+  if (descriptor?.type === 'browse') return descriptor.collection
+  if (descriptor?.type === 'library-playlist') return descriptor.library
+  const url = new URL(entry.href, 'https://workspace.invalid')
+  return url.searchParams.get('mediaType') === 'album' ? 'albums' : 'tracks'
+}
+
 function RecentPlaylistMenu({
   entry,
   id,
@@ -131,11 +144,7 @@ function RecentPlaylistMenu({
   const playlist = {
     id,
     name: entry.title,
-    library: smart
-      ? descriptor.collection
-      : descriptor?.type === 'library-playlist'
-        ? descriptor.library
-        : 'tracks',
+    library: recentPlaylistLibrary(entry),
   } satisfies Parameters<typeof actions.rename>[0]
   const items: DetailMenuItem[] = []
   if (smart)
@@ -288,6 +297,19 @@ export function RecentSourceRow({
   const controls = usePlaybackControls()
   const mix = useMixPlayback()
   const { kind, title, href, itemId, replay } = entry
+  const library =
+    !removed && (kind === 'playlist' || kind === 'library-playlist')
+      ? recentPlaylistLibrary(entry)
+      : null
+  const folders = usePlaylistFolders(library).data
+  const parent =
+    library && itemId
+      ? playlistParent(
+          folders,
+          kind === 'playlist' ? 'imported' : 'library',
+          itemId,
+        )
+      : null
   const playing =
     !removed &&
     (entry.mix
@@ -385,6 +407,7 @@ export function RecentSourceRow({
       }
       by={[
         sourceLabels[kind],
+        parent && playlistFolderPath(folders, parent),
         removed ? 'Removed from the library' : entry.detail,
         playing ? 'Playing now' : formatAge(entry.playedAt),
       ]

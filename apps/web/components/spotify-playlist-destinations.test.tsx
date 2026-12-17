@@ -3,12 +3,15 @@ import { mock, test } from 'node:test'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { LibraryPlaylistSummarySchema } from '@repo/schemas/library-playlists'
 import { SpotifyAccountStatusSchema } from '@repo/schemas/spotify'
 import { PlaylistSummarySchema } from '@repo/schemas/tracks'
 import {
-  ImportedPlaylistResults,
-  useAddToPlaylist,
-} from './playlist-addition-controls'
+  itemSubject,
+  libraryPlaylistPickerKey,
+} from '@/utils/library-playlists'
+import { MusicPickerContent } from './library-playlist-picker'
+import { useAddToPlaylist } from './playlist-addition-controls'
 import { ConfigContext } from './providers'
 
 const network = mock.method(globalThis, 'fetch', async () => {
@@ -54,16 +57,38 @@ const writable = [
     acceptsAdditions: true,
   }),
 ]
-const pickerKey = ['playlists', 'picker', '', 1]
+const pickerKey = ['playlists', 'folder-picker', 'albums', '', true]
+const localPickerKey = [
+  ...libraryPlaylistPickerKey('albums', '', 'item-1'),
+  'hierarchy',
+]
+const subject = itemSubject('albums', {
+  id: 'item-1',
+  title: 'Synthetic album',
+})
+const manual = LibraryPlaylistSummarySchema.parse({
+  id: 'p2',
+  name: 'Manual mix',
+  type: 'playlist',
+  library: 'albums',
+  view: null,
+  entryCount: 3,
+  updatedAt: '2026-01-02T00:00:00.000Z',
+})
 
 function pickerPage(items = writable) {
   return { items, page: 1, size: 25, hasMore: false, totalCount: items.length }
 }
 
-function render(data: Array<[unknown[], unknown]>, children: React.ReactNode) {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
+function pages(...items: Array<ReturnType<typeof pickerPage>>) {
+  return { pages: items, pageParams: items.map(({ page }) => page) }
+}
+
+function render(
+  data: Array<[unknown[], unknown]>,
+  children: React.ReactNode,
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) {
   for (const [key, value] of data) client.setQueryData(key, value)
   try {
     return renderToStaticMarkup(
@@ -84,17 +109,18 @@ function render(data: Array<[unknown[], unknown]>, children: React.ReactNode) {
   }
 }
 
-function results(busy: (id: string) => boolean = () => false) {
+function results() {
   return (
-    <ImportedPlaylistResults
+    <MusicPickerContent
       mediaType="album"
-      recentIds={[]}
-      name=""
-      rowHeight={32}
-      busy={busy}
-      onChoose={() => {
-        throw new Error('Rendering does not choose')
-      }}
+      itemId="item-1"
+      subject={subject}
+      spotifySubject={subject}
+      spotifyOnly={false}
+      panel={{ current: null }}
+      headingId="picker-heading"
+      suggestedName=""
+      close={() => assert.fail('Rendering does not close')}
     />
   )
 }
@@ -103,67 +129,120 @@ function Notice({ mediaType }: { mediaType: 'album' | 'track' }) {
   return <>{useAddToPlaylist(mediaType, 'item-1').notice}</>
 }
 
-test('the picker lists Spotify playlists that accept additions under their own heading', () => {
-  const html = render([[pickerKey, pickerPage()]], results())
-  assert.match(html, /<div class="ds-pop-head">Spotify playlists<\/div>/)
+test('the picker groups editable Spotify and manual playlists in the same folder', () => {
+  const folderId = 'folder-1'
+  const html = render(
+    [
+      [['spotify-account'], account],
+      [pickerKey, pages(pickerPage())],
+      [
+        localPickerKey,
+        { pageParams: [1], pages: [{ ...pickerPage([]), items: [manual] }] },
+      ],
+      [
+        ['library-playlists', 'folders', 'albums'],
+        {
+          folders: [
+            {
+              id: folderId,
+              name: 'Listening',
+              library: 'albums',
+              parentId: null,
+              updatedAt: manual.updatedAt,
+            },
+          ],
+          members: [
+            { playlistId: 'p1', folderId, origin: 'imported' },
+            { playlistId: manual.id, folderId, origin: 'library' },
+          ],
+        },
+      ],
+    ],
+    results(),
+  )
+  assert.match(html, /role="region" aria-label="Playlists"/)
   assert.match(
     html,
-    /class="ds-menu-item"[^>]*><span class="ds-truncate">Synthetic mix<\/span><span class="ds-muted">Spotify · 12 tracks/,
+    /role="group" aria-label="Listening".*>Manual mix<.*>Synthetic mix<\/span><span class="ds-muted">Spotify · 12 tracks/,
   )
   assert.match(html, />Second mix</)
   assert.doesNotMatch(html, /Filter playlists/)
 })
 
-test('a Spotify playlist with an addition running for the item cannot be chosen again', () => {
-  const html = render(
-    [[pickerKey, pickerPage()]],
-    results((id) => id === 'p1'),
-  )
-  assert.match(
-    html,
-    /disabled=""[^>]*><span class="ds-truncate">Synthetic mix</,
-  )
-  assert.doesNotMatch(
-    html,
-    /disabled=""[^>]*><span class="ds-truncate">Second mix</,
-  )
+test('a Spotify playlist with an addition running for the item cannot be chosen again', async () => {
+  const client = new QueryClient()
+  let complete: (() => void) | undefined
+  const pending = new Promise<void>((resolve) => {
+    complete = resolve
+  })
+  const addition = client
+    .getMutationCache()
+    .build(client, {
+      mutationKey: [
+        'add-to-spotify-playlist',
+        'album',
+        'item-1',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+      ],
+      mutationFn: () => pending,
+    })
+    .execute({ id: 'p1' })
+  try {
+    const html = render(
+      [
+        [['spotify-account'], account],
+        [pickerKey, pages(pickerPage())],
+      ],
+      results(),
+      client,
+    )
+    assert.match(html, /disabled="" title="Synthetic mix"/)
+    assert.doesNotMatch(html, /disabled="" title="Second mix"/)
+  } finally {
+    complete?.()
+    await addition
+  }
 })
 
-test('a long Spotify list keeps server-backed scroll space and an empty one explains eligibility', () => {
+test('further Spotify pages remain reachable and an empty result explains eligibility', () => {
   const firstPage = Array.from({ length: 25 }, (_, index) =>
     PlaylistSummarySchema.parse({
       ...summary,
-      id: `mix-${index}`,
-      name: `Mix ${index}`,
+      id: 'mix-' + index,
+      name: 'Mix ' + index,
       acceptsAdditions: true,
     }),
   )
-  const long = render(
-    [
-      [
-        pickerKey,
-        { ...pickerPage(firstPage), hasMore: true, totalCount: undefined },
-      ],
-      [['playlists', 'picker-count', ''], { totalCount: 800 }],
-    ],
-    results(),
-  )
-  assert.match(long, /aria-setsize="800"/)
-  const reservedHeight = /<li aria-hidden="true" style="height:(\d+)px"/.exec(
-    long,
-  )?.[1]
-  assert.ok(Number(reservedHeight) > 24000)
-  assert.match(
+  const first = { ...pickerPage(firstPage), hasMore: true, totalCount: 27 }
+  const cached = (result: ReturnType<typeof pages>) =>
     render(
-      [[['playlists', 'picker-count', ''], { totalCount: 800 }]],
+      [
+        [['spotify-account'], account],
+        [pickerKey, result],
+      ],
       results(),
-    ),
-    /class="dtl-pop-placeholder"[^>]*><div class="ds-skel"/,
+    )
+  const long = cached(pages(first))
+  assert.match(long, /Mix 24/)
+  assert.match(long, />Load more playlists<\/button>/)
+  assert.doesNotMatch(long, /Synthetic mix/)
+  const complete = cached(
+    pages(first, { ...pickerPage(), page: 2, totalCount: 27 }),
   )
+  assert.match(complete, /Mix 24/)
+  assert.match(complete, /Synthetic mix/)
+  assert.doesNotMatch(complete, />Load more playlists<\/button>/)
   assert.match(
-    render([[pickerKey, pickerPage([])]], results()),
-    /No imported playlist accepts albums\./,
+    render([[['spotify-account'], account]], results()),
+    /class="ds-skel"/,
   )
+  const empty = cached(pages(pickerPage([])))
+  assert.match(empty, /No imported playlist accepts albums\./)
+  assert.match(empty, /href="\/imports\/spotify-playlists\?mediaType=album"/)
 })
 
 test('a connection without playlist changes offers to allow them instead', () => {

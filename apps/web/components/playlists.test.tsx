@@ -96,13 +96,9 @@ function playlistPage(
       {
         library,
         q: '',
-        ...(['albums', 'films'].includes(library)
-          ? { includeCollections: 'true' }
-          : {}),
       },
       'name',
       'asc',
-      ...(['albums', 'films'].includes(library) ? [true] : []),
       1,
     ],
     {
@@ -282,7 +278,7 @@ test('a library playlist opens in the inspector and a smart playlist opens Brows
     assert.match(rowOf(html, name), /aria-label="Play [^"]+"/)
 })
 
-test('the three-dot menu is on library rows only, with the items of each kind', () => {
+test('the three-dot menu moves all playlist kinds and retains their own actions', () => {
   const html = render(<PlaylistsWorkspace />, [
     playlistPage([importedRow, libraryRow('tracks'), smartRow('tracks')]),
   ])
@@ -293,13 +289,15 @@ test('the three-dot menu is on library rows only, with the items of each kind', 
       ),
     ].map(([, label]) => label)
   const imported = rowOf(html, 'Synthetic mix')
-  assert.doesNotMatch(imported, /role="menu"/)
+  assert.deepEqual(items(imported), ['Move to folder…'])
   assert.match(imported, /title="Remove Synthetic mix"/)
   assert.deepEqual(items(rowOf(html, 'Late Shift')), [
+    'Move to folder…',
     'Rename',
     'Delete playlist',
   ])
   assert.deepEqual(items(rowOf(html, 'Ambient, Newest First')), [
+    'Move to folder…',
     'Open in Browse',
     'Rename',
     'Delete smart playlist',
@@ -344,7 +342,7 @@ test('the playlists directory renders only its visible rows while counting and a
     const data = [playlistPage(rows, true)]
     if (totalCount)
       data.push([
-        ['playlists', 'browse-count', { library: 'tracks', q: '' }],
+        ['playlists', 'browse-count', 'library=tracks&q='],
         { totalCount },
       ])
     const html = render(<PlaylistsWorkspace />, data)

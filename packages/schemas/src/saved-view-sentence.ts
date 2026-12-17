@@ -3,6 +3,7 @@ import {
   filmBrowseFields,
   formatBrowseFilterValue,
   LIBRARY_PLAYLIST_FILTER_FIELD,
+  PLAYLIST_FOLDER_FILTER_FIELD,
   trackBrowseFields,
   type BrowseField,
   type BrowseFilter,
@@ -165,6 +166,7 @@ export function describeSavedView({
   library,
   view,
   playlistName,
+  folderName,
   fields = defaultFields(library),
   timeZone,
   keyNotation,
@@ -172,6 +174,7 @@ export function describeSavedView({
   library: LibraryPlaylistLibrary
   view: LibraryPlaylistView
   playlistName: PlaylistNameLookup
+  folderName?: PlaylistNameLookup
   fields?: readonly BrowseField[]
   /** The browser's time zone when formatting Track date ranges on the server. */
   timeZone?: string
@@ -206,10 +209,15 @@ export function describeSavedView({
   const playlistFilters = query.filters.filter(
     (filter) => filter.field === LIBRARY_PLAYLIST_FILTER_FIELD,
   )
+  const folderFilters = query.filters.filter(
+    (filter) => filter.field === PLAYLIST_FOLDER_FILTER_FIELD,
+  )
   const parts = [
     ...filterParts(
       query.filters.filter(
-        (filter) => filter.field !== LIBRARY_PLAYLIST_FILTER_FIELD,
+        (filter) =>
+          filter.field !== LIBRARY_PLAYLIST_FILTER_FIELD &&
+          filter.field !== PLAYLIST_FOLDER_FILTER_FIELD,
       ),
       fieldLabel,
       (filter) =>
@@ -224,6 +232,14 @@ export function describeSavedView({
       () => 'In playlist',
       (filter) => {
         const name = playlistName(filter.value)
+        return name === undefined ? '…' : (name ?? 'removed')
+      },
+    ),
+    ...filterParts(
+      folderFilters,
+      () => 'In folder',
+      (filter) => {
+        const name = folderName?.(filter.value)
         return name === undefined ? '…' : (name ?? 'removed')
       },
     ),

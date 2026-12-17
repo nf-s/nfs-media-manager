@@ -7,6 +7,7 @@ import {
   albumBrowseFields,
   filmBrowseFields,
   LIBRARY_PLAYLIST_FILTER_FIELD,
+  PLAYLIST_FOLDER_FILTER_FIELD,
   trackBrowseFields,
 } from '@repo/schemas/browse'
 import type { BrowserBrowseTiming } from '@repo/schemas/performance'
@@ -394,6 +395,7 @@ const publicBrowseFields = new Set([
   ),
   'listeningScrobbles',
   LIBRARY_PLAYLIST_FILTER_FIELD,
+  PLAYLIST_FOLDER_FILTER_FIELD,
 ])
 
 const ratingsSortFields = new Set([

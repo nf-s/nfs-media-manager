@@ -11,8 +11,10 @@ import {
   SPOTIFY_PLAYLIST_IMPORT_TASK,
   SPOTIFY_PLAYLIST_ITEM_LIMIT,
   SPOTIFY_PLAYLIST_PAGE_SIZE,
+  SpotifyPlaylistImportDestinationSchema,
   SpotifyPlaylistImportInputSchema,
   SpotifyPlaylistImportsSchema,
+  type SpotifyPlaylistImportDestination,
   type SpotifyPlaylistImportInput,
   type SpotifyPlaylistJob,
 } from '@repo/schemas/tracks'
@@ -31,6 +33,7 @@ import {
   libraryTrack,
   mediaItem,
   playlist,
+  playlistFolder,
   scrapeJob,
   spotifyPlaylistImportWrite,
 } from '@/schemas/db'
@@ -60,6 +63,7 @@ import {
   hasPendingAdditions,
 } from './spotify-playlist-export'
 import { loadPlaylistSummaries } from './playlist-directory'
+import { placeImportedPlaylist } from './playlist-folders'
 import { publicPlaylistSource } from './public-playlist-source'
 import { fetchPublicPlaylist } from './soundcharts'
 import {
@@ -182,6 +186,9 @@ export async function prepareSpotifyPlaylistImport(
 ) {
   if (!userId) throw refused('Sign in to import Spotify playlists.')
   const target = TargetSchema.parse(input)
+  const destination = SpotifyPlaylistImportDestinationSchema.optional().parse(
+    input.destination,
+  )
   const savedPagesOnly =
     target.source === 'spotify' && input.savedPagesOnly === true
   if (target.source === 'spotify' && target.publicSnapshot) {
@@ -214,12 +221,35 @@ export async function prepareSpotifyPlaylistImport(
     ...target,
     userId,
     groupKey: groupKey(target),
+    ...(destination && { destination }),
+    ...(destination &&
+      input.folderDestinationHandled === true && {
+        folderDestinationHandled: true,
+      }),
     syncTrigger: z
       .enum(['schedule', 'pending', 'manual'])
       .default('manual')
       .parse(input.syncTrigger),
     ...(savedPagesOnly ? { savedPagesOnly: true } : {}),
   }
+}
+
+async function requireImportDestination(
+  destination: SpotifyPlaylistImportDestination,
+) {
+  const [folder] = await db
+    .select({ id: playlistFolder.id })
+    .from(playlistFolder)
+    .where(
+      and(
+        eq(playlistFolder.library, destination.library),
+        eq(playlistFolder.id, destination.folderId),
+      ),
+    )
+  if (!folder)
+    throw refused(
+      'The selected playlist folder is no longer available. Choose a folder again.',
+    )
 }
 
 /**
@@ -231,8 +261,15 @@ async function queueVerifiedPublicSpotifyImport(
   userId: string,
   playlistId: string,
   batchId: string,
-  expectedRevision?: string | null,
-  refresh = false,
+  {
+    expectedRevision,
+    refresh = false,
+    destination,
+  }: {
+    expectedRevision?: string | null
+    refresh?: boolean
+    destination?: SpotifyPlaylistImportDestination
+  } = {},
 ) {
   const identity = await publicPlaylistSource(db, playlistId, userId)
   const { spotifyId, selectedProvider: provider, storedSource } = identity
@@ -309,6 +346,7 @@ async function queueVerifiedPublicSpotifyImport(
       snapshotId: null,
       publicSnapshot,
       batchId,
+      ...(destination && { destination }),
     },
   })
   return job.options.batchId === batchId
@@ -322,14 +360,18 @@ export async function queuePublicSpotifyPlaylistImport(
   userId: string,
   playlistId: string,
   refresh = false,
+  destination?: SpotifyPlaylistImportDestination,
 ) {
+  if (destination) await requireImportDestination(destination)
   const batchId = nanoid()
   const queued = await queueVerifiedPublicSpotifyImport(
     userId,
     playlistId,
     batchId,
-    undefined,
-    refresh,
+    {
+      refresh,
+      destination,
+    },
   )
   return EnrichmentResultSchema.parse({
     batchId,
@@ -349,6 +391,8 @@ export async function queueSpotifyPlaylistImports(
   userId: string,
 ) {
   const parsed = SpotifyPlaylistImportInputSchema.parse(input)
+  const { destination } = parsed
+  if (destination) await requireImportDestination(destination)
   await requirePlaylistAccess(userId)
   const chosen = new Set(parsed.playlists.map((item) => item.spotifyId))
   const listed = chosen.size
@@ -370,7 +414,7 @@ export async function queueSpotifyPlaylistImports(
   let queued = 0
   for (const target of targets) {
     const job = await createTaskJob(SPOTIFY_PLAYLIST_IMPORT_TASK, userId, {
-      taskOptions: { ...target, batchId },
+      taskOptions: { ...target, batchId, ...(destination && { destination }) },
     })
     if (job.options.batchId === batchId) queued++
   }
@@ -392,12 +436,10 @@ export async function queueSpotifyPlaylistImports(
         const id = bySpotifyId.get(item.spotifyId)
         if (!id) throw refused('List Spotify playlists again before importing.')
         if (
-          await queueVerifiedPublicSpotifyImport(
-            userId,
-            id,
-            batchId,
-            item.snapshotId,
-          )
+          await queueVerifiedPublicSpotifyImport(userId, id, batchId, {
+            expectedRevision: item.snapshotId,
+            destination,
+          })
         )
           queued++
       } catch (error) {
@@ -863,9 +905,33 @@ const ChangedAdmissionRowsSchema = z.array(
   z.object({ id: z.string(), promoted: z.boolean() }),
 )
 
+/** Placement is committed once, including when the same job resumes an export. */
+async function applyImportDestination(
+  tx: Transaction,
+  jobId: string,
+  playlistId: string,
+  destination: SpotifyPlaylistImportDestination,
+) {
+  const [job] = await tx
+    .update(scrapeJob)
+    .set({
+      options: sql`${scrapeJob.options} || '{"folderDestinationHandled":true}'::jsonb`,
+    })
+    .where(
+      and(
+        eq(scrapeJob.id, jobId),
+        sql`${scrapeJob.options}->>'folderDestinationHandled' is distinct from 'true'`,
+      ),
+    )
+    .returning({ id: scrapeJob.id })
+  if (job) await placeImportedPlaylist(tx, playlistId, destination)
+}
+
 async function saveUnchangedPlaylist(
   tx: Transaction,
   checked: z.infer<typeof UnchangedPlaylistSchema>,
+  jobId: string,
+  destination?: SpotifyPlaylistImportDestination,
 ) {
   const [stored] = await tx
     .update(playlist)
@@ -880,6 +946,8 @@ async function saveUnchangedPlaylist(
       ),
     )
     .returning({ id: playlist.id })
+  if (stored && destination)
+    await applyImportDestination(tx, jobId, stored.id, destination)
   if (!stored || !checked.admitTracks) return stored ? 0 : null
   const result = await tx.execute(sql`
     with admitted as (
@@ -972,7 +1040,12 @@ export async function runSpotifyPlaylistImport(
       try {
         added = await context.checkpoint((tx) =>
           withOptimisticLibraryWrites(tx, () =>
-            saveUnchangedPlaylist(tx, fetched),
+            saveUnchangedPlaylist(
+              tx,
+              fetched,
+              context.jobId,
+              options.destination,
+            ),
           ),
         )
       } catch (error) {
@@ -1049,6 +1122,13 @@ export async function runSpotifyPlaylistImport(
       async (tx, published) => {
         const { captureJobId } = fetched
         const { playlistId, trackCount, skipped, removed } = published
+        if (options.destination)
+          await applyImportDestination(
+            tx,
+            context.jobId,
+            playlistId,
+            options.destination,
+          )
         const [finishedLinks] = await tx
           .select({ jobId: spotifyPlaylistImportWrite.jobId })
           .from(spotifyPlaylistImportWrite)

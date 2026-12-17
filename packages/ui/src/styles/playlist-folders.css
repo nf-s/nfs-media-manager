@@ -1,0 +1,66 @@
+.playlist-folder-table,
+.playlist-folder-gallery {
+  --playlist-folder-step: var(--ds-6);
+}
+
+.playlist-folder-heading {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--ds-2);
+}
+
+.playlist-folder-heading > .ds-spacer {
+  flex: 1;
+}
+
+.playlist-folder-label {
+  min-width: 0;
+  border: 0;
+  background: none;
+  padding: 0;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.playlist-folder-gallery > .playlist-folder-row,
+.playlist-folder-gallery .playlist-folder-empty {
+  height: var(--ds-row-media);
+}
+
+.playlist-folder-gallery .playlist-folder-heading {
+  height: 100%;
+  padding-inline: var(--ds-gutter);
+}
+
+.playlist-folder-empty {
+  display: flex;
+  align-items: center;
+  gap: var(--ds-2);
+}
+
+.playlist-folder-summary {
+  white-space: nowrap;
+}
+
+.playlist-folder-gallery .playlist-folder-empty {
+  padding-inline: var(--ds-gutter);
+}
+
+.playlist-folder-form {
+  min-width: 0;
+}
+
+@media (max-width: 700px) {
+  .playlist-folder-table,
+  .playlist-folder-gallery {
+    --playlist-folder-step: var(--ds-4);
+  }
+
+  .playlist-folder-summary {
+    display: none;
+  }
+}

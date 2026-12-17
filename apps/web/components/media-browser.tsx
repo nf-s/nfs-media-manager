@@ -1,5 +1,7 @@
 'use client'
 
+import { PlaylistFolderFilters } from './playlist-folder-browse'
+
 import {
   BrowseSourceFilter,
   BrowseSourceFilterPill,
@@ -1778,6 +1780,13 @@ function MediaBrowse({
                   onChange={(value) =>
                     setParams({ eligibleOnly: value ? 'true' : null })
                   }
+                />
+              )}
+              {smart && (
+                <PlaylistFolderFilters
+                  library={smart.library}
+                  filters={filters}
+                  onChange={changeFilters}
                 />
               )}
               {smart && <SmartPlaylistsSection smart={smart} />}

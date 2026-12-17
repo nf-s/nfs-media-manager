@@ -1268,6 +1268,82 @@ export const libraryPlaylist = pgTable(
   ],
 )
 
+export const playlistFolder = pgTable(
+  'playlist_folder',
+  {
+    id: text('id').primaryKey(),
+    library: text('library', {
+      enum: ['albums', 'tracks', 'films', 'subscriptions', 'mixes'],
+    }).notNull(),
+    name: text('name').notNull(),
+    parentId: text('parent_id').references(
+      (): AnyPgColumn => playlistFolder.id,
+    ),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('playlist_folder_name_uidx').on(
+      table.library,
+      sql`lower(${table.name})`,
+    ),
+    index('playlist_folder_parent_idx').on(table.parentId),
+    check(
+      'playlist_folder_library_check',
+      sql`${table.library} in ('albums','tracks','films','subscriptions','mixes')`,
+    ),
+    check(
+      'playlist_folder_name_check',
+      sql`char_length(btrim(${table.name})) between 1 and 200`,
+    ),
+    check(
+      'playlist_folder_parent_check',
+      sql`${table.id} <> ${table.parentId}`,
+    ),
+  ],
+)
+
+// A Spotify import can have a different location in Albums and Tracks.
+export const playlistFolderMember = pgTable(
+  'playlist_folder_member',
+  {
+    library: text('library', {
+      enum: ['albums', 'tracks', 'films', 'subscriptions', 'mixes'],
+    }).notNull(),
+    folderId: text('folder_id')
+      .notNull()
+      .references(() => playlistFolder.id),
+    playlistId: text('playlist_id').notNull(),
+    origin: text('origin', { enum: ['library', 'imported'] }).notNull(),
+    localId: text('local_id')
+      .generatedAlwaysAs(sql`case when origin = 'library' then playlist_id end`)
+      .references(() => libraryPlaylist.id, { onDelete: 'cascade' }),
+    importedId: text('imported_id')
+      .generatedAlwaysAs(
+        sql`case when origin = 'imported' then playlist_id end`,
+      )
+      .references(() => playlist.id, { onDelete: 'cascade' }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.library, table.origin, table.playlistId] }),
+    index('playlist_folder_member_folder_idx').on(table.folderId),
+    index('playlist_folder_member_local_idx').on(table.localId),
+    index('playlist_folder_member_imported_idx').on(table.importedId),
+    check(
+      'playlist_folder_member_origin_check',
+      sql`${table.origin} in ('library','imported')`,
+    ),
+  ],
+)
+
+// Only the most recent folder edit in a library can be undone.
+export const playlistFolderUndo = pgTable('playlist_folder_undo', {
+  library: text('library').primaryKey(),
+  token: text('token').notNull(),
+  previous: jsonb('previous').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+})
+
 // An item in a library playlist. The same item can appear more than once.
 export const libraryPlaylistEntry = pgTable(
   'library_playlist_entry',

@@ -8,6 +8,7 @@ import {
   SearchParamsContext,
 } from 'next/dist/shared/lib/hooks-client-context.shared-runtime'
 import { SpotifyAccountStatusSchema } from '@repo/schemas/spotify'
+import type { PlaylistFolderTree } from '@repo/schemas/playlist-folders'
 import {
   PlaylistSummarySchema,
   SpotifyPlaylistImportsSchema,
@@ -16,6 +17,7 @@ import {
 import SpotifyPlaylistImport, {
   importPlaylistSortValue,
   filterImportPlaylists,
+  importPlaylistRows,
   type ImportPlaylistSortKey,
 } from './spotify-playlist-import'
 import { sortTableRows } from '@/utils/secondary-table'
@@ -179,6 +181,38 @@ test('playlist import asks to reconnect when the connection lacks playlist acces
   assert.match(html, /does not include playlist access/)
   assert.match(html, /Reconnect Spotify/)
   assert.doesNotMatch(html, /List playlists|Liked Songs|ds-table/)
+})
+
+test('stored imports can be found by parent name and collapsed without changing the selection', () => {
+  const item = listing.playlists.find((row) => row.stored)
+  if (!item?.stored) throw new Error('Missing imported playlist')
+  const tree: PlaylistFolderTree = {
+    folders: ['Archive', 'Radio'].map((name, index) => ({
+      name,
+      id: name,
+      library: 'tracks',
+      parentId: index ? 'Archive' : null,
+      updatedAt: '2026-01-02T00:00:00.000Z',
+    })),
+    members: [
+      {
+        playlistId: item.stored.playlistId,
+        folderId: 'Radio',
+        origin: 'imported',
+      },
+    ],
+  }
+  const matches = filterImportPlaylists([item], 'archive', [], [], tree)
+  assert.deepEqual(matches, [item])
+  assert.deepEqual(
+    importPlaylistRows(matches, tree, new Set()).map((row) => row.depth),
+    [0, 1, 2],
+  )
+  assert.equal(
+    importPlaylistRows(matches, tree, new Set(['Archive'])).length,
+    1,
+  )
+  assert.deepEqual(matches, [item])
 })
 
 test('the stored list renders in the shared table without a listing request', () => {

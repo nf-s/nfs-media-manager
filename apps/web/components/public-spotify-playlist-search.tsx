@@ -2,8 +2,9 @@
 
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { useId, useState } from 'react'
+import { useId, useState, useDeferredValue } from 'react'
 import { useMutation } from '@tanstack/react-query'
+import type { PlaylistSummary } from '@repo/schemas/tracks'
 import { ArrowDown, ArrowUp } from 'lucide-react'
 import {
   OpenPublicSpotifyPlaylistInputSchema,
@@ -40,6 +41,11 @@ import { errorMessage } from './lastfm-sync'
 import { MediaThumb } from './media-artwork'
 import { useLibraryView } from './media-scope'
 import { useConfig } from './providers'
+import { Section } from '@repo/ui/components/ds/facts'
+import { useImportedPlaylistMatches } from './playlist-addition-controls'
+import { PlaylistHierarchy } from './playlist-folders'
+import { ImportedPlaylistLocation } from './playlist-folder-actions'
+import { ReadButton } from './read-button'
 
 type SearchInput = ReturnType<
   typeof PublicSpotifyPlaylistSearchInputSchema.parse
@@ -410,7 +416,64 @@ export default function PublicSpotifyPlaylistSearch() {
             )}
           </div>
         )}
+        {parsed.kind === 'query' && <AlreadyImported query={parsed.query} />}
       </div>
     </section>
+  )
+}
+
+function AlreadyImported({ query }: { query: string }) {
+  const library = useLibraryView() === 'album' ? 'albums' : 'tracks'
+  const name = useDeferredValue(query.trim().slice(0, 200))
+  const read = useImportedPlaylistMatches({ library, name })
+  const entries: {
+    playlist: PlaylistSummary
+    origin: 'imported'
+    playlistId: string
+  }[] =
+    read.data?.pages.flatMap((page) =>
+      page.items.map((playlist) => ({
+        playlist,
+        origin: 'imported',
+        playlistId: playlist.id,
+      })),
+    ) ?? []
+  if (!entries.length && !read.isError) return null
+  return (
+    <Section title="Already imported" flush>
+      {read.isError && (
+        <Notice
+          tone="danger"
+          action={<ReadButton read={() => read.refetch()}>Retry</ReadButton>}
+        >
+          Could not load imported playlists.
+        </Notice>
+      )}
+      <List compact>
+        <PlaylistHierarchy
+          library={library}
+          entries={entries}
+          search={name}
+          renderItem={({ playlist }) => (
+            <ListRow
+              thumb={<MediaThumb kind="playlist" src={playlist.artworkUrl} />}
+              title={
+                <RowTitle>
+                  <DetailLink kind="playlist" id={playlist.id}>
+                    {playlist.name}
+                  </DetailLink>
+                </RowTitle>
+              }
+              action={<ImportedPlaylistLocation playlist={playlist} />}
+            />
+          )}
+        />
+      </List>
+      {read.hasNextPage && (
+        <ReadButton read={() => read.fetchNextPage()}>
+          Show more imported playlists
+        </ReadButton>
+      )}
+    </Section>
   )
 }
