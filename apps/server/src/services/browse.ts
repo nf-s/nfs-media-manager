@@ -84,6 +84,10 @@ import {
 import { inLibraryPlaylist } from './library-playlist-entries'
 import { playlistFolderFilterMembers } from './playlist-folder-members'
 import {
+  publicPlaylistBrowseRows,
+  savedPublicPlaylist,
+} from './public-playlist-browse'
+import {
   ratingsBrowseMembership,
   ratingsBrowseResults,
   readRatingsBrowsePage,
@@ -535,7 +539,12 @@ export function matchesValue(
   if (mediaType === 'album' && key === 'playlist')
     return sql`coalesce(${mediaItem.id} in (
       select id from (${albumPlaylistRows(sql`lower(p.name) = ${match}`)}) memberships
+      union all select id from (${publicPlaylistBrowseRows(mediaType, sql`lower(p.name) = ${match}`)}) public_memberships
     ), false)`
+  if (mediaType === 'track' && key === 'playlist')
+    return sql`(exists (select 1 from playlist_item pi join playlist p on p.id = pi.playlist_id
+      where pi.media_item_id = ${mediaItem.id} and p.kind = 'playlist' and lower(p.name) = ${match})
+      or coalesce(${mediaItem.id} in (select id from (${publicPlaylistBrowseRows(mediaType, sql`lower(p.name) = ${match}`)}) public_memberships), false))`
   if (key === 'playlist' || key === 'collection')
     return sql`exists (select 1 from playlist_item pi join playlist p on p.id = pi.playlist_id where pi.media_item_id = ${mediaItem.id} and p.kind = ${key} and lower(p.name) = ${match})`
   if (key === 'provider')
@@ -1846,6 +1855,7 @@ async function baseBrowseQueries(
         select pi.media_item_id from playlist p
         join playlist_item pi on pi.playlist_id = p.id
         where p.kind = 'playlist' and lower(p.name) = lower(${filter.value}::text)
+        union all select id from (${publicPlaylistBrowseRows('track', sql`lower(p.name) = lower(${filter.value}::text)`)}) public_memberships
       ), false)`
     // A Title page walks media_item in title order; see trackTagMatch.
     if (
@@ -3590,10 +3600,11 @@ function facetValueMatches(
   field: BrowseField,
   query: BrowseFacetQuery,
   providerNames?: ReadonlyMap<string, string>,
+  value = sql`value`,
 ) {
   // A key is suggested in whichever notation it is typed.
   const key = field.key === 'musicalKey' ? parseMusicalKey(query.q ?? '') : null
-  if (key) return sql`value = ${key}`
+  if (key) return sql`${value} = ${key}`
   const words = (query.q ?? '').toLowerCase().split(/\s+/).filter(Boolean)
   const matches = words
     .filter(
@@ -3602,9 +3613,9 @@ function facetValueMatches(
         !`${field.label}:`.toLowerCase().includes(word),
     )
     .map((word) => {
-      const matches = sql`value ilike ${`%${word.replace(/[\\%_]/g, '\\$&')}%`}`
+      const matches = sql`${value} ilike ${`%${word.replace(/[\\%_]/g, '\\$&')}%`}`
       return field.key === 'provider' && providerNames
-        ? providerWordMatch(sql`value`, word, matches, providerNames)
+        ? providerWordMatch(value, word, matches, providerNames)
         : matches
     })
   return and(...matches)
@@ -3762,7 +3773,7 @@ function browseFacetQuery(
       (field.key === 'trackTag' || singleTagLevel(trackLevels) === 'track')
     if (trackTagFacet && reuseOwnTrackTags)
       return trackMusicFacetRows(field, query, limit, true)
-    const source =
+    const storedSource =
       musicTagFacet && !trackTagFacet
         ? albumTagFacetRows(
             field.key,
@@ -3779,6 +3790,22 @@ function browseFacetQuery(
               scope: query,
               tagLevels: query.tagLevels,
             })
+    // The stored vocabulary is invalidated by playlist_item changes. Public
+    // snapshots and their resolved identities can change without that table.
+    const publicSource =
+      music && field.key === 'playlist' && !completeVocabulary
+        ? publicPlaylistBrowseRows(
+            mediaType,
+            facetValueMatches(field, query, undefined, sql`p.name`),
+          )
+        : undefined
+    const source = publicSource
+      ? sql`${storedSource} union all select media_item.id, member.value
+        from (${publicSource}) member join media_item on media_item.id = member.id
+        where media_item.media_type = ${mediaType}
+          ${options.includeArchived ? sql`` : sql`and media_item.metadata->>'legacyHidden' is distinct from 'true'`}
+          and ${catalogScopeCondition(sql`media_item.id`, sql`media_item.in_library`, query, mediaType === 'track' ? 'track' : undefined)}`
+      : storedSource
     // Choosing the Last.fm source explicitly includes its retained source rows.
     const visibility =
       mediaType !== 'track' || options.includeLastfmSourceRows
@@ -4072,10 +4099,29 @@ function readFacetVocabularyQuery(
         : single
           ? tagLevelFacetFields[single]
           : tagCombinationFacetField(levels)
-    return sql`(select ${field.key}::text as field, value, count from ${value}
+    const storedFacet = sql`(select ${field.key}::text as field, value, count from ${value}
       where field = ${stored}
         ${matches ? sql`and ${matches}` : sql``}
       order by ${priority}rank limit ${limit})`
+    if (vocabulary.library !== 'film' && field.key === 'playlist') {
+      const nameMatches = facetValueMatches(
+        field,
+        query,
+        undefined,
+        sql`p.name`,
+      )
+      const hasPublic = sql`exists (select 1 from playlist p where ${savedPublicPlaylist}
+        ${nameMatches ? sql`and ${nameMatches}` : sql``})`
+      const live = browseFacetQuery(
+        vocabulary.library,
+        [field],
+        { ...query, limitPerField: limit },
+        {},
+      )
+      return sql`(select * from (${storedFacet}) stored_playlist where not ${hasPublic}
+        union all select * from (${live}) live_playlist where ${hasPublic})`
+    }
+    return storedFacet
   })
   return sql`with ${ready} as materialized (
       select ${generationReady} as ready

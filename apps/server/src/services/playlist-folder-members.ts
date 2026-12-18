@@ -12,12 +12,7 @@ import { queryBrowsePlaylistViewItems } from './browse'
 import { entryItem, listedEntry } from './library-playlist-entries'
 import { parseLibraryPlaylistView } from './library-playlist-selection'
 import { listedImportedPlaylist } from './playlist-directory'
-import {
-  latestPublicPlaylistSnapshot,
-  publicPlaylistAlbumMembers,
-  publicPlaylistEntries,
-  publicPlaylistOnly,
-} from './playlist-members'
+import { publicPlaylistBrowseMembers } from './public-playlist-browse'
 import { querySubscriptionPlaylistViewItems } from './subscription-library'
 import { importedPlaylistBrowseMembers } from './tracks'
 
@@ -46,26 +41,12 @@ function libraryAssignments(library: LibraryPlaylistLibrary) {
       and p.library = m.library and p.deleted_at is null`
 }
 
-function publicPlaylistFolderItems(library: 'albums' | 'tracks') {
-  const snapshot = latestPublicPlaylistSnapshot(sql`p.id`, publicPlaylistOnly)
-  const entries = publicPlaylistEntries(
-    sql`p.id`,
-    sql`(select version from snapshot)`,
-  )
-  return sql`with snapshot as materialized (${snapshot})
-    ${
-      library === 'albums'
-        ? sql`select album_id as id from (${publicPlaylistAlbumMembers(entries)}) albums`
-        : sql`select media_item_id as id from (${entries}) tracks where media_item_id is not null`
-    }`
-}
-
 function importedFolderItems(library: 'albums' | 'tracks') {
   return sql`select ${library === 'albums' ? sql`distinct` : sql``} item.id
     from (
       select stored.id from (${importedPlaylistBrowseMembers(sql`p.id`, library)}) stored
       union all
-      select snapshot_item.id from (${publicPlaylistFolderItems(library)}) snapshot_item
+      select snapshot_item.id from (${publicPlaylistBrowseMembers(library === 'albums' ? 'album' : 'track')}) snapshot_item
     ) item`
 }
 

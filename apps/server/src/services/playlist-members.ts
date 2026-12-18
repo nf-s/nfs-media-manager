@@ -33,7 +33,7 @@ export const publicPlaylistOnly = sql`p.kind = 'playlist'
 export function latestPublicPlaylistSnapshot(
   playlistId: string | SQL,
   eligible = sql`true`,
-  choiceId?: string,
+  choiceId?: string | SQL,
   includePreview = false,
 ) {
   return sql`
@@ -50,10 +50,15 @@ export function latestPublicPlaylistSnapshot(
 }
 
 /** Each occurrence survives a track merge or removal, and repeats keep their position. */
-export function publicPlaylistEntries(playlistId: string | SQL, version: SQL) {
+export function publicPlaylistEntries(
+  playlistId: string | SQL,
+  version: SQL,
+  withDetails = false,
+) {
   return sql`
     with accepted as materialized (
-      select similar_match_decision.suggestion_key, similar_match_decision.target_id
+      select similar_match_decision.suggestion_key, similar_match_decision.target_id,
+        similar_match_decision.track_ids
       from similar_match_decision
       left join library_change on library_change.id = similar_match_decision.merge_change_id
       where similar_match_decision.source = 'soundcharts'
@@ -61,6 +66,7 @@ export function publicPlaylistEntries(playlistId: string | SQL, version: SQL) {
         and ${activeSimilarMatchDecision()}
     ), occurrences as materialized (
       select entry.subject_id as playlist_id, entry.position,
+        ${withDetails ? sql`entry.target_id as key, entry.details, accepted.track_ids,` : sql``}
         coalesce(accepted.target_id, entry.details->>'trackId') as track_address,
         (entry.details->>'durationSec')::int as duration_sec
       from catalog_observation entry
@@ -76,7 +82,13 @@ export function publicPlaylistEntries(playlistId: string | SQL, version: SQL) {
         on recording.media_item_id = ${soundchartsPlaylistTrackId(sql`addresses.track_address`)}
     )
     select occurrence.playlist_id, recordings.media_item_id, occurrence.position,
-      null::timestamp as added_at,
+      ${
+        withDetails
+          ? sql`occurrence.key, occurrence.details, occurrence.track_ids,
+        case when pg_input_is_valid(occurrence.details->>'addedAt', 'timestamp with time zone')
+          then (occurrence.details->>'addedAt')::timestamptz at time zone 'UTC' end`
+          : sql`null::timestamp`
+      } as added_at,
       coalesce(recordings.duration_sec, occurrence.duration_sec) as duration_sec
     from occurrences occurrence left join recordings using (track_address)
   `
@@ -91,15 +103,18 @@ export function playlistTrackAlbums(trackId: SQL) {
   `
 }
 
-/** Only library albums contribute to the album view and metadata coverage. */
-export function publicPlaylistAlbumMembers(entries: SQL) {
+/** Browse can include outside albums. Album detail and coverage use library albums. */
+export function publicPlaylistAlbumMembers(
+  entries: SQL,
+  includeOutside = false,
+) {
   return sql`
     with occurrences as materialized (${entries}),
     linked_albums as materialized (
       select recordings.media_item_id, links.album_id
       from (select distinct media_item_id from occurrences where media_item_id is not null) recordings
       cross join lateral (${playlistTrackAlbums(sql`recordings.media_item_id`)}) links
-      join media_item item on item.id = links.album_id and item.in_library
+      join media_item item on item.id = links.album_id ${includeOutside ? sql`` : sql`and item.in_library`}
     )
     select linked_albums.album_id, occurrence.position, occurrence.added_at
     from occurrences occurrence join linked_albums using (media_item_id)

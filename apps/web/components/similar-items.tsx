@@ -1166,6 +1166,14 @@ export function SimilarTrack({
       />
     )
   const values: Record<string, ReactNode> = {
+    ...(playlistEntry && {
+      kind: 'Track',
+      added: item.playlistDateAdded ? (
+        formatDate(item.playlistDateAdded)
+      ) : (
+        <EmptyValue />
+      ),
+    }),
     [shareColumn.key]: (
       <ScrobbleShare count={row.track.scrobbles} most={maxScrobbles} />
     ),

@@ -36,6 +36,7 @@ import {
   persistSoundchartsSeed,
   publishSoundchartsPlacements,
   publishSoundchartsSnapshot,
+  readPublicPlaylistEntries,
 } from '@/services/soundcharts-catalogue'
 import { setCatalogMediaAlias } from '@/services/catalog-discoveries'
 import {
@@ -384,7 +385,9 @@ it('hydrates track Browse data without changing repeated occurrences or filling 
     scrobbles: 1,
   })
   await saveSimilarTrackMatch(playlistId, selected)
-  const merged = (await readPublicPlaylist(playlistId)).snapshot?.entries[0]
+  const mergedSnapshot = (await readPublicPlaylist(playlistId)).snapshot
+  if (!mergedSnapshot) throw new Error('Missing merged playlist snapshot')
+  const merged = mergedSnapshot.entries[0]
   expect(merged?.matchReview?.decision).toMatchObject({
     targetId: alternate.id,
     trackIds: [track.id, alternate.id],
@@ -395,6 +398,26 @@ it('hydrates track Browse data without changing repeated occurrences or filling 
     scrobbles: 1,
     listeningTimes: [listenedAt.getTime()],
   })
+  const listeningSorts: ('scrobbles' | 'lastListened')[] = [
+    'scrobbles',
+    'lastListened',
+  ]
+  for (const sortBy of listeningSorts) {
+    const page = await readPublicPlaylistEntries(
+      playlistId,
+      mergedSnapshot.jobId,
+      0,
+      {
+        sortBy,
+        direction: 'desc',
+      },
+    )
+    expect(page).toMatchObject({ totalCount: 3, maxScrobbles: 1 })
+    expect(page.entries[0]).toMatchObject({
+      position: 1,
+      track: { id: alternate.id, scrobbles: 1 },
+    })
+  }
   await undoSimilarTrackMatch(playlistId, {
     source: 'soundcharts',
     key: owned.key,

@@ -368,7 +368,13 @@ An album is in a playlist when it is a member itself (legacy import), a recordin
 
 ## Tracks from public playlists
 
-Opening a public playlist uses stored data. Beside **Load tracks**, choose the first 100, another multiple of 100 or **All tracks**. The source sends playlist order. Loaded tracks open with the newest known addition dates first. A limited read can miss newer tracks farther down. **Load next 100** continues where a compatible saved page is available.
+**Add to library** saves the playlist. Its Overview uses the same Grid, List and Table views, search, sorting and range selection as other saved playlists. It opens the stored tracks in playlist order. Play can start on the first available recording while later pages are still unread. Repeated entries keep their positions. Unavailable recordings keep their source information.
+
+In Tracks or Albums, choose the saved playlist in the playlist filter or autocomplete. **Show in Tracks** and **Show in Albums** apply the same filter. Browse counts each matching item once. Use **Include outside library** to include known recordings or albums that have not been added individually. An entry with no matching catalogue item stays visible in the playlist. Limited lists contribute only the saved entries.
+
+For an eligible Spotify listing, **Sources → Sync → Import tracks** adds the available identified recordings to the library. This separate action requires a complete listing. Use **Sync now** to update the saved list and change the source, schedule and reading limits in **Sources**.
+
+Opening a public playlist uses stored data. Beside **Load tracks**, choose the first 100, another multiple of 100 or **All tracks**. The source sends playlist order. Before you save a playlist, the preview shows the newest known addition dates first. A limited read can miss newer tracks farther down. **Load next 100** continues where a compatible saved page is available.
 
 In **Sources**, **New tracks only** reads from the start until it matches saved tracks by ID and date added, up to the selected limit. It keeps older tracks and can miss edits farther down. A missing or unordered date, changed overlap or unmatched boundary can pause the check. **Full refresh** checks the whole playlist once. **Full sync** does this on every sync. Scheduling starts off and requires a saved list. See [job worker](job-worker.md) for credit use and saved evidence.
 

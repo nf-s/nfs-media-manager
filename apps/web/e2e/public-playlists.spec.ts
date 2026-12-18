@@ -87,12 +87,12 @@ const snapshot = {
   ].map((entry) => ({ ...entryFields(entry.position), ...entry })),
 }
 
-test.beforeEach(async ({ page }) => {
+async function mockPlaylistSummary(page: Page, inLibrary = false) {
   await page.route(`**/api/v1/playlists/${playlistId}?*`, (route) =>
     ok(route, {
       id: playlistId,
       name: source.name,
-      inLibrary: false,
+      inLibrary,
       ownerName: source.curator,
       source: null,
       spotifyUrl: source.sourceUrl,
@@ -107,6 +107,10 @@ test.beforeEach(async ({ page }) => {
       items: { page: 1, size: 1, totalCount: 4, pageCount: 4, items: [] },
     }),
   )
+}
+
+test.beforeEach(async ({ page }) => {
+  await mockPlaylistSummary(page)
   await page.route(`**/api/v1/playlists/${playlistId}/coverage**`, (route) =>
     ok(route, {
       total: route.request().url().endsWith('/artists') ? 3 : 2,
@@ -693,6 +697,272 @@ test('loads a bounded playlist, saves its sync settings and explicitly recovers 
     page.getByRole('button', { name: 'Import playlist' }),
   ).toBeEnabled()
   expect(reads).toEqual(['load', 'more', 'sync', 'full'])
+})
+
+async function openSavedPlaylist(page: Page, holdLaterPages = false) {
+  await mockPlaylistSummary(page, true)
+  let resumeQueue = () => {}
+  const hold = new Promise<void>((resolve) => {
+    resumeQueue = resolve
+  })
+  const rows = Array.from({ length: 201 }, (_, index) => ({
+    ...entryFields(index + 1),
+    position: index + 1,
+    title:
+      index === 1
+        ? 'Unavailable entry'
+        : index === 200
+          ? 'Last recording'
+          : `Recording ${index + 1}`,
+    artist: 'Fixture Artist',
+    dateAdded: observedAt,
+    track:
+      index === 1 || index > 18
+        ? null
+        : { ...seedTrack, spotifyTrackId: spotifyId },
+    unavailableReason: index === 1 ? 'Removed by the source' : null,
+  }))
+  const reads: string[] = []
+  let fail = true
+  await page.route(
+    `**/api/v1/soundcharts/playlists/${playlistId}/snapshot`,
+    (route) => {
+      expect(route.request().method()).toBe('GET')
+      return ok(
+        route,
+        SoundchartsPlaylistSchema.parse({
+          configured: true,
+          stale: false,
+          job: null,
+          source,
+          placement,
+          providers: [{ provider: 'social-fetch', unavailableReason: null }],
+          selectedProvider: 'social-fetch',
+          syncSettings: { mode: 'new', limit: 100, schedule: 'off' },
+          snapshot: {
+            ...snapshot,
+            provider: 'social-fetch',
+            complete: true,
+            loaded: rows.length,
+            total: rows.length,
+            entries: rows.slice(0, 100),
+            nextOffset: 100,
+          },
+        }),
+      )
+    },
+  )
+  await page.route(
+    `**/api/v1/soundcharts/playlists/${playlistId}/snapshot/entries?*`,
+    async (route) => {
+      expect(route.request().method()).toBe('GET')
+      const params = new URL(route.request().url()).searchParams
+      expect(params.get('version')).toBe(snapshotJobId)
+      const offset = Number(params.get('offset'))
+      const term = params.get('q') ?? ''
+      const sorted = params.get('sortBy') === 'title'
+      const matches = rows.filter((row) => row.title.includes(term))
+      if (sorted) matches.sort((a, b) => a.title.localeCompare(b.title))
+      reads.push(term || String(offset))
+      if (holdLaterPages && offset > 0) await hold
+      if (term === 'Last recording' && fail)
+        return route.fulfill({ status: 500, json: { message: 'Test failure' } })
+      return ok(
+        route,
+        SoundchartsSnapshotEntriesSchema.parse({
+          provider: 'social-fetch',
+          jobId: snapshotJobId,
+          totalCount: matches.length,
+          nextOffset: offset + 100 < matches.length ? offset + 100 : null,
+          entries: matches.slice(offset, offset + 100),
+        }),
+      )
+    },
+  )
+  await page.goto(`/playlists/${playlistId}?mediaType=track`)
+  const table = page.getByRole('table', { name: 'Playlist tracks' })
+  await expect(table).toHaveAttribute('aria-rowcount', '202', {
+    timeout: 60000,
+  })
+  await expect(
+    table.getByText('Unavailable entry', { exact: true }),
+  ).toBeVisible()
+  await expect(table.getByText('Removed by the source')).toBeAttached()
+  return {
+    table,
+    reads,
+    resumeQueue,
+    allowRetry: () => {
+      fail = false
+    },
+  }
+}
+
+test('saved public entries play and queue while later pages wait', async ({
+  page,
+}) => {
+  const playback = await mockPlayback(page)
+  const { reads, resumeQueue } = await openSavedPlaylist(page, true)
+  const play = page.getByRole('button', {
+    name: `Play ${source.name}`,
+    exact: true,
+  })
+  try {
+    await expect(play).toBeEnabled()
+    await play.click()
+    await expect
+      .poll(() => playback.played, { timeout: 45000 })
+      .toContain(playback.uri)
+    const queue = page.getByRole('button', {
+      name: `Add ${source.name} to queue`,
+      exact: true,
+    })
+    await queue.click()
+    await expect.poll(() => reads).toContain('100')
+    await expect
+      .poll(() => playback.queued.has(playback.uri), { timeout: 45000 })
+      .toBe(true)
+  } finally {
+    resumeQueue()
+  }
+})
+
+test('saved public entries use the normal playlist views, selection and retry', async ({
+  page,
+}) => {
+  const { table, allowRetry } = await openSavedPlaylist(page)
+  await table.getByRole('checkbox', { name: 'Select visible rows' }).check()
+  await expect(
+    page.getByRole('button', { name: '1 selected', exact: true }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'Clear selection' }).click()
+  await page
+    .getByRole('button', { name: 'Filter options', exact: true })
+    .click()
+  await expect(
+    page.getByText('Show in Tracks', { exact: true }),
+  ).toHaveAttribute('href', /playlist.*Fixture.*Public.*Playlist/)
+  await page.keyboard.press('Escape')
+  const search = page.getByRole('searchbox', {
+    name: 'Search playlist entries',
+  })
+  await search.fill('Last recording')
+  const retry = page.getByRole('button', { name: 'Retry', exact: true })
+  await expect(retry).toBeVisible()
+  allowRetry()
+  await retry.click()
+  await expect(table.getByText('Last recording', { exact: true })).toBeVisible()
+  await expect(table).toHaveAttribute('aria-rowcount', '2')
+  await search.clear()
+  await expect(table).toHaveAttribute('aria-rowcount', '202', {
+    timeout: 60000,
+  })
+  await page
+    .getByRole('region', { name: 'Playlist tracks', exact: true })
+    .evaluate((node) => {
+      node.scrollTop = node.scrollHeight
+    })
+  await expect(table.getByText('Last recording', { exact: true })).toBeVisible()
+  await expect(
+    table.getByRole('row', { name: /Last recording/ }),
+  ).toHaveAttribute('aria-rowindex', '202')
+  for (const layout of ['List', 'Grid', 'Table']) {
+    await page
+      .getByRole('button', { name: layout + ' view', exact: true })
+      .last()
+      .click()
+    await expect(
+      page.getByRole('button', { name: layout + ' view', exact: true }).last(),
+    ).toHaveAttribute('aria-pressed', 'true')
+    const region = page.getByRole('region', {
+      name: 'Playlist tracks',
+      exact: true,
+    })
+    await region.evaluate((node) => {
+      node.scrollTop = 0
+    })
+    await expect(
+      region.getByText('Recording 1', { exact: true }).first(),
+    ).toBeVisible()
+  }
+})
+
+test('saved public entries keep separate import and inspector filters', async ({
+  page,
+}) => {
+  const { table } = await openSavedPlaylist(page)
+  await page.getByRole('tab', { name: 'Sources' }).click()
+  await page.getByRole('button', { name: 'Import tracks', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Import tracks' })
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toHaveCount(0)
+  await page.goto(`/playlists/public/${playlistId}?mediaType=track`)
+  await expect(table).toHaveAttribute('aria-rowcount', '202', {
+    timeout: 60000,
+  })
+  await page.goto(`/tracks?playlist=${playlistId}`)
+  await expect(table).toHaveAttribute('aria-rowcount', '202', {
+    timeout: 60000,
+  })
+  await page
+    .locator('article')
+    .getByRole('button', { name: 'Filter options' })
+    .click()
+  await page.getByText('Add as filter', { exact: true }).click()
+  await expect(page).toHaveURL(/filters=.*playlist.*Fixture.*Public.*Playlist/)
+})
+
+test('saving from discovery opens the shared playlist view without importing tracks', async ({
+  page,
+}) => {
+  let imports = 0
+  await page.route('**/api/v1/spotify/public-playlists/import', (route) => {
+    imports++
+    return route.abort()
+  })
+  await page.route(
+    `**/api/v1/soundcharts/playlists/${playlistId}/snapshot`,
+    (route) =>
+      ok(
+        route,
+        SoundchartsPlaylistSchema.parse({
+          configured: true,
+          stale: false,
+          job: null,
+          source,
+          placement,
+          snapshot,
+        }),
+      ),
+  )
+  await page.route(
+    `**/api/v1/catalog/playlist/${playlistId}/add`,
+    async (route) => {
+      await mockPlaylistSummary(page, true)
+      return ok(route, { mediaItemId: playlistId, created: true })
+    },
+  )
+  await page.goto(`/playlists/public/${playlistId}?mediaType=track`)
+  await page
+    .locator('article header')
+    .getByRole('button', { name: 'More actions', exact: true })
+    .click()
+  await page
+    .getByRole('menuitem', { name: 'Add to library', exact: true })
+    .click()
+  const table = page.getByRole('table', { name: 'Playlist tracks' })
+  await expect(table).toHaveAttribute('aria-rowcount', '5')
+  await expect(
+    table.getByText('Fixture Unresolved Recording', { exact: true }),
+  ).toBeVisible()
+  await page
+    .getByRole('button', { name: 'Filter options', exact: true })
+    .click()
+  await page.getByText('Show in Tracks', { exact: true }).click()
+  await expect(page).toHaveURL(
+    /tracks\?.*filters=.*playlist.*Fixture.*Public.*Playlist/,
+  )
+  expect(imports).toBe(0)
 })
 
 test('shows one continuous version with no playlist paging controls', async ({

@@ -116,7 +116,7 @@ function listeningSummary(browse: boolean) {
 }
 
 /** Each event has one name. Record links from an unselected owner add no events. */
-function selectedListening(ids: SQLWrapper, projection: SQLWrapper) {
+export function selectedListening(ids: SQLWrapper, projection: SQLWrapper) {
   return sql`
     with names as (
       select username, artist_key, track_key

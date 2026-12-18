@@ -27,6 +27,7 @@ import type { QueryKeys } from '../compile/query-keys'
 import { TRUE, or, readRows, sql, type Sql } from '../compile/sql'
 import { unsupported } from '../compile/unsupported'
 import type { DeviceRead } from './read'
+import { checkPublicPlaylistFacetReads } from './public-playlists'
 
 /**
  * Albums suggestions, `GET /albums/facets`: listAlbumFilterOptions,
@@ -270,6 +271,7 @@ export async function albumFacets(
 ): Promise<AlbumFilterOption[]> {
   if (!isMemberScope(query)) unsupported('catalog-scope')
   const fields = await readBrowseFields(read.tx, 'album')
+  await checkPublicPlaylistFacetReads(read, fields, query.q)
   const table = albumFacetTable(fields, query.includeArchived === 'true')
   // `unknown-field` comes before `archived-artist-tags` in the order of reasons.
   facetSources(table, fields.filter(suggestsFilterableText), query.q, read.fold)

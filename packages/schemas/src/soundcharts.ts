@@ -4,7 +4,11 @@ import {
   TidalSimilarJobSchema,
   TidalSimilarTrackSchema,
 } from './tidal'
-import { PlaylistSyncScheduleSchema, TrackListItemSchema } from './tracks'
+import {
+  PlaylistDetailQuerySchema,
+  PlaylistSyncScheduleSchema,
+  TrackListItemSchema,
+} from './tracks'
 
 export const SOUNDCHARTS_PLACEMENTS_TASK = 'soundcharts-placements'
 export const SOUNDCHARTS_SNAPSHOT_TASK = 'soundcharts-playlist-snapshot'
@@ -89,7 +93,17 @@ export const SoundchartsSnapshotQuerySchema = z.object({
 export const SoundchartsSnapshotEntriesQuerySchema =
   SoundchartsSnapshotQuerySchema.pick({
     offset: true,
-  }).extend({ version: SoundchartsIdSchema })
+  }).extend({
+    version: SoundchartsIdSchema,
+    ...PlaylistDetailQuerySchema.pick({
+      q: true,
+      sortBy: true,
+      direction: true,
+    }).shape,
+  })
+export type SoundchartsSnapshotEntriesQuery = z.infer<
+  typeof SoundchartsSnapshotEntriesQuerySchema
+>
 export const SoundchartsFetchQuerySchema = z.object({
   refresh: z.enum(['true', 'false']).optional(),
 })
@@ -270,4 +284,8 @@ export const SoundchartsSnapshotEntriesSchema =
   SoundchartsPlaylistSchema.shape.snapshot
     .unwrap()
     .pick({ provider: true, jobId: true, nextOffset: true, entries: true })
-    .extend({ provider: PlaylistProviderSchema })
+    .extend({
+      provider: PlaylistProviderSchema,
+      totalCount: z.number().int().nonnegative().optional(),
+      maxScrobbles: z.number().int().nonnegative().optional(),
+    })

@@ -23,6 +23,7 @@ import type { QueryKeys } from '../compile/query-keys'
 import { TRUE, readRows, sql, values, type Sql } from '../compile/sql'
 import { unsupported } from '../compile/unsupported'
 import type { DeviceRead } from './read'
+import { checkPublicPlaylistFacetReads } from './public-playlists'
 
 /**
  * Tracks suggestions, `GET /tracks/facets`: listBrowseFacets('track') and
@@ -316,6 +317,7 @@ export async function trackFacets(
 ): Promise<TrackFilterOption[]> {
   if (!isMemberScope(query, 'track')) unsupported('catalog-scope')
   const fields = await readBrowseFields(read.tx, 'track')
+  await checkPublicPlaylistFacetReads(read, fields, query.q)
   let tagCounts: Promise<Map<string, TagCounts>> | undefined
   const context: TrackFacetContext = {
     tagLevels: query.tagLevels,

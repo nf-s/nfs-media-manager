@@ -605,6 +605,66 @@ test('playlist sources keep captured sorting and filters and play a saved album 
   assert.equal(calls[0]?.searchParams.get('kinds'), '["track","album"]')
 })
 
+test('saved playlist playback keeps the captured version, order, unavailable positions and repeats', async (t) => {
+  const calls: URL[] = []
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(String(input))
+    calls.push(url)
+    return response({
+      provider: 'social-fetch',
+      jobId: 'saved',
+      nextOffset: null,
+      entries: [null, 'Removed', null].map((unavailableReason, index) => ({
+        key: 'entry-' + index,
+        position: 201 + index,
+        spotifyId: secondTrackId,
+        recordingId: null,
+        unavailableReason,
+        title: 'Fixture',
+        artist: 'Artist',
+        artworkUrl: null,
+        durationSec: null,
+        track: null,
+      })),
+    })
+  })
+  const source = createPlaylistPlaybackSource({
+    ...options,
+    id: 'saved-list',
+    total: 203,
+    params: new URLSearchParams({
+      version: 'saved',
+      q: 'Fixture',
+      sortBy: 'added',
+      direction: 'desc',
+    }),
+    initialTracks: [libraryTrackPlayable(track)],
+  })
+  assert.equal((await source.load(0))[0]?.title, track.title)
+  assert.equal(calls.length, 0)
+  assert.equal(
+    (await source.load(200))[0]?.uri,
+    'spotify:track:' + secondTrackId,
+  )
+  assert.deepEqual(await source.load(201), [])
+  assert.equal(
+    (await source.load(202))[0]?.uri,
+    'spotify:track:' + secondTrackId,
+  )
+  assert.equal(calls.length, 1)
+  assert.equal(
+    calls[0]?.pathname,
+    '/api/v1/soundcharts/playlists/saved-list/snapshot/entries',
+  )
+  assert.deepEqual(Object.fromEntries(calls[0]?.searchParams ?? []), {
+    version: 'saved',
+    q: 'Fixture',
+    sortBy: 'added',
+    direction: 'desc',
+    offset: '200',
+  })
+})
+
 test('page validation failures are not cached and can be retried explicitly', async (t) => {
   let requests = 0
   t.mock.method(globalThis, 'fetch', async () => {

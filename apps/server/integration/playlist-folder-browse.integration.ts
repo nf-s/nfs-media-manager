@@ -7,10 +7,13 @@ import {
 } from '@repo/schemas/browse'
 import { AlbumQuerySchema, FilmQuerySchema } from '@repo/schemas/media'
 import { SubscriptionItemQuerySchema } from '@repo/schemas/subscriptions'
-import { TrackQuerySchema } from '@repo/schemas/tracks'
+import {
+  PlaylistBrowseQuerySchema,
+  TrackQuerySchema,
+} from '@repo/schemas/tracks'
 import { createTrackPerformanceFixture } from './fixtures/track-performance'
 
-const { database, pool } = createTrackPerformanceFixture()
+const { database, pool, sharedBlocksOf } = createTrackPerformanceFixture()
 vi.mock('@/lib/db', () => ({
   get db() {
     return database
@@ -378,4 +381,170 @@ it('lists and counts a smart folder past the selection limit', async () => {
   expect(await browse('tracks', [folder('tracks-large')], deepPage)).toEqual(
     expected,
   )
+})
+
+it('includes saved public entries in the directory count, kind and count filter', async () => {
+  const { listPlaylistBrowsePage } =
+    await import('@/services/playlist-directory')
+  const result = await listPlaylistBrowsePage(
+    PlaylistBrowseQuerySchema.parse({
+      library: 'tracks',
+      q: 'Saved public snapshot',
+      sortBy: 'count',
+      columnRanges: JSON.stringify({ count: { min: 1 } }),
+    }),
+  )
+  expect(result.items).toEqual([
+    expect.objectContaining({
+      id: 'saved-public',
+      inLibrary: true,
+      source: null,
+      trackCount: 1,
+      itemCount: 1,
+    }),
+  ])
+})
+
+it('filters saved public playlist snapshots by name and suggests distinct members in each library scope', async () => {
+  const { listBrowseFacets } = await import('@/services/browse')
+  const playlist = (
+    value: string,
+    mode?: BrowseFilter['mode'],
+  ): BrowseFilter => ({ field: 'playlist', value, mode })
+  const saved = 'Saved public snapshot'
+  await pool.query(`
+    update media_item set in_library = false where id in ('track-12', 'album-13');
+    insert into playlist (id, name, kind, source, added_to_library) values
+      ('same-name-import', 'Saved public snapshot', 'playlist', 'spotify', true);
+    insert into playlist_item (playlist_id, media_item_id, position) values
+      ('same-name-import', 'track-6', 1);
+  `)
+  const oldQuery = { q: 'Sa' }
+  // Warm the ordinary facet vocabulary before publishing a different snapshot.
+  await listBrowseFacets('track', oldQuery)
+  await listBrowseFacets('album', oldQuery)
+  await pool.query(`
+    insert into catalog_observation (id, target_kind, target_id, provider, operation,
+      subject_kind, subject_id, relationship_role, position, details, observed_at) values
+      ('public-choice', 'playlist-reader', 'saved-public', 'soundcharts', 'playlist-listing-choice',
+        null, null, null, null, '{"explicit":true}', now()),
+      ('public-preview', 'playlist', 'saved-public', 'soundcharts', 'playlist-contents',
+        null, null, 'playlist_preview', null, '{"version":"preview","complete":false,"total":100}', now() + interval '1 second'),
+      ('preview-entry-1', 'playlist-entry', 'preview-0', 'soundcharts', 'playlist-contents',
+        'playlist', 'saved-public', 'playlist_entry', 1, '{"version":"preview","trackId":"track-6"}', now()),
+      ('preview-entry-2', 'playlist-entry', 'preview-1', 'soundcharts', 'playlist-contents',
+        'playlist', 'saved-public', 'playlist_entry', 2, '{"version":"preview","trackId":"track-6"}', now()),
+      ('preview-entry-3', 'playlist-entry', 'preview-2', 'soundcharts', 'playlist-contents',
+        'playlist', 'saved-public', 'playlist_entry', 3, '{"version":"preview","trackId":"track-12"}', now()),
+      ('preview-entry-4', 'playlist-entry', 'preview-3', 'soundcharts', 'playlist-contents',
+        'playlist', 'saved-public', 'playlist_entry', 4, '{"version":"preview","trackId":"track-8"}', now()),
+      ('other-snapshot', 'playlist', 'saved-public', 'groundsocial', 'playlist-contents',
+        null, null, 'playlist_snapshot', null, '{"version":"other","complete":true,"total":1}', now() + interval '2 seconds'),
+      ('other-entry', 'playlist-entry', 'other-0', 'groundsocial', 'playlist-contents',
+        'playlist', 'saved-public', 'playlist_entry', 1, '{"version":"other","trackId":"track-13"}', now()),
+      ('outside-snapshot', 'playlist', 'outside-public', 'soundcharts', 'playlist-contents',
+        null, null, 'playlist_snapshot', null, '{"version":"outside","complete":true,"total":1}', now()),
+      ('outside-entry', 'playlist-entry', 'outside-0', 'soundcharts', 'playlist-contents',
+        'playlist', 'outside-public', 'playlist_entry', 1, '{"version":"outside","trackId":"track-13"}', now());
+  `)
+  const { getPlaylistMembership, listPlaylistBrowsePage } =
+    await import('@/services/playlist-directory')
+  const overview = await getPlaylistMembership(
+    'saved-public',
+    undefined,
+    'overview',
+  )
+  expect(overview.publicVersion).toBe('preview')
+  expect(overview.summary.albumCount).toBe(2)
+  const directory = await listPlaylistBrowsePage(
+    PlaylistBrowseQuerySchema.parse({
+      library: 'tracks',
+      ids: ['saved-public'],
+      sortBy: 'count',
+    }),
+  )
+  expect(directory.items[0]).toMatchObject({
+    trackCount: 4,
+    itemCount: 4,
+    albumCount: 2,
+  })
+  for (const { library, members, outside, extraTitle, extraId } of [
+    {
+      library: 'tracks',
+      members: ['track-6', 'track-8'],
+      outside: 'track-12',
+      extraTitle: 'Fixture track 10000',
+      extraId: 'track-10000',
+    },
+    {
+      library: 'albums',
+      members: ['album-7', 'album-9'],
+      outside: 'album-13',
+      extraTitle: 'Fixture album 99',
+      extraId: 'album-99',
+    },
+  ] satisfies {
+    library: 'tracks' | 'albums'
+    members: string[]
+    outside: string
+    extraTitle: string
+    extraId: string
+  }[]) {
+    expect(
+      await browse(library, [playlist(saved.toUpperCase(), 'required')]),
+    ).toEqual({ ids: members, count: 2 })
+    expect(
+      await browse(library, [playlist(saved)], { libraryScope: 'all' }),
+    ).toEqual({
+      ids: library === 'tracks' ? [...members, outside] : [outside, ...members],
+      count: 3,
+    })
+    expect(
+      await browse(library, [playlist(saved)], { libraryScope: 'outside' }),
+    ).toEqual({ ids: [outside], count: 1 })
+    expect(await browse(library, [playlist(saved), title(extraTitle)])).toEqual(
+      { ids: [...members, extraId], count: 3 },
+    )
+    expect(
+      await browse(library, [playlist(saved, 'exclude'), title(extraTitle)]),
+    ).toEqual({ ids: [extraId], count: 1 })
+    expect(
+      await browse(library, [playlist('Outside public snapshot')], {
+        libraryScope: 'all',
+      }),
+    ).toEqual({ ids: [], count: 0 })
+    const mediaType = library === 'tracks' ? 'track' : 'album'
+    for (const q of [
+      'Saved public',
+      `${library === 'tracks' ? 'Playlists' : 'Playlist'}: Saved public`,
+    ]) {
+      const facets = await listBrowseFacets(mediaType, { q })
+      expect(facets).toContainEqual(
+        expect.objectContaining({ field: 'playlist', value: saved, count: 2 }),
+      )
+      const allFacets = await listBrowseFacets(mediaType, {
+        q,
+        libraryScope: 'all',
+      })
+      expect(allFacets).toContainEqual(
+        expect.objectContaining({ field: 'playlist', value: saved, count: 3 }),
+      )
+    }
+  }
+  expect(
+    await browse('tracks', [playlist(saved)], { groupRecordings: 'true' }),
+  ).toEqual({ ids: ['track-6', 'track-8'], count: 2 })
+  const { queryBrowsePageIds } = await import('@/services/browse')
+  const read = (name: string) =>
+    queryBrowsePageIds(
+      'track',
+      TrackQuerySchema.parse({
+        filters: filtersParam(playlist(name, 'required')),
+        sortBy: 'title',
+        size: 10,
+      }),
+    )
+  const importedBlocks = await sharedBlocksOf(() => read('Stored import'))
+  const publicBlocks = await sharedBlocksOf(() => read(saved))
+  expect(publicBlocks).toBeLessThan(importedBlocks + 1000)
 })

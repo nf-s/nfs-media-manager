@@ -30,6 +30,11 @@ import {
 } from './playback'
 import { browsePageSize } from './virtual-browse'
 import {
+  publicPlaylistPage,
+  publicPlaylistRows,
+} from './public-playlist-entries'
+import { similarPlaybackTrack } from './similar-track-browse'
+import {
   albumPlayable,
   albumPlaybackItems,
   tracksInAlbum,
@@ -322,13 +327,25 @@ export function createPlaylistPlaybackSource({
   total,
   startIndex,
   initialEntry,
+  initialTracks,
+  initialPlayable,
   groupAlbums = true,
 }: SourceOptions & {
   id: string
   initialEntry?: PlaylistEntry
+  initialTracks?: readonly (PlayableItem | null)[]
+  initialPlayable?: PlayableItem
 }): PlaybackSource {
   const captured = new URLSearchParams(params)
   const albums = albumLoader(apiBaseUrl, groupAlbums)
+  const snapshot = captured.has('version')
+  const snapshotPages = cached(PAGE_CACHE_SIZE, async (page: number) => {
+    if (page === 1 && initialTracks) return initialTracks
+    const result = await publicPlaylistPage(apiBaseUrl, id, captured, page)
+    return publicPlaylistRows(result.entries, result.provider).map((row) =>
+      libraryTrackPlayable(similarPlaybackTrack(row)),
+    )
+  })
   const pages = cached(PAGE_CACHE_SIZE, async (page: number) => {
     const result = await fetchApiData(
       apiBaseUrl,
@@ -353,6 +370,12 @@ export function createPlaylistPlaybackSource({
     },
     async load(index) {
       if (!validIndex(index, total)) return []
+      if (snapshot) {
+        if (index === startIndex && initialPlayable) return [initialPlayable]
+        const page = await snapshotPages(Math.floor(index / browsePageSize) + 1)
+        const item = page[index % browsePageSize]
+        return item ? [item] : []
+      }
       const entry =
         index === startIndex && initialEntry
           ? initialEntry

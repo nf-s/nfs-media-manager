@@ -44,7 +44,7 @@ export type TrackBrowseFiltering = {
 export function useDetailListFiltering(
   path: string,
   addFilter?: (filter: BrowseFilter) => void,
-): TrackBrowseFiltering {
+): Required<TrackBrowseFiltering> {
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()

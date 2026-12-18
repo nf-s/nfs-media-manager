@@ -728,13 +728,13 @@ const playlistEntryArtistsSort = sql`(select lower(string_agg(artist.name, ', ' 
   from media_credit c join artist on artist.id = c.artist_id
   where c.media_item_id = mi.id and c.role = 'artist')`
 
-function playlistEntrySearch(pattern: string) {
+export function playlistEntrySearch(pattern: string) {
   return sql`mi.title ilike ${pattern}
     or exists (select 1 from media_credit c join artist on artist.id = c.artist_id
       where c.media_item_id = mi.id and c.role = 'artist' and artist.name ilike ${pattern})`
 }
 
-function playlistEntrySortExpression(key: PlaylistEntrySort): SQL {
+export function playlistEntrySortExpression(key: PlaylistEntrySort): SQL {
   switch (key) {
     case 'position':
       return sql`pi.position`
@@ -900,7 +900,10 @@ export async function getPlaylistDetail(
   query: PlaylistDetailQuery,
   userId?: string,
 ): Promise<PlaylistDetail> {
-  return readPlaylistDetail(await getPlaylistMembership(id, userId), query)
+  return readPlaylistDetail(
+    await getPlaylistMembership(id, userId, 'overview'),
+    query,
+  )
 }
 
 export async function readPlaylistDetail(

@@ -8,6 +8,7 @@ import {
   PlaylistBrowseQuerySchema,
   PlaylistDetailQuerySchema,
 } from '@repo/schemas/tracks'
+import { SoundchartsSnapshotEntriesSchema } from '@repo/schemas/soundcharts'
 import { env } from '@/env'
 import { fetchSoundchartsSnapshot } from '@/plugins/builtin/soundcharts'
 import * as schema from '@/schemas/db'
@@ -51,6 +52,7 @@ import {
   persistSoundchartsSeed,
   publishSoundchartsPlacements,
   publishSoundchartsSnapshot,
+  readPublicPlaylistEntries,
 } from '@/services/soundcharts-catalogue'
 import { listTrackAppearances } from '@/services/track-appearances'
 import { getPlaylistDetail } from '@/services/tracks'
@@ -650,6 +652,96 @@ it('pages one retained version while a refresh publishes a newer version', async
   expect(second?.snapshot?.entries.map(({ position }) => position)).toEqual([
     101, 102, 103, 104, 105, 106, 107,
   ])
+  const sorted = await readPublicPlaylistEntries(
+    playlistId,
+    original.jobId,
+    0,
+    {
+      sortBy: 'position',
+      direction: 'desc',
+    },
+  )
+  expect(SoundchartsSnapshotEntriesSchema.parse(sorted)).toMatchObject({
+    totalCount: 107,
+    nextOffset: 100,
+    jobId: original.jobId,
+  })
+  expect(sorted.entries.map(({ position }) => position)).toEqual(
+    Array.from({ length: 100 }, (_, index) => 107 - index),
+  )
+  expect(sorted.entries[0]).toMatchObject({ position: 107, track: null })
+  expect(sorted.entries[1]).toMatchObject({
+    position: 106,
+    track: { id: firstTrack },
+    responseId: original.responseId,
+  })
+  const filtered = await readPublicPlaylistEntries(
+    playlistId,
+    original.jobId,
+    0,
+    {
+      q: 'entry 10',
+      sortBy: 'title',
+      direction: 'desc',
+    },
+  )
+  expect(filtered).toMatchObject({ totalCount: 9, nextOffset: null })
+  expect(filtered.entries.map(({ position }) => position)).toEqual([
+    107, 106, 105, 104, 103, 102, 101, 100, 10,
+  ])
+  const noResults = await readPublicPlaylistEntries(
+    playlistId,
+    original.jobId,
+    0,
+    {
+      q: 'entry %',
+      sortBy: 'position',
+      direction: 'asc',
+    },
+  )
+  expect(noResults).toMatchObject({
+    totalCount: 0,
+    maxScrobbles: 0,
+    nextOffset: null,
+    entries: [],
+  })
+  // Public listings can retain album and artist credits even without a track ID.
+  await fixture
+    .update(schema.catalogObservation)
+    .set({
+      details: sql`${schema.catalogObservation.details} || ${JSON.stringify({
+        artists: ['Synthetic guest'],
+        album: 'Synthetic collection',
+        addedAt: earlier.toISOString(),
+        unavailableReason: 'Unavailable',
+      })}::jsonb`,
+    })
+    .where(
+      and(
+        eq(schema.catalogObservation.subjectId, playlistId),
+        eq(schema.catalogObservation.jobId, original.jobId),
+        eq(schema.catalogObservation.targetKind, 'playlist-entry'),
+        eq(schema.catalogObservation.position, 107),
+      ),
+    )
+  for (const q of ['Synthetic guest', 'Synthetic collection']) {
+    const page = await readPublicPlaylistEntries(
+      playlistId,
+      original.jobId,
+      0,
+      {
+        q,
+        sortBy: 'added',
+        direction: 'asc',
+      },
+    )
+    expect(page).toMatchObject({
+      totalCount: 1,
+      entries: [
+        { position: 107, track: null, unavailableReason: 'Unavailable' },
+      ],
+    })
+  }
   await expect(
     getSoundchartsPlaylist(playlistId, firstTrack, 0, randomUUID()),
   ).rejects.toThrow('Playlist snapshot not found')

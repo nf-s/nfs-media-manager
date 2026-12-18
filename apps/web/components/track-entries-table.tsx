@@ -44,7 +44,12 @@ import {
   orderedTrackBrowseFields,
   trackColumnWidth,
 } from '@/utils/track-browse'
-import { browseColumnAlign } from '@/utils/similar-track-browse'
+import {
+  browseColumnAlign,
+  type SimilarBrowseRow,
+} from '@/utils/similar-track-browse'
+import type { PublicSnapshot } from '@/utils/public-playlist-entries'
+import { PublicPlaylistRow } from './public-playlist-detail'
 import { playlistAlbumSorts } from '@/utils/playlist-links'
 import type { BrowseView } from '@/utils/media-grid'
 import { useNestedGridDensity } from '@/hooks/useGridDensity'
@@ -90,6 +95,7 @@ export type IndexedTrackEntry = {
   key: string
   entry: PlaylistEntry
   index: number
+  publicRow?: SimilarBrowseRow
   /** The entry's metadata gaps, while the list shows only entries with gaps. */
   gaps?: readonly EntryGap[]
 }
@@ -594,6 +600,7 @@ function titleSticky(selection: BrowseSelection | undefined) {
 }
 
 export function TrackEntriesTable({
+  snapshot,
   showPosition = true,
   resultGroups,
   maxScrobbles,
@@ -619,6 +626,7 @@ export function TrackEntriesTable({
   gaps,
   addFilter,
 }: {
+  snapshot?: PublicSnapshot
   showPosition?: boolean
   resultGroups?: Array<{
     start: number
@@ -673,6 +681,61 @@ export function TrackEntriesTable({
   const visible = available.filter(({ key }) => columns.visible(key))
   const sortable = available.filter((column) => column.sortable)
   const filtering = useDetailListFiltering('/tracks', addFilter)
+  // Keep the source and match actions even when there is no library track to open.
+  function publicItem(row: IndexedTrackEntry) {
+    if (!row.publicRow || !snapshot || !source) return null
+    const { detailId, track } = row.publicRow
+    const { index } = row
+    return (
+      <PublicPlaylistRow
+        key={row.key}
+        id={playlistId}
+        snapshot={snapshot}
+        row={row.publicRow}
+        view={view}
+        columns={visible.map(
+          (column) =>
+            column.field ?? {
+              key: column.key,
+              label: column.label,
+              type: 'text',
+              filterable: false,
+            },
+        )}
+        compact={
+          view === 'grid' ? density === 'compact' : window.compactList === true
+        }
+        showArtistWithTitle={window.compactList === true}
+        maxScrobbles={maxScrobbles}
+        index={index}
+        selected={Boolean(
+          selection && detailId && selection.has(index, detailId),
+        )}
+        rowProps={
+          selection && detailId
+            ? browseSelectableRow(selection, index, detailId)
+            : undefined
+        }
+        select={
+          selection && (
+            <TableCell sticky={0}>
+              {detailId && (
+                <BrowseSelectRow
+                  selection={selection}
+                  index={index}
+                  id={detailId}
+                  title={track.title}
+                />
+              )}
+            </TableCell>
+          )
+        }
+        sortedValue={null}
+        createPlaybackSource={() => source(row)}
+        {...filtering}
+      />
+    )
+  }
   const scrollClassName =
     selection && !gaps ? 'dtl-browse-entries' : 'dtl-entries'
   const typeFilter = kindFilter && {
@@ -769,21 +832,23 @@ export function TrackEntriesTable({
           empty={!error ? empty : undefined}
           browseList
           head={groupedAlbums ? undefined : <TrackListHead />}
-          renderItem={(row) => (
-            <TrackEntryItem
-              entryPlaylist={playlistFor(row)}
-              maxScrobbles={maxScrobbles}
-              row={row}
-              view={view}
-              compact={density === 'compact'}
-              compactRow={window.compactList === true}
-              position={showPosition ? row.entry.position : undefined}
-              source={source ? () => source(row) : undefined}
-              fallbackArtworkUrl={fallbackArtworkUrl}
-              groupedAlbums={groupedAlbums}
-              filtering={filtering}
-            />
-          )}
+          renderItem={(row) =>
+            publicItem(row) ?? (
+              <TrackEntryItem
+                entryPlaylist={playlistFor(row)}
+                maxScrobbles={maxScrobbles}
+                row={row}
+                view={view}
+                compact={density === 'compact'}
+                compactRow={window.compactList === true}
+                position={showPosition ? row.entry.position : undefined}
+                source={source ? () => source(row) : undefined}
+                fallbackArtworkUrl={fallbackArtworkUrl}
+                groupedAlbums={groupedAlbums}
+                filtering={filtering}
+              />
+            )
+          }
         />
       ) : (
         <PlaylistTrackFrame selection={gaps ? undefined : selection}>
@@ -877,73 +942,78 @@ export function TrackEntriesTable({
                       colSpan={colSpan}
                       renderRow={(row, index) =>
                         row ? (
-                          <EntryRow
-                            key={row.key}
-                            entry={row.entry}
-                            index={index}
-                            selection={selection}
-                            selected={gaps?.selected.has(row.key)}
-                          >
-                            {(selection || gaps) && (
-                              <TableCell sticky={selection ? 0 : undefined}>
-                                {selection && row.entry.kind === 'track' ? (
-                                  <BrowseSelectRow
-                                    selection={selection}
-                                    index={index}
-                                    id={row.entry.track.id}
-                                    title={row.entry.track.title}
-                                  />
-                                ) : (
-                                  gaps && (
-                                    <input
-                                      type="checkbox"
-                                      className="ds-check"
-                                      aria-label={`Select ${entryTitle(row.entry)}`}
-                                      checked={gaps.selected.has(row.key)}
-                                      onChange={(event) =>
-                                        gaps.onSelect(row, event.target.checked)
-                                      }
+                          (publicItem(row) ?? (
+                            <EntryRow
+                              key={row.key}
+                              entry={row.entry}
+                              index={index}
+                              selection={selection}
+                              selected={gaps?.selected.has(row.key)}
+                            >
+                              {(selection || gaps) && (
+                                <TableCell sticky={selection ? 0 : undefined}>
+                                  {selection && row.entry.kind === 'track' ? (
+                                    <BrowseSelectRow
+                                      selection={selection}
+                                      index={index}
+                                      id={row.entry.track.id}
+                                      title={row.entry.track.title}
                                     />
-                                  )
-                                )}
-                              </TableCell>
-                            )}
-                            {visible.map((column) => (
-                              <TableCell
-                                key={column.key}
-                                align={columnAlign(column)}
-                                sticky={
-                                  column.key === 'title'
-                                    ? titleSticky(selection)
-                                    : undefined
-                                }
-                                stickyEdge={column.key === 'title'}
-                                className={
-                                  column.key === 'position'
-                                    ? 'ds-muted'
-                                    : undefined
-                                }
-                              >
-                                <TrackEntryCell
-                                  entryPlaylist={playlistFor(row)}
-                                  maxScrobbles={maxScrobbles}
-                                  column={column}
-                                  entry={row.entry}
-                                  groupedAlbums={groupedAlbums}
-                                  fallbackArtworkUrl={fallbackArtworkUrl}
-                                  source={
-                                    source ? () => source(row) : undefined
+                                  ) : (
+                                    gaps && (
+                                      <input
+                                        type="checkbox"
+                                        className="ds-check"
+                                        aria-label={`Select ${entryTitle(row.entry)}`}
+                                        checked={gaps.selected.has(row.key)}
+                                        onChange={(event) =>
+                                          gaps.onSelect(
+                                            row,
+                                            event.target.checked,
+                                          )
+                                        }
+                                      />
+                                    )
+                                  )}
+                                </TableCell>
+                              )}
+                              {visible.map((column) => (
+                                <TableCell
+                                  key={column.key}
+                                  align={columnAlign(column)}
+                                  sticky={
+                                    column.key === 'title'
+                                      ? titleSticky(selection)
+                                      : undefined
                                   }
-                                  filtering={filtering}
-                                />
-                              </TableCell>
-                            ))}
-                            {gaps && (
-                              <TableCell>
-                                <GapPills gaps={row.gaps ?? []} />
-                              </TableCell>
-                            )}
-                          </EntryRow>
+                                  stickyEdge={column.key === 'title'}
+                                  className={
+                                    column.key === 'position'
+                                      ? 'ds-muted'
+                                      : undefined
+                                  }
+                                >
+                                  <TrackEntryCell
+                                    entryPlaylist={playlistFor(row)}
+                                    maxScrobbles={maxScrobbles}
+                                    column={column}
+                                    entry={row.entry}
+                                    groupedAlbums={groupedAlbums}
+                                    fallbackArtworkUrl={fallbackArtworkUrl}
+                                    source={
+                                      source ? () => source(row) : undefined
+                                    }
+                                    filtering={filtering}
+                                  />
+                                </TableCell>
+                              ))}
+                              {gaps && (
+                                <TableCell>
+                                  <GapPills gaps={row.gaps ?? []} />
+                                </TableCell>
+                              )}
+                            </EntryRow>
+                          ))
                         ) : (
                           <tr aria-hidden="true">
                             <td

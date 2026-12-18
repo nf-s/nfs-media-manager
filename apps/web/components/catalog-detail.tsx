@@ -47,7 +47,7 @@ function nativeQueryKeys(kind: CatalogNativeKind, id: string) {
     case 'person':
       return [['person', id], ['people']]
     case 'playlist':
-      return [['playlist', id], ['playlists']]
+      return [['playlist', id], ['playlists'], ['tracks'], ['albums']]
     case 'collection':
       return [
         ['album-collection', id],

@@ -90,6 +90,7 @@ import {
 } from '../compile/tags'
 import { unsupported } from '../compile/unsupported'
 import { formatTimestamp, readItems, type DeviceRead } from './read'
+import { checkPublicPlaylistReads } from './public-playlists'
 
 /**
  * The Tracks library on the device: the field table and the six reads
@@ -444,6 +445,12 @@ async function planTracks(
     fields,
     query,
     sortPeriod === undefined ? [] : ['listeningScrobbles'],
+  )
+  await checkPublicPlaylistReads(
+    read,
+    query.filters
+      .filter((filter) => filter.field === 'playlist')
+      .map((filter) => filter.value),
   )
   if (
     options.returnsItems &&

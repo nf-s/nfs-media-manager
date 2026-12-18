@@ -14,6 +14,7 @@ import {
   type SoundchartsPlatform,
   type SoundchartsPlaylist,
   type SoundchartsPlaylistMetadata,
+  type SoundchartsSnapshotEntriesQuery,
 } from '@repo/schemas/soundcharts'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
@@ -49,6 +50,9 @@ import {
   readSoundchartsOccurrenceReview,
 } from './soundcharts-playlist-tracks'
 import { soundchartsPlaylistTrackId } from './soundcharts-playlist-track-identity'
+import { publicPlaylistEntries } from './playlist-members'
+import { playlistEntrySearch, playlistEntrySortExpression } from './tracks'
+import { selectedListening } from './similar-match-decisions'
 import {
   readPublicPlaylistOrigin,
   type PublicPlaylistOrigin,
@@ -792,15 +796,125 @@ export async function readSnapshotMarker(
   return marker
 }
 
+type SnapshotEntrySort = Pick<
+  SoundchartsSnapshotEntriesQuery,
+  'q' | 'sortBy' | 'direction'
+>
+const defaultSnapshotEntrySort: SnapshotEntrySort = {
+  sortBy: 'position',
+  direction: 'asc',
+}
+const SnapshotOccurrenceRows = z.array(
+  z.object({
+    key: z.string(),
+    details: EntryDetails,
+    trackId: z.string().nullable(),
+  }),
+)
+const SortedSnapshotPage = z.object({
+  totalCount: z.number().int().nonnegative(),
+  maxScrobbles: z.number().int().nonnegative(),
+  rows: SnapshotOccurrenceRows,
+})
+
+// The snapshot describes each occurrence, including tracks with no local ID.
+// Use its captured values when present, with the shared library expressions
+// providing metadata and listening information for matched recordings.
+const storedArtists = sql`(select string_agg(value, ', ' order by ordinal)
+  from jsonb_array_elements_text(pi.details->'artists') with ordinality as artists(value, ordinal))`
+const selectedEditions = sql`cardinality(pi.track_ids) > 1 and mi.in_library`
+const occurrenceScrobbles = sql`case when ${selectedEditions}
+  then (${selectedListening(sql`pi.track_ids`, sql`count(*)::int`)})
+  else lt.scrobble_count end`
+function snapshotEntrySortExpression(key: SnapshotEntrySort['sortBy']) {
+  const linked = playlistEntrySortExpression(key)
+  switch (key) {
+    case 'title':
+      return sql`coalesce(lower(pi.details->>'title'), ${linked})`
+    case 'artists':
+      return sql`coalesce(lower(${storedArtists}), lower(pi.details->>'artist'), ${linked})`
+    case 'album':
+      return sql`coalesce(lower(pi.details->>'album'), ${linked})`
+    case 'duration':
+      return sql`coalesce((pi.details->>'durationSec')::int, ${linked})`
+    case 'scrobbles':
+      return occurrenceScrobbles
+    case 'lastListened':
+      return sql`case when ${selectedEditions}
+        then (${selectedListening(sql`pi.track_ids`, sql`max(listened_at)`)})
+        else ${linked} end`
+    case 'kind':
+      return sql`'track'::text`
+    default:
+      return linked
+  }
+}
+
+async function readSortedSnapshotPage(
+  tx: Transaction,
+  playlistId: string,
+  version: string,
+  offset: number,
+  query: SnapshotEntrySort,
+) {
+  const pattern = `%${(query.q ?? '').replace(/[\\%_]/g, '\\$&')}%`
+  const search = query.q
+    ? sql`where (${playlistEntrySearch(pattern)}
+        or coalesce(lt.album_name, am.title) ilike ${pattern}
+        or pi.details->>'title' ilike ${pattern}
+        or pi.details->>'album' ilike ${pattern}
+        or pi.details->>'artist' ilike ${pattern}
+        or ${storedArtists} ilike ${pattern})`
+    : sql``
+  const direction = query.direction === 'asc' ? sql`asc` : sql`desc`
+  const order = sql`sort_value ${direction} nulls last, position, key`
+  const { rows } = await tx.execute(sql`
+    with matched as materialized (
+      select pi.key, pi.details, pi.position, ${occurrenceScrobbles} as scrobble_count,
+        ${snapshotEntrySortExpression(query.sortBy)} as sort_value
+      from (${publicPlaylistEntries(playlistId, sql`${version}`, true)}) pi
+      left join library_track lt on lt.media_item_id = pi.media_item_id
+      left join media_item mi on mi.id = pi.media_item_id
+      left join media_item am on am.id = lt.album_media_item_id
+      ${search}
+    ), occurrence_page as materialized (
+      select * from matched order by ${order}
+      limit ${snapshotPageSize} offset ${offset}
+    )
+    select (select count(*)::int from matched) as "totalCount",
+      (select coalesce(max(scrobble_count), 0) from matched) as "maxScrobbles",
+      coalesce((select jsonb_agg(jsonb_build_object(
+        'key', key, 'details', details,
+        'trackId', ${soundchartsPlaylistTrackId(sql`occurrence_page.details->>'trackId'`)}
+      ) order by ${order}) from occurrence_page), '[]'::jsonb) as rows
+  `)
+  return SortedSnapshotPage.parse(rows[0])
+}
+
 async function readSnapshotEntries(
   tx: Transaction,
   playlistId: string,
   marker: Pick<Observation, 'provider' | 'jobId'>,
   details: z.infer<typeof SnapshotDetails>,
   offset: number,
+  query = defaultSnapshotEntrySort,
 ) {
+  const sorted =
+    query.q || query.sortBy !== 'position' || query.direction !== 'asc'
+      ? await readSortedSnapshotPage(
+          tx,
+          playlistId,
+          details.version,
+          offset,
+          query,
+        )
+      : undefined
   // Resolve aliases and playable recording targets after taking the page.
-  const { rows } = await tx.execute(sql`
+  const rows =
+    sorted?.rows ??
+    SnapshotOccurrenceRows.parse(
+      (
+        await tx.execute(sql`
     with occurrence_page as materialized (
       select target_id, details, position from ${catalogObservation}
       where ${snapshotOccurrences(playlistId)} and ${generation(details.version)}
@@ -812,16 +926,13 @@ async function readSnapshotEntries(
     from occurrence_page
     order by position
   `)
-  const ordered = z
-    .array(
-      z.object({
-        key: z.string(),
-        details: EntryDetails,
-        trackId: z.string().nullable(),
-      }),
+      ).rows,
     )
-    .parse(rows)
-    .map(({ key, details: entry, trackId }) => ({ key, entry, id: trackId }))
+  const ordered = rows.map(({ key, details: entry, trackId }) => ({
+    key,
+    entry,
+    id: trackId,
+  }))
   const hydrated = await hydrateSoundchartsPlaylistTracks(
     tx,
     playlistId,
@@ -830,8 +941,13 @@ async function readSnapshotEntries(
   return {
     provider: PlaylistProviderSchema.parse(marker.provider),
     jobId: marker.jobId ?? details.version,
+    ...(sorted && {
+      totalCount: sorted.totalCount,
+      maxScrobbles: sorted.maxScrobbles,
+    }),
     nextOffset:
-      offset + snapshotPageSize < (details.loaded ?? details.total)
+      offset + snapshotPageSize <
+      (sorted?.totalCount ?? details.loaded ?? details.total)
         ? offset + snapshotPageSize
         : null,
     entries: hydrated.map((row, index) => {
@@ -858,6 +974,7 @@ export function readPublicPlaylistEntries(
   address: string,
   version: string,
   offset: number,
+  query = defaultSnapshotEntrySort,
 ) {
   return readSoundchartsCatalogue(async (tx) => {
     const playlistId = await resolvePlaylistAddress(tx, address)
@@ -875,6 +992,7 @@ export function readPublicPlaylistEntries(
       marker,
       SnapshotDetails.parse(marker.details),
       offset,
+      query,
     )
   })
 }

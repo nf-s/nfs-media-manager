@@ -165,13 +165,14 @@ app.openapi(
     },
   }),
   async (c) => {
-    const { version, offset } = c.req.valid('query')
+    const { version, offset, ...sort } = c.req.valid('query')
     return generateJsonResponse(
       c,
       await readPublicPlaylistEntries(
         c.req.valid('param').playlistId,
         version,
         offset,
+        sort,
       ),
       200,
     )

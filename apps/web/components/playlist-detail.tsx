@@ -4,6 +4,7 @@ import { ResultFeedbackScope, ResultSegmented } from './result-feedback'
 
 import { ReadButton } from '@/components/read-button'
 import {
+  Suspense,
   useDeferredValue,
   useEffect,
   useRef,
@@ -55,7 +56,7 @@ import {
   Stats,
   type StatItem,
 } from '@repo/ui/components/ds/facts'
-import { Notice } from '@repo/ui/components/ds/feedback'
+import { Notice, Skeleton } from '@repo/ui/components/ds/feedback'
 import { Progress } from '@repo/ui/components/ds/meter'
 import { PlayHeaderButtons } from '@repo/ui/components/ds/play'
 import { RowPlayPair } from './action-menu'
@@ -126,7 +127,14 @@ import {
   createPlaylistPlaybackSource,
   createSimilarTracksPlaybackSource,
 } from '@/utils/playback-source'
-import type { PlayableItem } from '@/utils/playback'
+import { libraryTrackPlayable, type PlayableItem } from '@/utils/playback'
+import {
+  publicPlaylistPage,
+  publicPlaylistRows,
+  type PublicSnapshot,
+} from '@/utils/public-playlist-entries'
+import { similarPlaybackTrack } from '@/utils/similar-track-browse'
+import { browsePageSize } from '@/utils/virtual-browse'
 import { youtubeScheduleLabels } from '@/utils/youtube'
 import { errorMessage } from './lastfm-sync'
 import { usePlayback, usePlaybackControls } from './playback-provider'
@@ -153,6 +161,7 @@ import {
 import { useConfig } from './providers'
 import { ProviderSources } from './provider-sources'
 import {
+  PublicPlaylistActions,
   PublicPlaylistSourceSelect,
   PublicPlaylistSyncPanel,
   PublicPlaylistTracks,
@@ -160,14 +169,15 @@ import {
   usePublicPlaylist,
 } from './public-playlist-detail'
 import type { SoundchartsPlaylist } from '@repo/schemas/soundcharts'
-import { soundchartsPlatformLabels } from '@repo/schemas/soundcharts'
+import {
+  SoundchartsPlaylistSchema,
+  soundchartsPlatformLabels,
+} from '@repo/schemas/soundcharts'
 import { Pill, Pills } from '@repo/ui/components/ds/pill'
 import { CatalogDiscoveries, useCatalogLibraryAddition } from './catalog-detail'
 import { useJobBatch } from './job-button-feedback'
 import { JobBatchReceipt } from './job-bulk-actions'
 import { useNestedMediaView } from './nested-media-view'
-
-const ENTRY_PAGE_SIZE = 100
 
 function playlistPath(
   id: string,
@@ -210,6 +220,7 @@ function usePlaylistSummary(id: string) {
 }
 
 export function PlaylistPlayButton({
+  snapshot,
   captured,
   capturedComplete = true,
   playlist,
@@ -218,6 +229,7 @@ export function PlaylistPlayButton({
   presentation,
   more,
 }: {
+  snapshot?: PublicSnapshot
   captured?: readonly (PlayableItem | null)[]
   capturedComplete?: boolean
   playlist: Pick<PlaylistSummary, 'id' | 'name'> &
@@ -249,6 +261,11 @@ export function PlaylistPlayButton({
   const [failedAction, setFailedAction] = useState<'play' | 'queue' | null>(
     null,
   )
+  const resume = useRef<{
+    version: string
+    index: number
+    added: number
+  } | null>(null)
   const knownCount =
     total ??
     (playlist.trackCount !== undefined && playlist.albumCount !== undefined
@@ -262,15 +279,31 @@ export function PlaylistPlayButton({
     setError('')
     setFailedAction(null)
     try {
+      const summary =
+        total === undefined
+          ? await fetchApiData(
+              apiBaseUrl,
+              playlistPath(playlist.id, 1, 1),
+              PlaylistDetailSchema,
+            )
+          : undefined
+      const current =
+        snapshot ??
+        (summary?.publicSnapshot
+          ? (
+              await fetchApiData(
+                apiBaseUrl,
+                `/api/v1/soundcharts/playlists/${encodeURIComponent(playlist.id)}/snapshot`,
+                SoundchartsPlaylistSchema,
+              )
+            ).snapshot
+          : undefined)
       const count =
+        current?.loaded ??
+        current?.total ??
         total ??
-        (
-          await fetchApiData(
-            apiBaseUrl,
-            playlistPath(playlist.id, 1, 1),
-            PlaylistDetailSchema,
-          )
-        ).items.totalCount
+        summary?.items.totalCount ??
+        0
       const returnParams = new URLSearchParams(detail.params)
       returnParams.delete('tab')
       if (presentation) returnParams.set('view', presentation)
@@ -294,7 +327,15 @@ export function PlaylistPlayButton({
         : createPlaylistPlaybackSource({
             apiBaseUrl,
             id: playlist.id,
-            params: new URLSearchParams(),
+            params: new URLSearchParams(
+              current ? { version: current.jobId } : undefined,
+            ),
+            initialTracks: current
+              ? publicPlaylistRows(
+                  current.entries,
+                  current.provider ?? 'soundcharts',
+                ).map((row) => libraryTrackPlayable(similarPlaybackTrack(row)))
+              : undefined,
             href,
             label: playlist.name,
             metadata,
@@ -306,8 +347,42 @@ export function PlaylistPlayButton({
           const item = captured[index]
           return item ? [item] : []
         }
-      const queued: PlayableItem[] = []
-      for (let index = 0; index < count; index += 1) {
+      const pending =
+        action === 'queue' &&
+        current &&
+        resume.current?.version === current.jobId
+          ? resume.current
+          : null
+      let added = pending?.added ?? 0
+      let queued: PlayableItem[] = []
+      function addPage() {
+        if (!queued.length) return
+        const batch = queued
+        queued = []
+        added += batch.length
+        playback.queue.run(
+          queueButtonRequest(
+            (next, previous) =>
+              next.queue.filter(
+                (item) => !previous.queue.some(({ key }) => key === item.key),
+              ).length >= batch.length,
+            `${formatCount(added)} queued in app`,
+            'Adding to queue…',
+          ),
+          () => batch.forEach((item) => controls.enqueue(item)),
+        )
+      }
+      if (action === 'queue' && !pending) resume.current = null
+      for (let index = pending?.index ?? 0; index < count; index += 1) {
+        if (
+          action === 'queue' &&
+          current &&
+          index > 0 &&
+          index % browsePageSize === 0
+        ) {
+          addPage()
+          resume.current = { version: current.jobId, index, added }
+        }
         const items = await source.load(index)
         if (action === 'queue') {
           queued.push(...items)
@@ -320,25 +395,21 @@ export function PlaylistPlayButton({
         )
         return
       }
-      if (queued.length) {
-        playback.queue.run(
-          queueButtonRequest(
-            (next, previous) =>
-              next.queue.filter(
-                (item) => !previous.queue.some(({ key }) => key === item.key),
-              ).length >= queued.length,
-            `${formatCount(queued.length)} queued in app`,
-            'Adding to queue…',
-          ),
-          () => queued.forEach((item) => controls.enqueue(item)),
-        )
-      } else {
+      if (action === 'queue') {
+        addPage()
+        resume.current = null
+      }
+      if (!added) {
         setFailedAction(action)
         setError('No playable tracks.')
       }
     } catch (error) {
       setFailedAction(action)
-      setError(errorMessage(error, 'Could not load tracks.'))
+      setError(
+        action === 'queue' && resume.current?.added
+          ? `${formatCount(resume.current.added)} queued. Could not load the remaining tracks. Choose Add to queue again to resume.`
+          : errorMessage(error, 'Could not load tracks.'),
+      )
     } finally {
       loadingActions.current.delete(action)
       setLoading((current) => ({ ...current, [action]: false }))
@@ -409,6 +480,8 @@ export function playlistWindowSlots(
 
 function PlaylistEntries({
   publicSource,
+  snapshot,
+  onSettings,
   playlist,
   contents,
   canSwitch,
@@ -417,7 +490,9 @@ function PlaylistEntries({
   addFilter,
 }: {
   publicSource: boolean
-  playlist: PlaylistSummary
+  snapshot?: ReturnType<typeof usePublicPlaylist>
+  onSettings: () => void
+  playlist: PlaylistDetail
   contents: PlaylistPresentation
   canSwitch: boolean
   presentation: BrowseView
@@ -494,19 +569,40 @@ function PlaylistEntries({
       ? selection.rows
       : new Map<string, IndexedTrackEntry>()
   const query = { sortBy, direction, q, kinds, groupBy }
-  const entries = useVirtualTable({
+  const current =
+    !filter && !albums ? (snapshot?.data?.snapshot ?? undefined) : undefined
+  const snapshotParams = current
+    ? new URLSearchParams({ version: current.jobId, sortBy, direction, q })
+    : undefined
+  const entries = useVirtualTable<
+    Pick<
+      PlaylistDetail['items'],
+      | 'totalCount'
+      | 'pendingCount'
+      | 'notSentCount'
+      | 'attemptedNotSent'
+      | 'maxScrobbles'
+    > & {
+      name: string
+      albumCount: number | null
+      items: IndexedTrackEntry[]
+    }
+  >({
     queryKey: filter
       ? coverageEntriesKey(id, query, filter)
       : [
           'playlist',
           id,
-          albums ? 'albums' : 'entries',
+          albums ? 'albums' : current ? 'public-entries' : 'entries',
+          ...(current
+            ? [current.jobId, current.loaded, current.observedAt]
+            : []),
           sortBy,
           direction,
           q,
           kinds,
         ],
-    pageSize: ENTRY_PAGE_SIZE,
+    pageSize: browsePageSize,
     presentation: {
       view: shownView,
       mediaType: 'album',
@@ -533,6 +629,50 @@ function PlaylistEntries({
           })),
         }
       }
+      if (current && snapshotParams) {
+        const tracks = !kinds.length || kinds.includes('track')
+        const first =
+          page === 1 && !q && sortBy === 'position' && direction === 'asc'
+        const result =
+          first || !tracks
+            ? undefined
+            : await publicPlaylistPage(
+                apiBaseUrl,
+                id,
+                snapshotParams,
+                page,
+                detailRequestSignal(signal),
+              )
+        const totalCount = tracks
+          ? (result?.totalCount ?? current.loaded ?? current.total)
+          : 0
+        const list = tracks ? (result?.entries ?? current.entries) : []
+        const items = publicPlaylistRows(
+          list,
+          result?.provider ?? current.provider ?? 'soundcharts',
+        ).map((publicRow, offset): IndexedTrackEntry => {
+          const occurrence = list[offset]
+          if (!occurrence) throw new Error('Missing playlist entry')
+          return {
+            entry: {
+              kind: 'track',
+              track: publicRow.track,
+              position: occurrence.position,
+              addedAt: occurrence.dateAdded ?? null,
+            },
+            publicRow,
+            key: occurrence.key,
+            index: (page - 1) * size + offset,
+          }
+        })
+        return {
+          totalCount,
+          items,
+          name: playlist.name,
+          albumCount: null,
+          maxScrobbles: result?.maxScrobbles ?? playlist.items.maxScrobbles,
+        }
+      }
       const result = await fetchApiData(
         apiBaseUrl,
         playlistPath(id, page, size, query),
@@ -553,7 +693,12 @@ function PlaylistEntries({
   })
   const selectionTracks = usePlaylistTrackSelection(
     entries,
-    ({ entry }) => (entry.kind === 'track' ? entry.track.id : null),
+    ({ entry, publicRow }: IndexedTrackEntry) =>
+      publicRow
+        ? (publicRow.detailId ?? null)
+        : entry.kind === 'track'
+          ? entry.track.id
+          : null,
     JSON.stringify([shownView, playlist.importedAt]),
   )
   const tracks =
@@ -713,7 +858,11 @@ function PlaylistEntries({
             {errorMessage(remove.error, 'Could not remove the addition.')}
           </Notice>
         )}
+        {current && snapshot && (
+          <PublicPlaylistActions playlist={snapshot} onSettings={onSettings} />
+        )}
         <TrackEntriesTable
+          snapshot={current}
           resultGroups={resultGroups}
           entryPlaylist={({ entry }) => {
             const additionId =
@@ -821,16 +970,18 @@ function PlaylistEntries({
           source={
             filter || albums
               ? undefined
-              : ({ entry, index }) =>
+              : ({ entry, index, publicRow }) =>
                   createPlaylistPlaybackSource({
                     apiBaseUrl,
                     id,
-                    params: new URLSearchParams({
-                      sortBy,
-                      direction,
-                      q,
-                      kinds: JSON.stringify(kinds),
-                    }),
+                    params:
+                      snapshotParams ??
+                      new URLSearchParams({
+                        sortBy,
+                        direction,
+                        q,
+                        kinds: JSON.stringify(kinds),
+                      }),
                     href: detail.href(viewParams({ q })),
                     label: entries.firstPage?.name ?? 'Playlist',
                     metadata: {
@@ -840,7 +991,12 @@ function PlaylistEntries({
                     },
                     total,
                     startIndex: index,
-                    initialEntry: entry,
+                    initialEntry: publicRow ? undefined : entry,
+                    initialPlayable: publicRow
+                      ? (libraryTrackPlayable(
+                          similarPlaybackTrack(publicRow),
+                        ) ?? undefined)
+                      : undefined,
                   })
           }
         />
@@ -1142,7 +1298,8 @@ function PlaylistSyncPanel({
           !source.unavailableReason,
       ),
     )
-  const syncLabel = imported ? 'Sync now' : 'Import playlist'
+  const importLabel = playlist.inLibrary ? 'Import tracks' : 'Import playlist'
+  const syncLabel = imported ? 'Sync now' : importLabel
   const verifiedPublicSource =
     publicSource?.complete &&
     !publicSource.data?.snapshot?.pauseReason &&
@@ -1166,14 +1323,18 @@ function PlaylistSyncPanel({
         Boolean(publicSettings && (!verifiedPublicSource || control?.reading))
       }
       feedback={syncFeedback}
-      description={playlist.name}
+      description={
+        playlist.inLibrary
+          ? `Add eligible tracks from “${playlist.name}” to your library. Unavailable tracks will be skipped.`
+          : playlist.name
+      }
       onImport={async (destination) => {
         if (!request) return
         priorJob.current = job?.jobId
         await queue.mutateAsync({ ...request, destination })
       }}
     >
-      Import playlist
+      {importLabel}
     </PlaylistImportButton>
   )
   if (publicSource?.data && publicSettings)
@@ -1616,6 +1777,7 @@ function PlaylistHeader({
   searchTracks?: () => void
 }) {
   const type = usePlaylistType(playlist)
+  const stored = playlist.inLibrary && snapshot?.data?.snapshot
   const library = useCatalogLibraryAddition({
     id: playlist.id,
     kind: 'playlist',
@@ -1631,20 +1793,23 @@ function PlaylistHeader({
         listening={listening}
         loadedTrackCount={
           snapshot?.data?.snapshot && !snapshot.complete
-            ? snapshot.items.length
+            ? (snapshot.data.snapshot.loaded ?? snapshot.items.length)
             : undefined
         }
         play={
           <PlaylistPlayButton
             playlist={playlist}
             total={
-              snapshot
-                ? snapshot.data?.snapshot?.limited && snapshot.savedLoaded
-                  ? snapshot.items.length
-                  : (snapshot.data?.snapshot?.total ?? 0)
-                : playlist.items.totalCount
+              stored
+                ? (stored.loaded ?? stored.total)
+                : snapshot
+                  ? snapshot.data?.snapshot?.limited && snapshot.savedLoaded
+                    ? snapshot.items.length
+                    : (snapshot.data?.snapshot?.total ?? 0)
+                  : playlist.items.totalCount
             }
-            captured={snapshot?.playable}
+            snapshot={stored || undefined}
+            captured={stored ? undefined : snapshot?.playable}
             capturedComplete={
               snapshot?.complete ||
               Boolean(snapshot?.data?.snapshot?.limited && snapshot.savedLoaded)
@@ -1746,11 +1911,19 @@ export default function PlaylistDetailView({
     return () => cancelAnimationFrame(frame)
   }, [focusSearch, tab])
   const summary = usePlaylistSummary(id)
-  const showSnapshot = publicSource || !!summary.data?.publicSnapshot
+  const showSnapshot = summary.data
+    ? !!summary.data.publicSnapshot ||
+      Boolean(publicSource && !summary.data.source && !summary.data.inLibrary)
+    : !!publicSource
   // An imported public playlist keeps its source in Sources. Neither kind
   // reads the playlist by itself: Load tracks and Refresh do.
   const publicSync = showSnapshot || !!summary.data?.sync.publicImport
-  const snapshot = usePublicPlaylist(summary.data?.id ?? id, publicSync)
+  const savedPublic = showSnapshot && summary.data?.inLibrary === true
+  const snapshot = usePublicPlaylist(
+    summary.data?.id ?? id,
+    publicSync,
+    showSnapshot && (!savedPublic || tab === 'coverage'),
+  )
   const placeholder = useDetailPlaceholder(
     playlistPlaceholder,
     id,
@@ -1803,7 +1976,7 @@ export default function PlaylistDetailView({
   const playlist: PlaylistDetail = source
     ? {
         ...summary.data,
-        name: source.name,
+        name: savedPublic ? summary.data.name : source.name,
         description: source.description ?? summary.data.description,
         ownerName: source.curator ?? summary.data.ownerName,
         artworkUrl: source.artworkUrl ?? summary.data.artworkUrl,
@@ -1873,22 +2046,29 @@ export default function PlaylistDetailView({
               )}
             </Section>
           )}
-          {showSnapshot && contents === 'tracks' && !filtered ? (
+          {showSnapshot &&
+          contents === 'tracks' &&
+          !filtered &&
+          !(savedPublic && current) ? (
             <PublicPlaylistTracks
               playlist={snapshot}
               name={playlist.name}
               onSettings={() => onTabChange('sources')}
             />
           ) : (
-            <PlaylistEntries
-              publicSource={showSnapshot}
-              playlist={playlist}
-              contents={contents}
-              canSwitch={canSwitch}
-              presentation={presentation}
-              onPresentationChange={setPresentation}
-              addFilter={addFilter}
-            />
+            <Suspense fallback={<Skeleton />}>
+              <PlaylistEntries
+                publicSource={showSnapshot}
+                snapshot={savedPublic ? snapshot : undefined}
+                onSettings={() => onTabChange('sources')}
+                playlist={playlist}
+                contents={contents}
+                canSwitch={canSwitch}
+                presentation={presentation}
+                onPresentationChange={setPresentation}
+                addFilter={addFilter}
+              />
+            </Suspense>
           )}
         </TabsContent>
         <PlaylistExploreTab

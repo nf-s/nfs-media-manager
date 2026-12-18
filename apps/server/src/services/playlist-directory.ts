@@ -1,5 +1,6 @@
 import { sql, type SQL } from 'drizzle-orm'
 import { playlistChoiceId } from './public-playlist-source'
+import { savedPublicPlaylist, savedReader } from './public-playlist-browse'
 import { z } from 'zod'
 import {
   LIBRARY_PLAYLIST_FILTER_FIELD,
@@ -122,14 +123,17 @@ export const playlistTrackStats = sql`
   where pi.playlist_id = p.id
 `
 
-const publicPlaylistStats = (choiceId?: string) => sql`
-  with snapshot as materialized (${latestPublicPlaylistSnapshot(sql`p.id`, publicPlaylistOnly, choiceId)}),
+const publicPlaylistStats = (
+  choiceId?: string | SQL,
+  view: 'directory' | 'overview' | 'complete' = 'complete',
+) => sql`
+  with snapshot as materialized (${latestPublicPlaylistSnapshot(sql`p.id`, view === 'directory' ? savedPublicPlaylist : publicPlaylistOnly, choiceId, view !== 'complete')}),
   entries as materialized (
     ${publicPlaylistEntries(sql`p.id`, sql`(select version from snapshot)`)}
   ), albums as materialized (
     ${publicPlaylistAlbumMembers(sql`select * from entries`)}
   )
-  select snapshot.version, snapshot.total as track_count,
+  select snapshot.version, ${view === 'directory' ? sql`(select count(*)::int from entries)` : sql`snapshot.total`} as track_count,
     (select count(distinct position)::int from albums) as linked_track_count,
     (select coalesce(sum(duration_sec), 0)::int from entries) as duration_sec,
     (select count(distinct album_id)::int from albums) as album_count
@@ -268,14 +272,29 @@ const sourceOrder = (source: SQL) =>
 const typeOrder = (type: SQL) =>
   sql`array_position(array['playlist', 'smart', 'collection', 'series'], ${type})`
 
+function directoryStat(column: SQL, fallback: SQL) {
+  return sql`case when ${savedPublicPlaylist}
+    then coalesce((select ${column} from (${publicPlaylistStats(savedReader, 'directory')}) snapshot_stats), 0)
+    else ${fallback} end`
+}
+
 export const playlistSortColumns = {
   name: sql`lower(p.name)`,
   source: sourceOrder(sql`coalesce(p.source, 'library')`),
   owner: sql`lower(p.owner_name)`,
-  tracks: sql`(select stats.track_count from (${playlistTrackStats}) stats)`,
-  linkedTracks: sql`(select stats.linked_track_count from (${playlistTrackStats}) stats)`,
-  albums: playlistAlbumCount,
-  duration: sql`(select stats.duration_sec from (${playlistTrackStats}) stats)`,
+  tracks: directoryStat(
+    sql`snapshot_stats.track_count`,
+    sql`(select stats.track_count from (${playlistTrackStats}) stats)`,
+  ),
+  linkedTracks: directoryStat(
+    sql`snapshot_stats.linked_track_count`,
+    sql`(select stats.linked_track_count from (${playlistTrackStats}) stats)`,
+  ),
+  albums: directoryStat(sql`snapshot_stats.album_count`, playlistAlbumCount),
+  duration: directoryStat(
+    sql`snapshot_stats.duration_sec`,
+    sql`(select stats.duration_sec from (${playlistTrackStats}) stats)`,
+  ),
   imported: sql`p.imported_at`,
   // Daily, Every 3 hours, Every 6 hours, Every hour, Off, Weekly.
   schedule: sql`case when (${playlistGroup}) is not null then
@@ -471,8 +490,7 @@ function playlistDirectoryFilter(query: PlaylistBrowseQuery) {
     ...columnRangeConditions(query, {
       ...playlistSortColumns,
       count: importedCountColumn(query.library),
-      linkedTracks: sql`(select case when stats.track_count > 0 then stats.linked_track_count end
-      from (${playlistTrackStats}) stats)`,
+      linkedTracks: sql`case when ${playlistSortColumns.tracks} > 0 then ${playlistSortColumns.linkedTracks} end`,
       duration: sql`round(${playlistSortColumns.duration}::numeric / 60)`,
       updated: sql`p.imported_at`,
       added: playlistAdded,
@@ -497,7 +515,7 @@ function playlistDirectoryFilter(query: PlaylistBrowseQuery) {
 async function readPlaylistSummaries(
   ids: string[],
   knownJobs?: Awaited<ReturnType<typeof latestSpotifyJobs>>,
-  view: 'list' | 'snapshot' | 'detail' = 'list',
+  view: 'list' | 'snapshot' | 'detail' | 'overview' = 'list',
   userId?: string,
 ) {
   if (!ids.length) return []
@@ -505,12 +523,11 @@ async function readPlaylistSummaries(
   // Browse and the device feed share the same sync block. Only the detail
   // and settings responses need the pending count and duplicate policy.
   const pendingAdditions =
-    view === 'detail'
+    view === 'detail' || view === 'overview'
       ? sql`(select count(*)::int from playlist_pending_addition pending
         where pending.playlist_id = p.id and pending.state = 'pending')`
       : sql`null::int`
-  const counts = includePublic
-    ? sql`coalesce(snapshot_stats.track_count, stats.track_count) as track_count,
+  const counts = sql`coalesce(snapshot_stats.track_count, stats.track_count) as track_count,
         coalesce(snapshot_stats.linked_track_count, stats.linked_track_count) as linked_track_count,
         coalesce(snapshot_stats.duration_sec, stats.duration_sec) as duration_sec,
         coalesce(snapshot_stats.album_count, ${playlistAlbumCount}) as album_count,
@@ -520,8 +537,16 @@ async function readPlaylistSummaries(
           where observation.target_kind = 'playlist' and observation.target_id = p.id
             and observation.provider = 'soundcharts' and observation.operation = 'soundcharts-playlist-source'
         ))) as public_snapshot`
-    : sql`stats.track_count, stats.linked_track_count, stats.duration_sec,
-        ${playlistAlbumCount} as album_count, null::text as public_version, false as public_snapshot`
+  const snapshotStats = includePublic
+    ? publicPlaylistStats(
+        userId && ids[0]
+          ? playlistChoiceId(userId, ids[0])
+          : view === 'overview'
+            ? savedReader
+            : undefined,
+        view === 'overview' ? 'overview' : 'complete',
+      )
+    : publicPlaylistStats(savedReader, 'directory')
   const rows = PlaylistRowsSchema.parse(
     (
       await db.execute(sql`
@@ -539,7 +564,7 @@ async function readPlaylistSummaries(
           p.presentation_override
         from playlist p
         cross join lateral (${playlistTrackStats}) stats
-        ${includePublic ? sql`left join lateral (${publicPlaylistStats(userId && ids[0] ? playlistChoiceId(userId, ids[0]) : undefined)}) snapshot_stats on true` : sql``}
+        left join lateral (${snapshotStats}) snapshot_stats on true
         where p.id in (${sql.join(
           ids.map((id) => sql`${id}`),
           sql`, `,
@@ -1459,13 +1484,12 @@ export async function getPlaylistSummary(id: string) {
   return (await getPlaylistMembership(id)).summary
 }
 
-export async function getPlaylistMembership(id: string, userId?: string) {
-  const [stored] = await readPlaylistSummaries(
-    [id],
-    undefined,
-    'detail',
-    userId,
-  )
+export async function getPlaylistMembership(
+  id: string,
+  userId?: string,
+  view: 'detail' | 'overview' = 'detail',
+) {
+  const [stored] = await readPlaylistSummaries([id], undefined, view, userId)
   if (stored) return stored
   const result = await db.execute(sql`
     select target_id as id from catalog_observation
@@ -1475,7 +1499,7 @@ export async function getPlaylistMembership(id: string, userId?: string) {
   const [resolved] = await readPlaylistSummaries(
     alias ? [alias.id] : [],
     undefined,
-    'detail',
+    view,
     userId,
   )
   if (!resolved)

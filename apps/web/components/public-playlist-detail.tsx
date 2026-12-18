@@ -27,7 +27,6 @@ import {
   type PlaylistProvider,
   type PublicPlaylistSyncSettings,
   type SoundchartsPlaylist,
-  type SoundchartsPlaylistEntry,
 } from '@repo/schemas/soundcharts'
 import { PlaylistSyncScheduleSchema } from '@repo/schemas/tracks'
 import { Facts, KeyValues, Section } from '@repo/ui/components/ds/facts'
@@ -45,8 +44,8 @@ import { libraryTrackPlayable } from '@/utils/playback'
 import {
   similarBrowseRow,
   similarPlaybackTrack,
-  type PublicPlaylistBrowseItem,
 } from '@/utils/similar-track-browse'
+import { publicPlaylistItem } from '@/utils/public-playlist-entries'
 import type { DetailMenuItem } from './action-menu'
 import {
   LibraryAdditionFailures,
@@ -58,6 +57,7 @@ import { errorMessage } from './lastfm-sync'
 import { useConfig } from './providers'
 import { soundchartsPlaylistPlatform } from './public-playlist-appearances'
 import { ReadButton } from './read-button'
+import type { SimilarTrackRowOptions } from './track-browser'
 import {
   soundchartsReadKey,
   soundchartsReadOptions,
@@ -72,52 +72,6 @@ const SimilarTrackBrowser = lazy(async () => ({
 
 export function publicPlaylistSeed(params: URLSearchParams) {
   return SoundchartsIdSchema.safeParse(params.get('seedTrackId')).data
-}
-
-function browseItem(
-  entry: SoundchartsPlaylistEntry,
-  provider: PlaylistProvider,
-): PublicPlaylistBrowseItem {
-  const { track } = entry
-  const native = provider !== 'soundcharts'
-  return {
-    playlistEntryKey: entry.key,
-    playlistDateAdded: entry.dateAdded ?? null,
-    title: track?.title ?? entry.title ?? 'Track unavailable',
-    artists:
-      native && entry.artists?.length
-        ? entry.artists
-        : native && entry.artist
-          ? [entry.artist]
-          : track?.artists.length
-            ? track.artists
-            : entry.artist
-              ? [entry.artist]
-              : [],
-    artworkUrl: track?.artworkUrl ?? entry.artworkUrl,
-    durationSec: track?.durationSec ?? entry.durationSec,
-    ...(native ? { occurrence: entry, occurrenceProvider: provider } : {}),
-    sourceResponseId: entry.responseId,
-    sourceJobId: entry.responseJobId,
-    releaseDate: track?.releaseDate ?? null,
-    version: null,
-    code: track?.isrc ?? null,
-    matchReview: entry.matchReview,
-    track: track ?? undefined,
-    playbackSpotifyTrackId: track?.playbackSpotifyTrackId,
-    state: track?.inLibrary
-      ? 'library'
-      : track?.spotifyTrackId
-        ? 'spotify'
-        : 'unsearched',
-    library: null,
-    libraryMatch: entry.libraryMatch ?? null,
-    spotify: null,
-    genres: [],
-    genreArtist: null,
-    genreSource: null,
-    genreEvidence: null,
-  }
 }
 
 function loadingListing(job: SoundchartsPlaylist['job']) {
@@ -136,7 +90,11 @@ type PlaylistReadAction = 'load' | 'more' | 'sync' | 'full' | 'select'
  * stale one for `refresh`, since either can queue a long, paid read. It only
  * follows a read that is already running.
  */
-export function usePublicPlaylist(id: string, enabled: boolean) {
+export function usePublicPlaylist(
+  id: string,
+  enabled: boolean,
+  loadAll = true,
+) {
   const detail = useDetailView()
   const client = useQueryClient()
   const { apiBaseUrl } = useConfig()
@@ -253,7 +211,8 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
   const version = first?.jobId
   const shownProvider = first?.provider ?? 'soundcharts'
   const loaded = first?.loaded
-  const published = first != null && first.complete !== false
+  const published =
+    first != null && (first.complete !== false || !!first.limited)
   const previous = useRef<{
     id: string
     version?: string
@@ -266,15 +225,26 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
       previous.current?.id === id &&
       (!previous.current.published || previous.current.version !== version)
     ) {
-      // Coverage queries share the playlist prefix.
-      void client.invalidateQueries({ queryKey: ['playlist', id] })
+      // The directory and Browse filters use the newly published membership.
+      for (const queryKey of [
+        ['playlist', id],
+        ['playlists'],
+        ['tracks'],
+        ['albums'],
+      ])
+        void client.invalidateQueries({ queryKey })
     }
     previous.current = { id, version, published }
   }, [client, id, version, data, published])
   const rest = useInfiniteQuery({
     ...detailNetwork,
     queryKey: [...key, 'entries', shownProvider, version],
-    enabled: !switching && !!version && first?.nextOffset != null,
+    enabled:
+      enabled &&
+      loadAll &&
+      !switching &&
+      !!version &&
+      first?.nextOffset != null,
     initialPageParam: first?.nextOffset ?? 0,
     retry: false,
     queryFn: async ({ pageParam, signal }) => {
@@ -305,6 +275,7 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
   useEffect(() => {
     if (
       enabled &&
+      loadAll &&
       !switching &&
       version &&
       hasNextPage &&
@@ -314,6 +285,7 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
       void fetchNextPage()
   }, [
     enabled,
+    loadAll,
     switching,
     version,
     hasNextPage,
@@ -327,7 +299,7 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
         ? [
             ...first.entries,
             ...(rest.data?.pages.flatMap((page) => page.entries) ?? []),
-          ].map((entry) => browseItem(entry, shownProvider))
+          ].map((entry) => publicPlaylistItem(entry, shownProvider))
         : [],
     [first, rest.data, shownProvider],
   )
@@ -342,12 +314,12 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
     !!first &&
     !first.limited &&
     first.complete !== false &&
-    items.length === first.total
+    (first.loaded ?? first.total) === first.total
   const savedLoaded =
     !!first &&
     (first.limited || first.complete !== false) &&
-    items.length === (first.loaded ?? first.total) &&
-    !rest.isError
+    (!loadAll ||
+      (items.length === (first.loaded ?? first.total) && !rest.isError))
   const subscribers =
     data?.source.subscriberCount ?? data?.placement?.subscriberCount
   const provider = providerLabel(chosen ?? 'soundcharts')
@@ -501,20 +473,21 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
         ? [{ label: 'subscribers', value: formatCount(subscribers) }]
         : [],
     /** Figures for the top of Coverage, once every track has loaded. */
-    coverageStats: complete
-      ? [
-          {
-            label: 'in library',
-            value: formatCount(
-              items.filter((item) => item.track?.inLibrary).length,
-            ),
-          },
-          {
-            label: 'playable',
-            value: formatCount(playable.filter(Boolean).length),
-          },
-        ]
-      : [],
+    coverageStats:
+      complete && items.length === first.total
+        ? [
+            {
+              label: 'in library',
+              value: formatCount(
+                items.filter((item) => item.track?.inLibrary).length,
+              ),
+            },
+            {
+              label: 'playable',
+              value: formatCount(playable.filter(Boolean).length),
+            },
+          ]
+        : [],
     status:
       !enabled || failure ? null : reading ? (
         <Notice
@@ -998,8 +971,8 @@ export function PublicPlaylistSyncPanel({
         (snapshot.limited || snapshot.pauseReason) &&
         importAction && (
           <p className="ds-help">
-            Import playlist requires the whole playlist. Complete a full refresh
-            before importing.
+            Importing tracks requires the whole playlist. Complete a full
+            refresh before importing.
           </p>
         )}
       {(snapshot?.limited || snapshot?.pauseReason) && (
@@ -1019,53 +992,66 @@ export function PublicPlaylistSyncPanel({
   )
 }
 
-export function PublicPlaylistTracks({
+export function PublicPlaylistRow({
+  id,
+  snapshot,
+  showArtistWithTitle,
+  ...options
+}: SimilarTrackRowOptions & {
+  id: string
+  snapshot: { jobId: string; responseId: string }
+  showArtistWithTitle: boolean
+}) {
+  const { detailId, track, item } = options.row
+  const evidence: DetailMenuItem[] = []
+  if (detailId)
+    evidence.push({
+      label: 'Appears in',
+      detail: { kind: 'track', id: detailId, tab: 'appearances' },
+    })
+  evidence.push({
+    label: 'View source',
+    detail: {
+      kind: 'job',
+      id: ('playlistEntryKey' in item && item.sourceJobId) || snapshot.jobId,
+      tab: 'data',
+      view: {
+        jobResponse:
+          ('playlistEntryKey' in item && item.sourceResponseId) ||
+          snapshot.responseId,
+      },
+    },
+  })
+  const row = {
+    ...options,
+    seedId: id,
+    inLibrary: !!track.inLibrary,
+    showArtistWithTitle,
+    evidence,
+  }
+  return detailId ? (
+    <CatalogPlaylistTrack {...row} detailId={detailId} title={track.title} />
+  ) : (
+    <SimilarTrack {...row} detailId={undefined} />
+  )
+}
+
+export function PublicPlaylistActions({
   playlist,
-  name,
   onSettings,
 }: {
   playlist: ReturnType<typeof usePublicPlaylist>
-  name: string
   onSettings: () => void
 }) {
-  const detail = useDetailView()
-  const mobile = usePhoneWidth()
-  const { items, data } = playlist
+  const data = playlist.data
   const snapshot = data?.snapshot
-  if (!data) return playlist.loading ? <Skeleton /> : null
-  if (!snapshot)
-    return playlist.loading ? (
-      <Skeleton />
-    ) : data.syncSettings ? (
-      <PublicPlaylistLoad
-        key={String(data.syncSettings.limit)}
-        data={data}
-        playlist={playlist}
-        savedLimit={data.syncSettings.limit}
-        onSettings={onSettings}
-      />
-    ) : (
-      <State
-        title="Tracks not loaded"
-        action={
-          playlist.load && (
-            <Button onClick={() => playlist.load?.()}>Load tracks</Button>
-          )
-        }
-      >
-        {playlist.load
-          ? notLoaded(data)
-          : !data.configured &&
-            !data.providers &&
-            'Soundcharts is unavailable.'}
-      </State>
-    )
+  if (!data || !snapshot) return null
   const id = data.source.playlistId
   const loaded = snapshot.loaded ?? snapshot.total
   const remaining = Math.max(0, snapshot.total - loaded)
   const nextCount = Math.min(100, remaining)
   return (
-    <Section title="Tracks" flush>
+    <>
       <LibraryAdditionFailures mutationKey={publicPlaylistAdditionKey(id)} />
       {data.syncSettings && (
         <>
@@ -1124,6 +1110,55 @@ export function PublicPlaylistTracks({
           )}
         </>
       )}
+    </>
+  )
+}
+
+export function PublicPlaylistTracks({
+  playlist,
+  name,
+  onSettings,
+}: {
+  playlist: ReturnType<typeof usePublicPlaylist>
+  name: string
+  onSettings: () => void
+}) {
+  const detail = useDetailView()
+  const mobile = usePhoneWidth()
+  const { items, data } = playlist
+  const snapshot = data?.snapshot
+  if (!data) return playlist.loading ? <Skeleton /> : null
+  if (!snapshot)
+    return playlist.loading ? (
+      <Skeleton />
+    ) : data.syncSettings ? (
+      <PublicPlaylistLoad
+        key={String(data.syncSettings.limit)}
+        data={data}
+        playlist={playlist}
+        savedLimit={data.syncSettings.limit}
+        onSettings={onSettings}
+      />
+    ) : (
+      <State
+        title="Tracks not loaded"
+        action={
+          playlist.load && (
+            <Button onClick={() => playlist.load?.()}>Load tracks</Button>
+          )
+        }
+      >
+        {playlist.load
+          ? notLoaded(data)
+          : !data.configured &&
+            !data.providers &&
+            'Soundcharts is unavailable.'}
+      </State>
+    )
+  const id = data.source.playlistId
+  return (
+    <Section title="Tracks" flush>
+      <PublicPlaylistActions playlist={playlist} onSettings={onSettings} />
       <Suspense fallback={<Skeleton />}>
         <SimilarTrackBrowser
           playlist={{
@@ -1146,46 +1181,14 @@ export function PublicPlaylistTracks({
           )}
           end={null}
         >
-          {(options) => {
-            const { detailId, track, item } = options.row
-            const evidence: DetailMenuItem[] = []
-            if (detailId)
-              evidence.push({
-                label: 'Appears in',
-                detail: { kind: 'track', id: detailId, tab: 'appearances' },
-              })
-            evidence.push({
-              label: 'View source',
-              detail: {
-                kind: 'job',
-                id:
-                  ('playlistEntryKey' in item && item.sourceJobId) ||
-                  snapshot.jobId,
-                tab: 'data',
-                view: {
-                  jobResponse:
-                    ('playlistEntryKey' in item && item.sourceResponseId) ||
-                    snapshot.responseId,
-                },
-              },
-            })
-            const row = {
-              ...options,
-              seedId: id,
-              inLibrary: !!track.inLibrary,
-              showArtistWithTitle: Boolean(mobile && data.providers?.length),
-              evidence,
-            }
-            return detailId ? (
-              <CatalogPlaylistTrack
-                {...row}
-                detailId={detailId}
-                title={track.title}
-              />
-            ) : (
-              <SimilarTrack {...row} detailId={undefined} />
-            )
-          }}
+          {(options) => (
+            <PublicPlaylistRow
+              {...options}
+              id={id}
+              snapshot={snapshot}
+              showArtistWithTitle={Boolean(mobile && data.providers?.length)}
+            />
+          )}
         </SimilarTrackBrowser>
       </Suspense>
       {playlist.more}

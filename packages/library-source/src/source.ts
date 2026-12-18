@@ -99,6 +99,8 @@ export type UnsupportedReason =
   | 'provider-filter'
   /** Playlist folders and their recursive membership are read by the API. */
   | 'playlist-folder'
+  /** Saved public playlist memberships are resolved from retained snapshots by the API. */
+  | 'public-playlist'
   /** Films inside a creator scope: the service adds films linked through catalog observations. */
   | 'creator-films'
   /** Album facets with archived albums whose artist tags the service leaves out. */

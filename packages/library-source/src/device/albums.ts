@@ -63,6 +63,7 @@ import {
 } from '../compile/tags'
 import { unsupported } from '../compile/unsupported'
 import { readItems, type DeviceRead } from './read'
+import { checkPublicPlaylistReads } from './public-playlists'
 
 /**
  * The Albums library on the device: the field table and the three reads
@@ -326,6 +327,12 @@ async function planAlbums(
     fields,
     { filters, ranges: query.ranges, sortBy: query.sortBy },
     sortPeriod === undefined ? [] : ['listeningScrobbles'],
+  )
+  await checkPublicPlaylistReads(
+    read,
+    filters
+      .filter((filter) => filter.field === 'playlist')
+      .map((filter) => filter.value),
   )
   await checkPluginTextSort(
     read.tx,

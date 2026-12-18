@@ -402,7 +402,14 @@ export function invalidatePublicPlaylistRows(client: QueryClient, id?: string) {
           : url.startsWith('/api/v1/soundcharts/playlists/')
       },
     }),
-    ...(id ? [client.invalidateQueries({ queryKey: ['playlist', id] })] : []),
+    ...(id
+      ? [client.invalidateQueries({ queryKey: ['playlist', id] })]
+      : [
+          client.invalidateQueries({
+            predicate: ({ queryKey }) =>
+              queryKey[0] === 'playlist' && queryKey[2] === 'public-entries',
+          }),
+        ]),
   ])
 }
 
