@@ -131,7 +131,6 @@ import {
 import {
   listsImportedPlaylists,
   playableLibrary,
-  smartPlaylistHref,
   playlistLibraryForView,
 } from '@/utils/library-playlists'
 import { errorMessage } from './lastfm-sync'
@@ -593,15 +592,7 @@ export default function PlaylistsWorkspace() {
     return (
       <NestedMediaCard
         kind={target.kind}
-        {...(playlist.type === 'smart'
-          ? {
-              href: smartPlaylistHref(
-                library,
-                playlist.id,
-                playlist.view ?? {},
-              ),
-            }
-          : { id: playlist.id })}
+        id={playlist.id}
         mediaType={target.mediaType ?? 'album'}
         view={presentation}
         title={playlist.name}

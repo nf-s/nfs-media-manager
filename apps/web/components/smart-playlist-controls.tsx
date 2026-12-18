@@ -50,7 +50,8 @@ import {
   updatedSmartPlaylistText,
   updateSmartPlaylistLabel,
 } from '@/utils/smart-playlists'
-import { FilterPanelSection } from './browse-filter-panel'
+import { FilterPanelSection, useCloseFilterPanel } from './browse-filter-panel'
+import { DetailLink } from './detail-link'
 import { useLibraryPlaylistNames } from './library-playlist-name'
 import { PlaylistNamePopover } from './playlist-name-popover'
 import {
@@ -435,6 +436,15 @@ export function SmartPlaylistActions({
   if (smart.loading) return null
   const actions = open ? (
     <>
+      <Button asChild size="xs" variant="ghost">
+        <DetailLink
+          kind="library-playlist"
+          id={open.id}
+          workspaceLabel={open.name}
+        >
+          Details
+        </DetailLink>
+      </Button>
       {smart.changed && (
         <>
           <UpdateButton smart={smart} size="xs">
@@ -511,7 +521,6 @@ export function useLibraryPlaylistSuggestions(
   const suggestions =
     enabled && library && read.data
       ? libraryPlaylistSuggestions(
-          library,
           read.data.map((playlist) => {
             const parent = playlistParent(tree, 'library', playlist.id)
             return parent
@@ -554,6 +563,7 @@ export function SmartPlaylistsSection({
 }) {
   const [shown, setShown] = useState(false)
   const choices = useSmartPlaylistChoices(smart.library, shown)
+  const closePanel = useCloseFilterPanel()
   const { open } = smart
   const rows: Pick<LibraryPlaylistSummary, 'id' | 'name' | 'view'>[] =
     choices.data ?? []
@@ -578,18 +588,31 @@ export function SmartPlaylistsSection({
                   origin: 'library',
                 }))}
                 renderItem={(playlist) => (
-                  <button
-                    type="button"
-                    className="ds-menu-item"
-                    aria-pressed={open?.id === playlist.id}
-                    onClick={() => {
-                      if (playlist.view)
-                        smart.choose({ id: playlist.id, view: playlist.view })
-                    }}
-                  >
-                    <Sparkles className="ds-i" data-size="sm" aria-hidden />
-                    <span className="ds-truncate">{playlist.name}</span>
-                  </button>
+                  <div className="ds-playlist-line">
+                    <button
+                      type="button"
+                      className="ds-menu-item"
+                      aria-pressed={open?.id === playlist.id}
+                      onClick={() => {
+                        if (playlist.view)
+                          smart.choose({ id: playlist.id, view: playlist.view })
+                      }}
+                    >
+                      <Sparkles className="ds-i" data-size="sm" aria-hidden />
+                      <span className="ds-truncate">{playlist.name}</span>
+                    </button>
+                    <Button asChild variant="ghost" size="xs">
+                      <DetailLink
+                        kind="library-playlist"
+                        id={playlist.id}
+                        aria-label={`Details for ${playlist.name}`}
+                        workspaceLabel={playlist.name}
+                        onClick={closePanel}
+                      >
+                        Details
+                      </DetailLink>
+                    </Button>
+                  </div>
                 )}
               />
             ) : (

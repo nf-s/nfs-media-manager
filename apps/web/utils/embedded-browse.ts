@@ -1,3 +1,8 @@
+import {
+  libraryBrowseParams,
+  type LibraryPlaylistLibrary,
+  type LibraryPlaylistView,
+} from '@repo/schemas/library-playlists'
 import { browseSearchHref } from './browse-items'
 
 /** Open the same set of items from an outside parent's filter or Overview. */
@@ -23,8 +28,41 @@ export type EmbeddedBrowse = {
   storage: string
   /** The artwork shape that the remembered grid size belongs to. */
   mediaType: 'album' | 'film' | 'subscription'
-  /** The order the list starts in, until another is chosen. */
-  sort: { key: string; direction: 'asc' | 'desc' }
+} & (
+  | { sort: { key: string; direction: 'asc' | 'desc' }; playlist?: never }
+  // A smart playlist supplies its own query and order, including library defaults.
+  | {
+      sort?: never
+      playlist: { library: LibraryPlaylistLibrary; view: LibraryPlaylistView }
+    }
+)
+
+/** Apply local edits over the saved query, ignoring another list's remembered order. */
+export function embeddedPlaylistParams(
+  playlist: NonNullable<EmbeddedBrowse['playlist']>,
+  layout: URLSearchParams,
+  edits: URLSearchParams,
+) {
+  const params = new URLSearchParams(layout)
+  for (const key of libraryBrowseParams[playlist.library]) {
+    const value = edits.get(key) ?? playlist.view[key]
+    if (value) params.set(key, value)
+    else params.delete(key)
+  }
+  return params
+}
+
+/** Keep only changes in the detail URL. An empty value clears a saved filter. */
+export function embeddedPlaylistEdits(
+  view: LibraryPlaylistView,
+  params: URLSearchParams,
+) {
+  const edits = new URLSearchParams(params)
+  for (const [key, value] of Object.entries(view)) {
+    if (edits.get(key) === value) edits.delete(key)
+    else if (!edits.has(key)) edits.set(key, '')
+  }
+  return edits
 }
 
 /** The scroll area for a Browse list inside a detail. */

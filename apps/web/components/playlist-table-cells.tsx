@@ -15,7 +15,6 @@ import {
 import {
   listsImportedPlaylists,
   playableLibrary,
-  smartPlaylistHref,
 } from '@/utils/library-playlists'
 import {
   collectionItemsHref,
@@ -224,7 +223,6 @@ export function PlaylistNameCell({
   // Placement results have a public playlist identity only. Playing one
   // would require its contents, which discovery does not request.
   const summary = 'trackCount' in playlist ? playlist : undefined
-  const kind = summary && playlistRowKind(summary)
   const collection = summary?.collection
   const target: typeof opens =
     opens ??
@@ -243,17 +241,11 @@ export function PlaylistNameCell({
           <DetailLink {...target} className="ds-cell-title">
             {playlist.name}
           </DetailLink>
-        ) : kind === 'smart' && summary ? (
-          <Link
-            href={smartPlaylistHref(library, playlist.id, summary.view ?? {})}
-            prefetch={false}
-            className="ds-cell-title"
-          >
-            {playlist.name}
-          </Link>
         ) : (
           <DetailLink
-            kind={kind === 'playlist' ? 'library-playlist' : 'playlist'}
+            kind={
+              summary?.origin === 'library' ? 'library-playlist' : 'playlist'
+            }
             id={playlist.id}
             className="ds-cell-title"
           >

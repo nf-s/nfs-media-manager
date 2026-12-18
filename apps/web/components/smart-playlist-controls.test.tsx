@@ -126,6 +126,7 @@ test('an open smart playlist shows its name and Close; nothing to update while u
   )
   const rail = render(<SmartPlaylistActions smart={state} place="rail" />)
   assert.deepEqual(buttons(rail), ['Close'])
+  assert.match(rail, /href="\/playlists\/library\/smart-1"[^>]*>Details<\/a>/)
   assert.match(rail, /title="Close this smart playlist and clear its filters"/)
   const drawer = render(<SmartPlaylistsSection smart={state} />)
   assert.match(
@@ -133,6 +134,7 @@ test('an open smart playlist shows its name and Close; nothing to update while u
     /aria-pressed="true".*<span class="ds-truncate">Ambient<\/span>/,
   )
   assert.deepEqual(buttons(drawer), ['Ambient'])
+  assert.match(drawer, /aria-label="Details for Ambient"/)
 })
 
 test('a changed smart playlist reads Changed and offers Update and Save as new', () => {
@@ -380,7 +382,7 @@ function SuggestionProbe({
     <output>
       {JSON.stringify({
         options: result.options.map((option) => option.label),
-        smart: result.smartPlaylists.map((playlist) => playlist.href),
+        smart: result.smartPlaylists.map((playlist) => playlist.id),
         isError: result.isError,
       })}
     </output>
@@ -414,9 +416,7 @@ test('PL-44: the search box offers the library’s playlists from one cached rea
     )
   assert.deepEqual(probe(smart({ library: 'albums' }), 'desert'), {
     options: ['Playlist: Desert Island'],
-    smart: [
-      `/albums?${new URLSearchParams({ ...ambientView, smartPlaylist: 'smart-1' })}`,
-    ],
+    smart: ['smart-1'],
     isError: false,
   })
   assert.deepEqual(probe(smart({ library: 'albums' }), ' '), {

@@ -4,6 +4,8 @@ import {
   browseStateKeys,
   embeddedBrowseHref,
   embeddedLayout,
+  embeddedPlaylistEdits,
+  embeddedPlaylistParams,
   withEmbeddedLayout,
   type EmbeddedBrowse,
 } from './embedded-browse'
@@ -17,6 +19,53 @@ const sort = {
   key: 'title',
   direction: 'asc',
 } satisfies EmbeddedBrowse['sort']
+
+test('a smart playlist uses its saved query, with only local changes in the detail URL', () => {
+  const view = {
+    q: 'night',
+    creatorId: 'creator',
+    limitResults: '20',
+    sortBy: 'title',
+    direction: 'asc',
+    ratings: '{"ranges":[]}',
+  }
+  const layout = new URLSearchParams(
+    'view=list&sortBy=dateAdded&direction=desc',
+  )
+  const params = embeddedPlaylistParams(
+    { library: 'albums', view },
+    layout,
+    new URLSearchParams(),
+  )
+  assert.deepEqual(Object.fromEntries(params), { ...view, view: 'list' })
+  params.delete('q')
+  params.set('direction', 'desc')
+  const edits = embeddedPlaylistEdits(view, params)
+  assert.deepEqual(Object.fromEntries(edits), {
+    q: '',
+    direction: 'desc',
+    view: 'list',
+  })
+  const restored = embeddedPlaylistParams(
+    { library: 'albums', view },
+    layout,
+    edits,
+  )
+  assert.deepEqual(Object.fromEntries(restored), Object.fromEntries(params))
+  assert.equal(view.q, 'night')
+})
+
+test('a saved show or channel keeps its source and the default library sort', () => {
+  const params = embeddedPlaylistParams(
+    { library: 'mixes', view: { sourceId: 'rinse.example-show' } },
+    new URLSearchParams('columns=title&sortBy=title&direction=asc'),
+    new URLSearchParams(),
+  )
+  assert.deepEqual(Object.fromEntries(params), {
+    sourceId: 'rinse.example-show',
+    columns: 'title',
+  })
+})
 
 test('The Show in link carries the scope and the list settings, nothing else', () => {
   const settings = new URLSearchParams({

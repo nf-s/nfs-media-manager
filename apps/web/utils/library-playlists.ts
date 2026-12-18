@@ -763,7 +763,9 @@ export function libraryPlaylistFacts(playlist: {
   updatedAt: string
 }) {
   return [
-    libraryItemCount(playlist.library, playlist.entryCount ?? 0),
+    playlist.entryCount === null
+      ? libraryItemsTitle(playlist.library)
+      : libraryItemCount(playlist.library, playlist.entryCount),
     `Updated ${formatDate(playlist.updatedAt)}`,
     'Library',
   ]
@@ -869,10 +871,9 @@ export function smartPlaylistHref(
 /**
  * PL-44: one library's playlists as Browse search suggestions: a playlist as
  * its filter, "Playlist: Name" with its entry count, and a smart playlist as
- * "Smart playlist: Name", which opens its view.
+ * "Smart playlist: Name", which opens its details.
  */
 export function libraryPlaylistSuggestions(
-  library: LibraryPlaylistLibrary,
   playlists: readonly Pick<
     LibraryPlaylistSummary,
     'id' | 'type' | 'name' | 'entryCount' | 'view'
@@ -897,8 +898,6 @@ export function libraryPlaylistSuggestions(
         id,
         name,
         label: `Smart playlist: ${name}`,
-        view,
-        href: smartPlaylistHref(library, id, view),
       })
   }
   return { options, smartPlaylists }

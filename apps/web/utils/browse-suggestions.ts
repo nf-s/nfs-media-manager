@@ -1,6 +1,5 @@
 import type { AlbumListItem, FilmListItem } from '@repo/schemas/media'
 import type { BrowseFilter } from '@repo/schemas/browse'
-import type { LibraryPlaylistView } from '@repo/schemas/library-playlists'
 import { formatCount, formatItemCount } from '@repo/ui/lib/format'
 import { albumDisplayArtists } from '@repo/schemas/album-artist-credits'
 
@@ -15,13 +14,11 @@ export type FilterSuggestion = BrowseFilter & {
   name?: string
 }
 export type TitleSuggestion = { id: string; title: string; label: string }
-/** A smart playlist: choosing it opens its saved view (PL-44). */
+/** A smart playlist opens its details (PL-44). */
 export type SmartPlaylistSuggestion = {
   id: string
   name: string
   label: string
-  view: LibraryPlaylistView
-  href: string
 }
 export type BrowseSuggestion =
   | { kind: 'item'; item: TitleSuggestion }
@@ -125,7 +122,7 @@ const kindRunLimit = 3
 
 type RankedSuggestion = { suggestion: BrowseSuggestion; tier: number }
 
-/** Titles are one kind; filters and smart playlists, which change the view, the other. */
+/** Titles are one kind, filters and smart playlists the other. */
 const rankKind = (suggestion: BrowseSuggestion) =>
   suggestion.kind === 'item' ? 'item' : 'filter'
 

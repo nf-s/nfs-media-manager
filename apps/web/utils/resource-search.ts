@@ -26,7 +26,6 @@ import { formatSubscriptionPublished } from '@/utils/subscriptions'
 import { fetchApiData } from './api'
 import { personRoleLabels } from './creator-browse'
 import type { DetailTarget } from './detail-inspector'
-import { smartPlaylistHref } from './library-playlists'
 import { playlistSourceLabel } from './playlist-sync'
 import { clientCacheStaleTime } from './query-cache'
 import { browseRequestSignal } from './virtual-browse'
@@ -231,22 +230,13 @@ export function searchResultLine(
     .join(' · ')
 }
 
-/**
- * Where a result opens: its detail in the inspector, or for a smart
- * playlist its saved Browse view, as the Playlists page opens them.
- */
-export type SearchResultDestination =
-  | { target: DetailTarget }
-  | { href: string }
-
-export function searchResultDestination(
-  result: ResourceSearchResult,
-): SearchResultDestination {
+/** Where a result opens in the inspector. */
+export function searchResultDestination(result: ResourceSearchResult): {
+  target: DetailTarget
+} {
   const { id } = result
   switch (result.kind) {
     case 'playlist':
-      if (result.playlistType === 'smart' && result.library && result.view)
-        return { href: smartPlaylistHref(result.library, id, result.view) }
       return {
         target: {
           kind:

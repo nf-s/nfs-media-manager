@@ -297,6 +297,10 @@ export function RecentSourceRow({
   const controls = usePlaybackControls()
   const mix = useMixPlayback()
   const { kind, title, href, itemId, replay } = entry
+  const smartId =
+    kind === 'library-playlist' && replay?.descriptor.type === 'browse'
+      ? itemId
+      : null
   const library =
     !removed && (kind === 'playlist' || kind === 'library-playlist')
       ? recentPlaylistLibrary(entry)
@@ -382,6 +386,16 @@ export function RecentSourceRow({
       thumb={
         removed ? (
           thumb
+        ) : smartId ? (
+          <DetailLink
+            kind="library-playlist"
+            id={smartId}
+            className="bi-thumb-link"
+            aria-label={'Open ' + title}
+            tabIndex={-1}
+          >
+            {thumb}
+          </DetailLink>
         ) : (
           <Link
             href={href}
@@ -398,6 +412,14 @@ export function RecentSourceRow({
         <RowTitle>
           {removed ? (
             <span>{title}</span>
+          ) : smartId ? (
+            <DetailLink
+              kind="library-playlist"
+              id={smartId}
+              title={sourceTooltip(entry)}
+            >
+              {title}
+            </DetailLink>
           ) : (
             <Link href={href} prefetch={false} title={sourceTooltip(entry)}>
               {title}
@@ -564,18 +586,6 @@ function ResultControls({
 function ResultThumb({ result }: { result: ResourceSearchResult }) {
   const destination = searchResultDestination(result)
   const kind = searchResultArtwork(result)
-  if ('href' in destination)
-    return (
-      <Link
-        href={destination.href}
-        prefetch={false}
-        className="bi-thumb-link"
-        aria-label={`Open ${result.title}`}
-        tabIndex={-1}
-      >
-        <MediaThumb kind={kind} src={result.artworkUrl} />
-      </Link>
-    )
   return (
     <ItemThumb
       kind={kind}
@@ -591,19 +601,13 @@ function ResultTitle({ result }: { result: ResourceSearchResult }) {
   const destination = searchResultDestination(result)
   return (
     <RowTitle>
-      {'href' in destination ? (
-        <Link href={destination.href} prefetch={false} title={result.title}>
-          {result.title}
-        </Link>
-      ) : (
-        <DetailLink
-          {...destination.target}
-          title={result.title}
-          workspaceLabel={result.title}
-        >
-          {result.title}
-        </DetailLink>
-      )}
+      <DetailLink
+        {...destination.target}
+        title={result.title}
+        workspaceLabel={result.title}
+      >
+        {result.title}
+      </DetailLink>
     </RowTitle>
   )
 }

@@ -3,13 +3,14 @@
 import { usePlaylistTrackSelection } from '@/hooks/useTrackSelection'
 
 import Link from 'next/link'
-import { useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ListMusic, Pencil, Trash2 } from 'lucide-react'
 import type {
   LibraryPlaylistDetail as Playlist,
   LibraryPlaylistEntriesPage,
 } from '@repo/schemas/library-playlists'
+import { parseLibraryBrowseView } from '@repo/schemas/library-playlists'
 import {
   albumBrowseFields,
   filmBrowseFields,
@@ -32,7 +33,7 @@ import {
 } from '@repo/ui/components/ds/detail-header'
 import { Section, KeyValues } from '@repo/ui/components/ds/facts'
 import { TabsContent } from '@repo/ui/components/ui/tabs'
-import { Notice, State } from '@repo/ui/components/ds/feedback'
+import { Notice, Skeleton, State } from '@repo/ui/components/ds/feedback'
 import { ListHead, RowValue } from '@repo/ui/components/ds/list-row'
 import { EmptyValue, Pill } from '@repo/ui/components/ds/pill'
 import { Button, mutationFeedback } from '@repo/ui/components/ui/button'
@@ -75,6 +76,7 @@ import {
   libraryPlaylistNouns,
   libraryPlaylistOptions,
   playableLibrary,
+  smartPlaylistHref,
   repeatsNoticeText,
   type PlayableLibrary,
 } from '@/utils/library-playlists'
@@ -100,6 +102,10 @@ import { DetailMore } from './detail-more'
 import { ItemMore } from './item-more'
 import { useLibraryPlaylistActions } from './library-playlist-actions'
 import { MediaCard, MediaListRow, MediaTableTitle } from './media-browse-views'
+import {
+  SmartPlaylistPlayButton,
+  useSavedViewDescription,
+} from './playlist-directory-cells'
 import { albumListMaximum, albumPlays, scrobbleMeter } from './listening-meters'
 import {
   MediaBrowseValue,
@@ -313,7 +319,9 @@ function LibraryPlaylistPlaceholderView({
   )
 }
 
-/** The loaded playlist: header, the repeats notice and its entries. */
+const SmartPlaylistResults = lazy(() => import('./smart-playlist-results'))
+
+/** A smart playlist reads Browse matches. Only ordinary playlists have stored entries. */
 export function LibraryPlaylistView({
   playlist,
   stale = false,
@@ -335,6 +343,32 @@ export function LibraryPlaylistView({
       : ['overview', 'explore', 'coverage', 'sources'],
     { reset: playlistTabReset },
   )
+  if (playlist.type === 'smart') {
+    const { view, library } = playlist
+    if (!view || !parseLibraryBrowseView(library, view).success)
+      return (
+        <LibraryPlaylistPlaceholderView
+          playlist={playlist}
+          failed
+          retry={retry}
+        />
+      )
+    return (
+      <article className="dtl-detail">
+        {stale && <CreatorDetailState stale retry={retry} subject="playlist" />}
+        <LibraryPlaylistHeader playlist={playlist} onDeleted={onDeleted} />
+        <div className="dtl-main">
+          <Suspense fallback={<Skeleton />}>
+            <SmartPlaylistResults
+              key={playlist.id}
+              library={library}
+              view={view}
+            />
+          </Suspense>
+        </div>
+      </article>
+    )
+  }
   return (
     <article className="dtl-detail">
       {stale && <CreatorDetailState stale retry={retry} subject="playlist" />}
@@ -466,11 +500,16 @@ function LibraryPlaylistDetailHeader({
 }: {
   playlist: Pick<
     LibraryPlaylistPlaceholder,
-    'name' | 'library' | 'entryCount' | 'updatedAt'
+    'type' | 'name' | 'library' | 'entryCount' | 'updatedAt' | 'view'
   >
   play?: ReactNode
   actions?: ReactNode
 }) {
+  const smart = playlist.type === 'smart'
+  const description = useSavedViewDescription(
+    playlist.library,
+    smart ? playlist.view : null,
+  )
   return (
     <DetailHeader
       art={
@@ -479,8 +518,9 @@ function LibraryPlaylistDetailHeader({
           fallback={<ListMusic className="ds-i" aria-hidden="true" />}
         />
       }
-      kind="Playlist"
+      kind={smart ? 'Smart playlist' : 'Playlist'}
       title={playlist.name}
+      by={description}
       facts={libraryPlaylistFacts(playlist)}
       play={play}
       actions={actions}
@@ -499,27 +539,40 @@ function LibraryPlaylistHeader({
   const anchor = useRef<HTMLElement | null>(null)
   const [renaming, setRenaming] = useState(false)
   const library = playableLibrary(playlist.library)
+  const view = playlist.type === 'smart' ? playlist.view : null
   return (
     <>
       <LibraryPlaylistDetailHeader
         playlist={playlist}
         play={
-          library && (
+          library &&
+          (view ? (
+            <SmartPlaylistPlayButton
+              playlist={playlist}
+              library={library}
+              view={view}
+              compact={false}
+            />
+          ) : (
             <LibraryPlaylistPlayButton
               playlist={playlist}
               library={library}
               compact={false}
             />
-          )
+          ))
         }
         actions={
           <>
             <Button asChild size="md">
               <Link
-                href={libraryPlaylistFilterHref(playlist.library, playlist.id)}
+                href={
+                  view
+                    ? smartPlaylistHref(playlist.library, playlist.id, view)
+                    : libraryPlaylistFilterHref(playlist.library, playlist.id)
+                }
                 prefetch={false}
               >
-                {filterItemsLabel(playlist.library)}
+                {view ? 'Open in Browse' : filterItemsLabel(playlist.library)}
               </Link>
             </Button>
             <PlaylistLocation
@@ -540,7 +593,7 @@ function LibraryPlaylistHeader({
                   },
                 },
                 {
-                  label: 'Delete playlist',
+                  label: view ? 'Delete smart playlist' : 'Delete playlist',
                   icon: icon.delete,
                   onSelect: () => void actions.remove(playlist, onDeleted),
                 },

@@ -3,6 +3,7 @@
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import { Search, Sparkles } from 'lucide-react'
 import { FilterIndicator } from './filter-affordance'
+import { useDetailInspector } from './detail-inspector-context'
 import type { BrowseFilter } from '@repo/schemas/browse'
 import { detailPageHref, type DetailTarget } from '@/utils/detail-inspector'
 import type { BrowseFilterHref } from '@/utils/browse-items'
@@ -26,7 +27,6 @@ export type BrowseFilterAutocompleteProps = {
   titleFilter?: (item: TitleSuggestion) => FilterSuggestion | undefined
   /** The library's smart playlists, offered when they can be opened (PL-44). */
   smartPlaylists?: SmartPlaylistSuggestion[]
-  onOpenSmartPlaylist?: (playlist: SmartPlaylistSuggestion) => void
   itemKind?: DetailTarget['kind']
   itemHref?: (id: string) => string | undefined
   titlesLoading: boolean
@@ -89,8 +89,8 @@ function suggestionLabel(suggestion: BrowseSuggestion) {
 }
 
 /**
- * Choosing a suggestion: a title opens its item and a smart playlist its
- * view, and both close the menu; a filter, a playlist's included, is added
+ * Titles and smart playlists open details and close the menu.
+ * A filter, a playlist's included, is added
  * and the menu stays open.
  */
 export function chooseSuggestion(
@@ -130,7 +130,6 @@ export default function BrowseFilterAutocomplete({
   items,
   titleFilter,
   smartPlaylists = [],
-  onOpenSmartPlaylist,
   itemKind,
   itemHref,
   titlesLoading,
@@ -155,13 +154,14 @@ export default function BrowseFilterAutocomplete({
   onOpen,
 }: BrowseFilterAutocompleteProps) {
   const id = useId()
+  const inspector = useDetailInspector()
   const [open, setOpen] = useState(false)
   const [activeKey, setActiveKey] = useState<string | null>(null)
   const suggestions = browseSuggestions(
     options,
     items,
     value,
-    onOpenSmartPlaylist ? smartPlaylists : [],
+    inspector ? smartPlaylists : [],
     titleFilter,
   )
   const menuOptions = autocompleteOptions(
@@ -199,7 +199,10 @@ export default function BrowseFilterAutocomplete({
         : undefined
     if (suggestion.kind === 'smart')
       return workspaceTabLinkProps(
-        suggestion.playlist.href,
+        detailPageHref({
+          kind: 'library-playlist',
+          id: suggestion.playlist.id,
+        }),
         suggestion.playlist.name,
       )
     const href = itemHref?.(suggestion.item.id)
@@ -214,7 +217,10 @@ export default function BrowseFilterAutocomplete({
     const trigger = document.getElementById(`${id}-input`) ?? undefined
     const result = chooseSuggestion(option, {
       openItem: (itemId) => onOpenItem(itemId, trigger),
-      openSmartPlaylist: (playlist) => onOpenSmartPlaylist?.(playlist),
+      openSmartPlaylist: (playlist) => {
+        inspector?.open({ kind: 'library-playlist', id: playlist.id }, trigger)
+        onValueChange('')
+      },
       addFilter: onAddFilter,
     })
     if (result === 'close') setOpen(false)

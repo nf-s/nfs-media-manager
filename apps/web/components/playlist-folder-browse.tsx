@@ -2,7 +2,6 @@
 
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { useQueryClient } from '@tanstack/react-query'
 import { Folder, ListMusic, Sparkles } from 'lucide-react'
 import {
   PLAYLIST_FOLDER_FILTER_FIELD,
@@ -15,15 +14,12 @@ import { Notice } from '@repo/ui/components/ds/feedback'
 import type { PillMode } from '@repo/ui/components/ds/pill'
 import { formatItemCount } from '@repo/ui/lib/format'
 import {
-  libraryPlaylistOptions,
   libraryItemCount,
   playlistLibraryForView,
-  smartPlaylistHref,
 } from '@/utils/library-playlists'
 import { detailPageHref } from '@/utils/detail-inspector'
 import { useDetailInspector } from './detail-inspector-context'
 import { useLibraryView } from './media-scope'
-import { useConfig } from './providers'
 import { ReadButton } from './read-button'
 import { FilterPanelSection } from './browse-filter-panel'
 import { BrowseFilterPill } from './browse-controls'
@@ -73,35 +69,18 @@ function FolderEvidence({
   name: string
   close: () => void
 }) {
-  const { apiBaseUrl } = useConfig()
-  const client = useQueryClient()
   const router = useRouter()
   const inspector = useDetailInspector()
   const query = usePlaylistFolderEvidence(library, folderId)
-  const [failed, setFailed] = useState<string>()
   const data = query.data
-  async function open(
+  function open(
     row: PlaylistFolderEvidence['playlists'][number],
     trigger: HTMLButtonElement,
   ) {
-    if (row.type === 'smart') {
-      try {
-        const playlist = await client.fetchQuery(
-          libraryPlaylistOptions(apiBaseUrl, row.playlistId),
-        )
-        if (playlist.view) {
-          close()
-          router.push(smartPlaylistHref(library, row.playlistId, playlist.view))
-        }
-      } catch {
-        setFailed(row.name)
-      }
-    } else {
-      const kind = row.origin === 'library' ? 'library-playlist' : 'playlist'
-      close()
-      if (inspector) inspector.open({ kind, id: row.playlistId }, trigger)
-      else router.push(detailPageHref({ kind, id: row.playlistId }))
-    }
+    const kind = row.origin === 'library' ? 'library-playlist' : 'playlist'
+    close()
+    if (inspector) inspector.open({ kind, id: row.playlistId }, trigger)
+    else router.push(detailPageHref({ kind, id: row.playlistId }))
   }
   return (
     <BrowseSelectionDialog title={name} onClose={close}>
@@ -131,11 +110,6 @@ function FolderEvidence({
             })}{' '}
             removed. {libraryItemCount(library, data.itemCount)} total.
           </p>
-          {failed && (
-            <Notice tone="danger">
-              Could not open “{failed}”. Select it to try again.
-            </Notice>
-          )}
           <PlaylistHierarchy
             library={library}
             rootId={folderId}
@@ -144,7 +118,7 @@ function FolderEvidence({
               <button
                 className="ds-menu-item"
                 type="button"
-                onClick={(event) => void open(row, event.currentTarget)}
+                onClick={(event) => open(row, event.currentTarget)}
               >
                 {row.type === 'smart' ? (
                   <Sparkles className="ds-i" aria-hidden />

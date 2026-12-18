@@ -19,10 +19,7 @@ import type {
 import { fetchApiData } from '@/utils/api'
 import { detailPageHref, type DetailTarget } from '@/utils/detail-inspector'
 import { scopedHref, type Library } from '@/utils/media-scope'
-import {
-  smartPlaylistHref,
-  listsImportedPlaylists,
-} from '@/utils/library-playlists'
+import { listsImportedPlaylists } from '@/utils/library-playlists'
 import type { AiSearchTarget } from '@/utils/ai-search'
 import type { usePlaylistDirectoryFilters } from './playlist-directory-filters'
 import { playlistTypeLabel } from './playlist-directory-cells'
@@ -187,9 +184,7 @@ export function PlaylistDirectorySearch({
     directory.update({ filters: JSON.stringify([...filters, filter]) })
   }
   function href(row: PlaylistSummary) {
-    return row.type === 'smart'
-      ? smartPlaylistHref(library, row.id, row.view ?? {})
-      : detailPageHref(playlistDestination(row, library))
+    return detailPageHref(playlistDestination(row, library))
   }
   return (
     <AiSearch
@@ -283,7 +278,7 @@ export function PlaylistDirectorySearch({
           }
           const row = rows.find((item) => item.id === id)
           if (!row) return
-          if (row.type === 'smart' || !inspector) router.push(href(row))
+          if (!inspector) router.push(href(row))
           else inspector.open(playlistDestination(row, library), trigger)
         },
       }}

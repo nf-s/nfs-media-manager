@@ -92,8 +92,6 @@ const lateTitles: SmartPlaylistSuggestion = {
   id: 'smart-late',
   name: 'Late Titles',
   label: 'Smart playlist: Late Titles',
-  view: { q: 'late', sortBy: 'title', direction: 'asc' },
-  href: '/tracks?q=late&sortBy=title&direction=asc&smartPlaylist=smart-late',
 }
 const lateShift: BrowseSuggestion = {
   kind: 'filter',
@@ -118,7 +116,7 @@ function choose(suggestion: BrowseSuggestion) {
   return { result, opened, added, items }
 }
 
-test('PL-44: choosing a smart playlist opens its view and closes the menu', () => {
+test('PL-44: choosing a smart playlist opens its details and closes the menu', () => {
   const smart: BrowseSuggestion = { kind: 'smart', playlist: lateTitles }
   assert.deepEqual(choose(smart), {
     result: 'close',

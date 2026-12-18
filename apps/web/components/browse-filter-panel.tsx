@@ -23,6 +23,11 @@ import { ActionMenu } from './action-menu'
 import { ResultLineSlot } from './result-line'
 
 const FilterPanelVisibility = createContext(true)
+const FilterPanelClose = createContext<(() => void) | undefined>(undefined)
+
+export function useCloseFilterPanel() {
+  return useContext(FilterPanelClose)
+}
 
 export function useFilterPanelVisible() {
   return useContext(FilterPanelVisibility)
@@ -161,7 +166,9 @@ export function FilterDialog({
         </div>
         <div className={bodyClassName}>
           <FilterPanelVisibility.Provider value={open}>
-            {children}
+            <FilterPanelClose.Provider value={onClose}>
+              {children}
+            </FilterPanelClose.Provider>
           </FilterPanelVisibility.Provider>
         </div>
         {open && <ResultLineSlot place="panel" />}

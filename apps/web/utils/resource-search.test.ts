@@ -283,7 +283,7 @@ test('each kind opens where its own list opens it', () => {
     target: { kind: 'playlist', id: 'smart-1' },
   })
   assert.deepEqual(searchResultDestination(smart), {
-    href: '/albums?sortBy=dateAdded&smartPlaylist=smart-1',
+    target: { kind: 'library-playlist', id: 'smart-1' },
   })
   assert.equal(searchResultArtwork(collection), 'album')
   assert.equal(searchResultArtwork(channel), 'person')

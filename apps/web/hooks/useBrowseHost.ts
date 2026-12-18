@@ -17,6 +17,8 @@ import {
   embeddedBrowseHref,
   embeddedLayout,
   embeddedLayoutKey,
+  embeddedPlaylistEdits,
+  embeddedPlaylistParams,
   withEmbeddedLayout,
   type EmbeddedBrowse,
 } from '@/utils/embedded-browse'
@@ -132,7 +134,7 @@ function saveLayout(key: string, layout: string) {
  */
 export function useEmbeddedBrowse(
   collection: string,
-  { scope, storage, mediaType, sort, outsideParent }: EmbeddedBrowse,
+  { scope, storage, mediaType, sort, outsideParent, playlist }: EmbeddedBrowse,
   defaultView: BrowseView,
 ): BrowseHost {
   const view = useDetailView()
@@ -152,7 +154,13 @@ export function useEmbeddedBrowse(
     const value = view.params.get(key)
     if (value !== null) settings.set(key, value)
   }
-  const params = withEmbeddedLayout(settings, savedLayout, sort)
+  function withLayout(settings: URLSearchParams) {
+    const layout = withEmbeddedLayout(settings, savedLayout, sort)
+    return playlist
+      ? embeddedPlaylistParams(playlist, layout, view.params)
+      : layout
+  }
+  const params = withLayout(settings)
   if (outsideParent && !params.has('libraryScope'))
     params.set('libraryScope', 'all')
   params.set('view', parseBrowseView(params.get('view'), savedView))
@@ -167,7 +175,7 @@ export function useEmbeddedBrowse(
         density: view.params.get('density'),
       }
       // The layout in effect joins the URL, so a change to part of it holds.
-      const next = withEmbeddedLayout(view.params, savedLayout, sort)
+      const next = withLayout(view.params)
       apply(next)
       next.delete('page')
       const nextView = next.get('view')
@@ -179,9 +187,12 @@ export function useEmbeddedBrowse(
       if (nextDensity && nextDensity !== previous.density)
         saveDensity(nextDensity)
       saveLayout(layoutKey, embeddedLayout(next))
-      view.replace(next)
+      view.replace(playlist ? embeddedPlaylistEdits(playlist.view, next) : next)
     },
     storage,
-    browseHref: embeddedBrowseHref(collection, scope, params),
+    // The playlist header links to the saved view, even after local edits.
+    browseHref: playlist
+      ? undefined
+      : embeddedBrowseHref(collection, scope, params),
   }
 }

@@ -918,6 +918,10 @@ test('an open smart playlist follows the shared Browse query', async ({
     .getByRole('option')
     .filter({ hasText: name })
     .click()
+  const panel = page.getByRole('complementary', { name: 'Playlist details' })
+  await expect(panel.getByRole('heading', { name, exact: true })).toBeVisible()
+  expect(new URL(page.url()).searchParams.has('smartPlaylist')).toBe(false)
+  await panel.getByRole('link', { name: 'Open in Browse' }).click()
   await expect(page).toHaveURL((url) => url.searchParams.has('smartPlaylist'))
   const params = new URL(page.url()).searchParams
   const smartId = params.get('smartPlaylist')

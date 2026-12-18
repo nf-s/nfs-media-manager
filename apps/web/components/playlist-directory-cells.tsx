@@ -166,7 +166,21 @@ export function SavedViewCell({
   row: PlaylistSummary
   library: LibraryPlaylistLibrary
 }) {
-  const view = row.type === 'smart' ? row.view : null
+  const text = useSavedViewDescription(
+    library,
+    row.type === 'smart' ? row.view : null,
+  )
+  return text ? (
+    <SecondaryCell text={text}>{text}</SecondaryCell>
+  ) : (
+    <EmptyValue />
+  )
+}
+
+export function useSavedViewDescription(
+  library: LibraryPlaylistLibrary,
+  view: LibraryPlaylistView | null | undefined,
+) {
   const playlistName = useLibraryPlaylistNames(
     view ? viewPlaylistIds(library, view) : [],
   )
@@ -179,8 +193,8 @@ export function SavedViewCell({
     ),
   )
   const folders = usePlaylistFolders(library, usesFolders).data
-  if (!view) return <EmptyValue />
-  const text = describeSavedView({
+  if (!view) return null
+  return describeSavedView({
     library,
     view,
     playlistName,
@@ -189,7 +203,6 @@ export function SavedViewCell({
         ? playlistFolderPath(folders, id)
         : null,
   })
-  return <SecondaryCell text={text}>{text}</SecondaryCell>
 }
 
 /**
@@ -200,11 +213,13 @@ export function SmartPlaylistPlayButton({
   playlist,
   library,
   view,
+  compact = true,
   more,
 }: {
   playlist: Pick<PlaylistSummary, 'id' | 'name'>
   library: 'albums' | 'tracks'
   view: LibraryPlaylistView
+  compact?: boolean
   more?: ReactNode
 }) {
   const { apiBaseUrl } = useConfig()
@@ -212,6 +227,7 @@ export function SmartPlaylistPlayButton({
   return (
     <SourcePlayButton
       title={playlist.name}
+      compact={compact}
       more={more}
       feedbackKey={`smart-playlist:${playlist.id}`}
       emptyReason={`No ${libraryPlaylistNouns[library].other}.`}

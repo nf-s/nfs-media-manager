@@ -872,7 +872,7 @@ function ExploreFilterSections({
   )
 }
 
-function TrackBrowse({
+export function TrackBrowse({
   host,
   scope,
   artist,
@@ -899,7 +899,7 @@ function TrackBrowse({
       searchParams.get('libraryScope') ?? 'all',
     )
   const libraryScope = readLibraryScope(libraryScopeParams, 'track')
-  const eligibleOnly = !embedded && searchParams.get('eligibleOnly') === 'true'
+  const eligibleOnly = searchParams.get('eligibleOnly') === 'true'
   const catalogParams = {
     ...libraryScopeQuery(libraryScope),
     ...(eligibleOnly ? { eligibleOnly: 'true' } : {}),
@@ -936,7 +936,7 @@ function TrackBrowse({
   )
   const ranges = rangesResult.success ? rangesResult.data : []
   const limitResult = TrackQuerySchema.shape.limitResults.safeParse(
-    (recommendations && searchParams.get('limitResults')) || undefined,
+    searchParams.get('limitResults') || undefined,
   )
   const limitResults = limitResult.success ? limitResult.data : undefined
   const multipleMatches = Boolean(
@@ -1080,8 +1080,9 @@ function TrackBrowse({
       : undefined
   const queryKey = JSON.stringify({
     ...(recommendations
-      ? { similarTo: recommendations.seedId, limitResults, multipleMatches }
+      ? { similarTo: recommendations.seedId, multipleMatches }
       : {}),
+    limitResults,
     ...(explore ? { exploreProviders, multipleSources } : {}),
     ...catalogParams,
     q,
@@ -1162,10 +1163,10 @@ function TrackBrowse({
       q: null,
       filters: null,
       ranges: null,
+      limitResults: null,
       ...(savedSimilar ? { [similarToParam]: null } : {}),
       ...(recommendations
         ? {
-            limitResults: null,
             multipleMatches: null,
             similarSources: null,
             multipleSources: null,
@@ -1272,6 +1273,8 @@ function TrackBrowse({
     ...creator,
   })
   if (groupRecordings) params.set('groupRecordings', 'true')
+  if (limitResults && !recommendations)
+    params.set('limitResults', String(limitResults))
   if (tagLevelsParam) params.set('tagLevels', tagLevelsParam)
   if (listening) params.set('listening', JSON.stringify(listening))
   if (requestedListeningPeriod)

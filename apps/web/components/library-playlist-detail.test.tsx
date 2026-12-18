@@ -316,6 +316,43 @@ test('the header has the kind, the name, its facts and the Filter action', () =>
   }
 })
 
+test('smart playlist details show the saved query and Open in Browse without manual entries', (t) => {
+  for (const [library] of libraries) {
+    const detail = playlist(library, 0)
+    const client = new QueryClient()
+    t.after(() => client.clear())
+    client.setQueryData(libraryPlaylistKey(detail.id), {
+      ...detail,
+      type: 'smart',
+      entryCount: null,
+      view: { q: 'night' },
+    })
+    const html = renderView(client, detail.id)
+    assert.match(html, />Smart playlist</)
+    assert.match(html, /Search: “night”/)
+    assert.match(
+      html,
+      new RegExp(
+        `href="/${library}\\?q=night&amp;smartPlaylist=${detail.id}"[^>]*>Open in Browse`,
+      ),
+    )
+    assert.match(html, /Delete smart playlist/)
+    assert.doesNotMatch(
+      html,
+      /Empty playlist|Remove repeats|>Coverage<|>Explore<|>Listening<|Remove from this playlist/,
+    )
+    assert.equal(
+      html.includes('>Play<'),
+      library === 'tracks' || library === 'albums',
+    )
+    assert.equal(
+      client.getQueriesData({ queryKey: libraryPlaylistEntriesKey(detail.id) })
+        .length,
+      0,
+    )
+  }
+})
+
 test('Explore is a playlist tab even for libraries where reading lists is refused', () => {
   for (const [library] of libraries)
     assert.match(render(library), /role="tab"[^>]*>Explore</)

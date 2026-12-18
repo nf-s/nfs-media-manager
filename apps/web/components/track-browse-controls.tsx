@@ -199,12 +199,6 @@ export function TrackBrowseSearch({
                   uncounted: true,
                 }),
         smartPlaylists: playlistSuggestions.smartPlaylists,
-        onOpenSmartPlaylist: smart
-          ? (playlist) => {
-              smart.choose(playlist)
-              setDraft('')
-            }
-          : undefined,
         titlesLoading,
         suggestionsFromLastRefresh: facets.fromLastRefresh,
         titlesError:

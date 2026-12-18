@@ -50,7 +50,6 @@ import {
 import { fitDetailList } from '@/utils/detail-list-space'
 
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
 import {
   useEffect,
   useLayoutEffect,
@@ -255,7 +254,6 @@ import {
   matchingSubject,
   playlistLibraryForView,
   selectionSubject,
-  smartPlaylistHref,
   suggestedPlaylistName,
 } from '@/utils/library-playlists'
 
@@ -542,7 +540,7 @@ export function EmbeddedMediaBrowser({
   outsideParent?: boolean
   /** Names the list's view, layout and column widths in browser storage. */
   storage: string
-  sort: EmbeddedBrowse['sort']
+  sort: NonNullable<EmbeddedBrowse['sort']>
   /** Controls of the detail that choose the scope, such as a person's role. */
   filterPanel?: { controls: ReactNode; count: number }
   countActions?: ReactNode
@@ -565,7 +563,7 @@ export function EmbeddedMediaBrowser({
   )
 }
 
-function MediaBrowse({
+export function MediaBrowse({
   mediaType,
   host,
   scope,
@@ -590,14 +588,13 @@ function MediaBrowse({
       : { one: 'film', other: 'films' }
   const { apiBaseUrl } = useConfig()
   const playback = usePlayback()
-  const router = useRouter()
   const { embedded } = host
   const searchParams = host.params
   const pageHref = host.pageHref ?? `/${collection}`
   const ranked = !ratings || ratings.report === 'ranking'
   const minimumWidth = ratings ? ratingsMinColumnWidth : minColumnWidth
   const libraryScope = readLibraryScope(searchParams)
-  const eligibleOnly = !embedded && searchParams.get('eligibleOnly') === 'true'
+  const eligibleOnly = searchParams.get('eligibleOnly') === 'true'
   const catalogParams = {
     ...libraryScopeQuery(libraryScope),
     ...(eligibleOnly ? { eligibleOnly: 'true' } : {}),
@@ -660,9 +657,9 @@ function MediaBrowse({
   const ratingsQueryConfig = ratings
     ? ratings.queryConfig(sortBy)
     : embedded
-      ? undefined
+      ? (searchParams.get('ratings') ?? undefined)
       : browseRatingsConfig(searchParams.get('ratings'))
-  const ratingRanges = embedded ? [] : ratingRangePills(searchParams)
+  const ratingRanges = ratingRangePills(searchParams)
   const direction = searchParams.get('direction') === 'asc' ? 'asc' : 'desc'
   const view = parseBrowseView(
     searchParams.get('view'),
@@ -1664,22 +1661,6 @@ function MediaBrowse({
                 items: titleItems,
                 itemKind: mediaType,
                 smartPlaylists: playlistSuggestions.smartPlaylists,
-                onOpenSmartPlaylist: smart
-                  ? (playlist) => {
-                      if (playlist.view.ratings && !ratings) {
-                        router.push(
-                          smartPlaylistHref(
-                            smart.library,
-                            playlist.id,
-                            playlist.view,
-                          ),
-                        )
-                        return
-                      }
-                      smart.choose(playlist)
-                      setDraft('')
-                    }
-                  : undefined,
                 titlesLoading,
                 titlesError:
                   facets.isError ||

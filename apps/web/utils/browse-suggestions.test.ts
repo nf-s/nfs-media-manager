@@ -326,7 +326,7 @@ const lateShiftView = {
   sortBy: 'title',
   direction: 'asc' as const,
 }
-const playlists = libraryPlaylistSuggestions('tracks', [
+const playlists = libraryPlaylistSuggestions([
   {
     id: 'pl-late',
     type: 'playlist',
@@ -350,7 +350,7 @@ const playlists = libraryPlaylistSuggestions('tracks', [
   },
 ])
 
-test('PL-44: library playlists become playlist filters and smart playlists open their view', () => {
+test('PL-44: library playlists become filters and smart playlist suggestions identify a detail', () => {
   assert.deepEqual(playlists.options, [
     {
       field: 'libraryPlaylist',
@@ -372,8 +372,6 @@ test('PL-44: library playlists become playlist filters and smart playlists open 
       id: 'smart-late',
       name: 'Late Titles',
       label: 'Smart playlist: Late Titles',
-      view: lateShiftView,
-      href: '/tracks?q=late&sortBy=title&direction=asc&smartPlaylist=smart-late',
     },
   ])
 })
@@ -426,7 +424,7 @@ test('PL-44: playlists rank by name, with the field words as a prefix, beside th
 })
 
 test('PL-44: an exact smart playlist name ranks before a broader filter of the same name', () => {
-  const smart = libraryPlaylistSuggestions('albums', [
+  const smart = libraryPlaylistSuggestions([
     {
       id: 'smart-ambient',
       type: 'smart',

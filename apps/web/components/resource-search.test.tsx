@@ -635,7 +635,7 @@ test('playlist search and Recently opened show the same nested folders', () => {
   }
 })
 
-test('Recently played from shows the current folder path without changing a smart playlist link', () => {
+test('Recently played from opens smart playlist details and keeps its Browse action and folder path', () => {
   const client = newClient()
   client.setQueryData(['library-playlists', 'folders', 'albums'], {
     folders: [
@@ -666,10 +666,8 @@ test('Recently played from shows the current folder path without changing a smar
       '',
       client,
     )
-    assert.match(
-      markup,
-      /href="\/albums\?smartPlaylist=weekly"[^>]*>Sunday<\/a>/,
-    )
+    assert.match(markup, /href="\/playlists\/library\/weekly"[^>]*>Sunday<\/a>/)
+    assert.match(markup, /href="\/albums\?smartPlaylist=weekly"/)
     assert.match(markup, /Archive \/ Weekend/)
     assert.doesNotMatch(
       wrap(<views.RecentSourceRow entry={entry} removed />, '', client),

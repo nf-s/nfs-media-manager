@@ -245,7 +245,7 @@ export function EmbeddedSubscriptionBrowser({
   outsideParent?: boolean
   /** Names the list's view and column widths in browser storage. */
   storage: string
-  sort: EmbeddedBrowse['sort']
+  sort: NonNullable<EmbeddedBrowse['sort']>
 }) {
   const page = subscriptionLibraryPages[library]
   const host = useEmbeddedBrowse(
@@ -263,7 +263,7 @@ export function EmbeddedSubscriptionBrowser({
   return <SubscriptionBrowse host={host} library={library} scope={sourceId} />
 }
 
-function SubscriptionBrowse({
+export function SubscriptionBrowse({
   host,
   library,
   scope,
@@ -307,9 +307,7 @@ function SubscriptionBrowse({
   const sourceFilter = scope ? undefined : sourceId
   const libraryScope = readLibraryScope(searchParams)
   const eligibleOnly =
-    !embedded &&
-    library === 'mixes' &&
-    searchParams.get('eligibleOnly') === 'true'
+    library === 'mixes' && searchParams.get('eligibleOnly') === 'true'
   const catalogParams = {
     ...libraryScopeQuery(libraryScope),
     ...(eligibleOnly ? { eligibleOnly: 'true' } : {}),
@@ -766,12 +764,6 @@ function SubscriptionBrowse({
     items: titleItems,
     itemKind,
     smartPlaylists: playlistSuggestions.smartPlaylists,
-    onOpenSmartPlaylist: smart
-      ? (playlist) => {
-          smart.choose(playlist)
-          setDraft('')
-        }
-      : undefined,
     titlesLoading,
     titlesError:
       facets.isError ||

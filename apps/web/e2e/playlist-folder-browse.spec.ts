@@ -137,10 +137,14 @@ test('a parent folder opens distinct tracks from a playlist and a nested smart v
     await expect(dialog.getByText(normal, { exact: true })).toBeVisible()
     await expect(dialog.getByText(smart, { exact: true })).toBeVisible()
     await expect(dialog).toContainText('1 repeated entry removed')
-    await dialog
-      .getByRole('button', { name: 'Close', exact: true })
-      .last()
-      .click()
+    await dialog.getByText(smart, { exact: true }).click()
+    const panel = page.getByRole('complementary', { name: 'Playlist details' })
+    await expect(
+      panel.getByRole('heading', { name: smart, exact: true }),
+    ).toBeVisible()
+    await expect(panel.locator('tbody tr')).toHaveCount(2)
+    await panel.getByRole('button', { name: 'Close details' }).click()
+    await expect(rows).toHaveCount(3)
     await page.reload()
     await expect(rows).toHaveCount(3)
     await page

@@ -259,7 +259,7 @@ test('Type, Source, count and Saved view for each kind of row', () => {
   assert.match(smart, /title="Tag: Ambient · Added, newest first"/)
 })
 
-test('a library playlist opens in the inspector and a smart playlist opens Browse with its view', () => {
+test('library and smart playlist names open details and the smart menu still opens Browse', () => {
   const html = render(<PlaylistsWorkspace />, [
     playlistPage([importedRow, libraryRow('tracks'), smartRow('tracks')]),
   ])
@@ -272,6 +272,10 @@ test('a library playlist opens in the inspector and a smart playlist opens Brows
     /<a class="ds-cell-title" href="\/playlists\/library\/library-1"[^>]*>Late Shift<\/a>/,
   )
   const params = new URLSearchParams(smartView)
+  assert.match(
+    rowOf(html, 'Ambient, Newest First'),
+    /<a class="ds-cell-title" href="\/playlists\/library\/smart-1"[^>]*>Ambient, Newest First<\/a>/,
+  )
   params.set('smartPlaylist', 'smart-1')
   assert.ok(
     rowOf(html, 'Ambient, Newest First').includes(
@@ -484,6 +488,10 @@ test('Films, Subscriptions and Mixes list their own playlists with no import con
     const playlistCells = cellsOf(rowOf(html, 'Weekend shortlist'))
     assert.deepEqual(playlistCells.slice(2, 5), ['Playlist', 'Library', '6'])
     assert.match(rowOf(html, 'Saved search'), new RegExp(view))
+    assert.match(
+      rowOf(html, 'Saved search'),
+      new RegExp(`href="/playlists/library/${library}-smart"`),
+    )
     // No Play or Add to queue for libraries the app cannot play.
     assert.doesNotMatch(html, /aria-label="Play /)
     assert.match(
