@@ -1,5 +1,6 @@
 'use client'
 
+import { shouldAutoFocusText } from '@repo/ui/lib/focus'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useBackgroundPopover } from '@/hooks/use-background-dialog'
 import { createPortal } from 'react-dom'
@@ -42,7 +43,9 @@ export function DiscogsListImport({
   useEffect(() => setHost(document.body), [])
   useAnchoredPopover(anchor, panel, open)
   useEffect(() => {
-    if (open) field.current?.focus({ preventScroll: true })
+    if (!open) return
+    const target = shouldAutoFocusText() ? field.current : panel.current
+    target?.focus({ preventScroll: true })
   }, [open])
 
   function close() {
@@ -101,6 +104,7 @@ export function DiscogsListImport({
             ref={panel}
             popover="auto"
             role="dialog"
+            tabIndex={-1}
             aria-labelledby={headingId}
             className="ds-pop ds-pop-dialog"
             onToggle={(event) => setOpen(event.newState === 'open')}
@@ -127,7 +131,7 @@ export function DiscogsListImport({
                 if (input.success) submission.mutate(input.data)
                 else {
                   setInvalid(true)
-                  field.current?.focus()
+                  if (shouldAutoFocusText()) field.current?.focus()
                 }
               }}
             >

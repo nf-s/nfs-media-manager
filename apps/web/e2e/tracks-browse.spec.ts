@@ -771,6 +771,7 @@ test('Tracks Browse filters by a field, selects rows and keeps the filter on rel
 
 test('the bulk playlist picker finds a destination and adds the two selected tracks', async ({
   page,
+  isMobile,
 }) => {
   const name = `Bulk picker destination ${randomBytes(5).toString('hex')}`
   const lists = `${apiOrigin}/api/v1/library-playlists`
@@ -812,12 +813,19 @@ test('the bulk playlist picker finds a destination and adds the two selected tra
   const search = picker.getByRole('searchbox', {
     name: 'Find a playlist or folder',
   })
-  await expect(search).toBeFocused()
+  await expect(isMobile ? picker : search).toBeFocused()
+  if (isMobile) {
+    await search.tap()
+    await expect(search).toBeFocused()
+  }
   await search.fill(name)
   await picker.getByRole('button', { name: 'New playlist…' }).click()
   const create = page.getByRole('dialog', { name: 'New playlist', exact: true })
-  await expect(create.getByLabel('Name', { exact: true })).toHaveValue(name)
+  const field = create.getByLabel('Name', { exact: true })
+  await expect(field).toHaveValue(name)
+  await expect(isMobile ? create : field).toBeFocused()
   await create.getByRole('button', { name: 'Back', exact: true }).click()
+  await expect(isMobile ? picker : search).toBeFocused()
   const unrelated = picker.getByRole('button', { name: /Road Trip/ })
   await search.fill('road trip')
   await expect(unrelated).toBeVisible()

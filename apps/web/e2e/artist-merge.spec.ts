@@ -140,6 +140,11 @@ test('a shadow artist merges only after review and both inspector links keep the
     await more.click()
     await page.getByRole('menuitem', { name: 'Merge with…' }).click()
     await expect(search).toHaveValue(name)
+    await expect(
+      isMobile
+        ? picker.getByRole('button', { name: 'Close', exact: true })
+        : search,
+    ).toBeFocused()
   }
 
   await openPicker()

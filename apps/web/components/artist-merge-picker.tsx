@@ -1,5 +1,6 @@
 'use client'
 
+import { restoreFocus, shouldAutoFocusText } from '@repo/ui/lib/focus'
 import { ReadButton } from '@/components/read-button'
 import { useDeferredValue, useEffect, useId, useRef, useState } from 'react'
 import { useInfiniteQuery } from '@tanstack/react-query'
@@ -73,12 +74,13 @@ export function ArtistMergePicker({
     const element = dialog.current
     const previous = document.activeElement
     if (!element?.open) element?.showModal()
-    input.current?.focus()
-    input.current?.select()
+    if (shouldAutoFocusText()) {
+      input.current?.focus()
+      input.current?.select()
+    }
     return () => {
       element?.close()
-      if (previous instanceof HTMLElement && previous.isConnected)
-        previous.focus({ preventScroll: true })
+      restoreFocus(previous)
     }
   }, [])
   const items =

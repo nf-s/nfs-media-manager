@@ -1,5 +1,6 @@
 'use client'
 
+import { shouldAutoFocusText } from '@repo/ui/lib/focus'
 import { ReadButton } from '@/components/read-button'
 import { useBackgroundDialog } from '@/hooks/use-background-dialog'
 import { JobStatusIndicator, closeReviewOnJobOpen } from './job-indicator'
@@ -234,7 +235,7 @@ export default function LastfmLinkPanel({
     backgroundPending ? '' : 'Saving scrobble link…',
   )
   useEffect(() => {
-    dialog.current?.querySelector('input')?.focus()
+    if (shouldAutoFocusText()) dialog.current?.querySelector('input')?.focus()
   }, [])
 
   async function link(albumId: string) {

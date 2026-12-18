@@ -1,5 +1,6 @@
 'use client'
 
+import { shouldAutoFocusText } from '@repo/ui/lib/focus'
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -292,6 +293,7 @@ export function PlaylistDirectoryFolderDialog({
           ? 'Remove folder'
           : 'Move'
   useEffect(() => {
+    if (!shouldAutoFocusText()) return
     nameInput.current?.focus({ preventScroll: true })
     nameInput.current?.select()
   }, [])

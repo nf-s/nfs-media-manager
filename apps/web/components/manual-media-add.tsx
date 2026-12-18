@@ -1,5 +1,6 @@
 'use client'
 
+import { shouldAutoFocusText } from '@repo/ui/lib/focus'
 import { ReadButton } from '@/components/read-button'
 import {
   useEffect,
@@ -685,7 +686,7 @@ export default function ManualMediaAdd({
   const [pending, setPending] = useState(false)
   useBackgroundDialog(dialog, pending, `Adding ${mediaType}…`)
   useEffect(() => {
-    dialog.current?.querySelector('input')?.focus()
+    if (shouldAutoFocusText()) dialog.current?.querySelector('input')?.focus()
   }, [])
   return (
     <dialog

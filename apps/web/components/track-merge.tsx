@@ -1,5 +1,6 @@
 'use client'
 
+import { shouldAutoFocusText } from '@repo/ui/lib/focus'
 import { ReadButton } from '@/components/read-button'
 import { useDeferredValue, useEffect, useId, useRef, useState } from 'react'
 import { useBackgroundDialog } from '@/hooks/use-background-dialog'
@@ -365,7 +366,7 @@ export function TrackMergePanel({
     correction ? 'Saving match…' : 'Merging…',
   )
   useEffect(() => {
-    dialog.current?.querySelector('input')?.focus()
+    if (shouldAutoFocusText()) dialog.current?.querySelector('input')?.focus()
   }, [])
   return (
     <dialog

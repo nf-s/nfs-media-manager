@@ -1,5 +1,6 @@
 'use client'
 
+import { shouldAutoFocusText } from '@repo/ui/lib/focus'
 import { useRouter, useSearchParams } from 'next/navigation'
 import {
   useDeferredValue,
@@ -508,6 +509,10 @@ export function ResourceSearch() {
   const params = useSearchParams()
   const page = readSearchPageState(params)
   const [draft, setDraft] = useState(page.q)
+  const searchField = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (shouldAutoFocusText()) searchField.current?.focus()
+  }, [])
   // The URL text this page last wrote; any other value came from Back or a link.
   const written = useRef(page.q)
   useEffect(() => {
@@ -781,7 +786,7 @@ export function ResourceSearch() {
                 placeholder="Search albums, tracks, artists, playlists, collections, films"
                 autoComplete="off"
                 spellCheck={false}
-                autoFocus
+                ref={searchField}
                 maxLength={searchTextLimit}
                 value={draft}
                 onChange={(event) => changeText(event.target.value)}

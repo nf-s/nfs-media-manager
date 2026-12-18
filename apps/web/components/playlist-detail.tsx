@@ -1,5 +1,6 @@
 'use client'
 
+import { shouldAutoFocusText } from '@repo/ui/lib/focus'
 import { ResultFeedbackScope, ResultSegmented } from './result-feedback'
 
 import { ReadButton } from '@/components/read-button'
@@ -1760,7 +1761,7 @@ function playlistStats(
 
 /**
  * A playlist's header: play pair, Spotify logo and More, with Playlist type
- * in More. `searchTracks` adds Filter tracks, which focuses the search of a
+ * in More. `searchTracks` adds Filter tracks, which reveals the search of a
  * public snapshot's own track list.
  */
 function PlaylistHeader({
@@ -1903,9 +1904,10 @@ export default function PlaylistDetailView({
   useEffect(() => {
     if (!focusSearch || tab !== 'overview') return
     const frame = requestAnimationFrame(() => {
-      article.current
-        ?.querySelector<HTMLInputElement>('.ds-toolbar input')
-        ?.focus()
+      const field =
+        article.current?.querySelector<HTMLInputElement>('.ds-toolbar input')
+      if (shouldAutoFocusText()) field?.focus()
+      else field?.scrollIntoView({ block: 'nearest' })
       setFocusSearch(false)
     })
     return () => cancelAnimationFrame(frame)

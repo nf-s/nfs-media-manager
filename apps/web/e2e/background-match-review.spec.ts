@@ -266,6 +266,7 @@ test('a match from saved results releases both dialogs and restores the exact co
 
 test('a failed album link keeps its draft while another scrobble is open', async ({
   page,
+  isMobile,
 }) => {
   const first = 'First scrobbled album'
   const second = 'Second scrobbled album'
@@ -323,7 +324,13 @@ test('a failed album link keeps its draft while another scrobble is open', async
   const original = page.getByRole('dialog', { name: first })
   const newer = page.getByRole('dialog', { name: second })
   await open(first)
-  await original.getByRole('searchbox').fill('Work in progress')
+  const search = original.getByRole('searchbox')
+  await expect(
+    isMobile
+      ? original.getByRole('button', { name: 'Close scrobble link' })
+      : search,
+  ).toBeFocused()
+  await search.fill('Work in progress')
   try {
     await original.getByRole('button', { name: 'Link', exact: true }).click()
     await expect(original).toBeHidden()
@@ -338,7 +345,8 @@ test('a failed album link keeps its draft while another scrobble is open', async
   await expect(newer).toBeVisible()
   await newer.getByRole('button', { name: 'Close scrobble link' }).click()
   await expect(original).toContainText('Fixture link failed')
-  await expect(original.getByRole('searchbox')).toHaveValue('Work in progress')
+  await expect(search).toHaveValue('Work in progress')
+  if (isMobile) await expect(search).not.toBeFocused()
   await page.keyboard.press('Escape')
   await expect(original).toBeHidden()
 })

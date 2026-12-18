@@ -4,8 +4,7 @@ const GridDensitySchema = z.enum(['compact', 'standard', 'roomy'])
 export type GridDensity = z.infer<typeof GridDensitySchema>
 export const gridDensities = GridDensitySchema.options
 
-/** The width at which the interface switches to its phone layout. */
-export const phoneMediaQuery = '(max-width: 700px)'
+export { phoneMediaQuery } from '@repo/ui/lib/focus'
 
 /** Every screen starts at Standard unless the URL or a saved choice sets the size. */
 export function parseGridDensity(

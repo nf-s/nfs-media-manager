@@ -1,5 +1,6 @@
 'use client'
 
+import { shouldAutoFocusText } from '@repo/ui/lib/focus'
 import {
   useEffect,
   useId,
@@ -220,6 +221,7 @@ export function PlaylistNamePopover({
       ref={panel}
       popover="auto"
       role="dialog"
+      tabIndex={-1}
       aria-labelledby={headingId}
       className="ds-pop ds-pop-dialog"
       data-sheet={sheet ? '' : undefined}
@@ -286,6 +288,10 @@ function NameContent({
     },
   })
   useEffect(() => {
+    if (!shouldAutoFocusText()) {
+      panel.current?.focus({ preventScroll: true })
+      return
+    }
     const field = panel.current?.querySelector<HTMLInputElement>('input')
     field?.focus({ preventScroll: true })
     field?.select()

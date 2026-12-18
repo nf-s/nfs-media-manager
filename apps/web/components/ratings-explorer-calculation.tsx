@@ -1,5 +1,6 @@
 'use client'
 
+import { restoreFocus } from '@repo/ui/lib/focus'
 import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { X } from 'lucide-react'
 import type {
@@ -125,8 +126,7 @@ export function RatingsCalculation({
     const previous = document.activeElement
     inspector.current?.focus({ preventScroll: true })
     return () => {
-      if (previous instanceof HTMLElement && previous.isConnected)
-        previous.focus({ preventScroll: true })
+      restoreFocus(previous)
     }
   }, [viewingSource])
   useEffect(() => {

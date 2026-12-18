@@ -1,5 +1,6 @@
 'use client'
 
+import { shouldAutoFocusText } from '@repo/ui/lib/focus'
 import Link from 'next/link'
 import { Fragment, useRef, useState, type ReactNode } from 'react'
 import { trackListSelection, type LocalTracks } from './track-merge-bar'
@@ -238,7 +239,8 @@ function sourceMenu(entry: RecentSource, removed: boolean) {
           .closest('.search-page')
           ?.querySelector<HTMLInputElement>('input[type="search"]')
       removeRecentSource(entry.key)
-      next?.focus()
+      if (!(next instanceof HTMLInputElement) || shouldAutoFocusText())
+        next?.focus()
     },
   }
   if (

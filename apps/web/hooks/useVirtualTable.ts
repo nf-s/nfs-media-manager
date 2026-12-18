@@ -12,11 +12,11 @@ import {
 } from 'react'
 import {
   mediaGridGeometry,
-  phoneMediaQuery,
   preserveGridScroll,
   type BrowseView,
   type GridDensity,
 } from '@/utils/media-grid'
+import { touchMediaQuery } from '@repo/ui/lib/focus'
 import { subscriptionGridGeometry } from '@/utils/subscriptions'
 import {
   browsePageSize,
@@ -38,11 +38,9 @@ import {
 export const tableRowHeight = 32
 export const tableHeaderHeight = 28
 
-const touchTableQuery = `${phoneMediaQuery}, (pointer: coarse)`
-
 function subscribeTouchTable(notify: () => void) {
   if (typeof window.matchMedia !== 'function') return () => {}
-  const media = window.matchMedia(touchTableQuery)
+  const media = window.matchMedia(touchMediaQuery)
   media.addEventListener('change', notify)
   return () => media.removeEventListener('change', notify)
 }
@@ -54,7 +52,7 @@ export function useEvidenceTableRows(hasEvidence: boolean) {
     () =>
       hasEvidence &&
       typeof window.matchMedia === 'function' &&
-      window.matchMedia(touchTableQuery).matches,
+      window.matchMedia(touchMediaQuery).matches,
     () => false,
   )
   return {

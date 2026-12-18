@@ -1,5 +1,6 @@
 'use client'
 
+import { restoreFocus } from '@repo/ui/lib/focus'
 import { usePathname, useSearchParams } from 'next/navigation'
 import {
   createContext,
@@ -127,8 +128,7 @@ export function DetailInspectorProvider({ children }: { children: ReactNode }) {
   const trigger = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
-    if (!hasRoot && trigger.current?.isConnected)
-      trigger.current.focus({ preventScroll: true })
+    if (!hasRoot) restoreFocus(trigger.current)
   }, [hasRoot])
 
   const navigation: Navigation = {

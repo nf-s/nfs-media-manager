@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test'
 
 test('imports a Discogs list on request and links to the job', async ({
   page,
+  isMobile,
 }) => {
   const listUrl = 'https://www.discogs.com/lists/Fixture-List/12345'
   const jobId = 'fixture-discogs-list-job'
@@ -50,11 +51,15 @@ test('imports a Discogs list on request and links to the job', async ({
     name: 'New playlist',
     exact: true,
   })
-  await expect(playlist.getByLabel('Name', { exact: true })).toBeFocused()
+  await expect(
+    isMobile ? playlist : playlist.getByLabel('Name', { exact: true }),
+  ).toBeFocused()
   await playlist.getByRole('button', { name: 'Cancel' }).click()
   // Reopen from the returned focus before the browser delivers a close event.
   await page.keyboard.press('Enter')
-  await expect(playlist.getByLabel('Name', { exact: true })).toBeFocused()
+  await expect(
+    isMobile ? playlist : playlist.getByLabel('Name', { exact: true }),
+  ).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(playlist).toBeHidden()
   await expect(create).toBeFocused()
@@ -66,10 +71,10 @@ test('imports a Discogs list on request and links to the job', async ({
   const dialog = page.getByRole('dialog', { name: 'Import Discogs list' })
   await expect(dialog).toBeInViewport({ ratio: 1 })
   const url = dialog.getByLabel('Discogs list URL')
-  await expect(url).toBeFocused()
+  await expect(isMobile ? dialog : url).toBeFocused()
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   await page.keyboard.press('Enter')
-  await expect(url).toBeFocused()
+  await expect(isMobile ? dialog : url).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
   await expect(trigger).toBeFocused()
@@ -81,6 +86,7 @@ test('imports a Discogs list on request and links to the job', async ({
   await expect(dialog.getByRole('alert')).toHaveText(
     'Enter a Discogs list URL.',
   )
+  if (isMobile) await expect(url).not.toBeFocused()
   expect(requests).toEqual([])
 
   await url.fill(listUrl)

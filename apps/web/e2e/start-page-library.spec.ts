@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 
 test('opens the library chosen while the Search page is starting', async ({
   page,
+  isMobile,
 }) => {
   let releaseScripts = () => {}
   const scripts = new Promise<void>((resolve) => {
@@ -27,9 +28,13 @@ test('opens the library chosen while the Search page is starting', async ({
     page.getByRole('combobox', { name: 'Search and filter library' }),
   ).toBeVisible()
   await library.selectOption('all')
-  await expect(
-    page.getByRole('searchbox', { name: 'Search everything' }),
-  ).toBeVisible()
+  const search = page.getByRole('searchbox', { name: 'Search everything' })
+  await expect(search).toBeVisible()
+  if (isMobile) {
+    await expect(search).not.toBeFocused()
+    await search.tap()
+  }
+  await expect(search).toBeFocused()
 })
 
 test('Search checks recent sources in one batch and opens a title without playing', async ({

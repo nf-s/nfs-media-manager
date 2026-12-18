@@ -10,6 +10,7 @@ import { apiOrigin, urlFilters, webOrigin } from './preview'
 
 test('a parent folder opens distinct tracks from a playlist and a nested smart view', async ({
   page,
+  isMobile,
 }, info) => {
   const label = `A mix ${info.project.name} ${Date.now()}`
   const child = `${label} child`
@@ -118,7 +119,9 @@ test('a parent folder opens distinct tracks from a playlist and a nested smart v
       )
       opener.click()
     })
-    await expect(field).toBeFocused()
+    await expect(
+      isMobile ? page.getByRole('dialog', { name: 'New playlist' }) : field,
+    ).toBeFocused()
     await expect(field).toHaveValue('')
     await field.press('Escape')
     await browse.click()

@@ -1,5 +1,6 @@
 'use client'
 
+import { restoreFocus } from '@repo/ui/lib/focus'
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { toast } from '@repo/ui/components/ui/sonner'
 
@@ -95,7 +96,7 @@ export function useBackgroundDialog(
           .closest('tr, .ds-row')
           ?.querySelector<HTMLElement>('a[data-workspace-href]')
           ?.focus({ preventScroll: true })
-      previous.focus({ preventScroll: true })
+      restoreFocus(previous)
     }
   }, [dialog, pending, enabled, focusOrigin])
 }

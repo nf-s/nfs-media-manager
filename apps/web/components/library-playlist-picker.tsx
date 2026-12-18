@@ -1,5 +1,6 @@
 'use client'
 
+import { shouldAutoFocusText } from '@repo/ui/lib/focus'
 import {
   createContext,
   useContext,
@@ -269,6 +270,7 @@ export function LibraryPlaylistPicker({
       ref={panel}
       popover="auto"
       role="dialog"
+      tabIndex={-1}
       aria-labelledby={headingId}
       className="ds-pop ds-pop-dialog"
       data-sheet={sheet ? '' : undefined}
@@ -787,11 +789,16 @@ function PickerContent({
   })
 
   const review = spotify?.control.review
-  // Focus moves into each step: its field, else its first button.
+  // Keep Escape inside the picker without opening a phone keyboard.
   useEffect(() => {
-    const target =
-      panel.current?.querySelector<HTMLInputElement>('input') ??
-      panel.current?.querySelector<HTMLButtonElement>('button:not([disabled])')
+    const field = panel.current?.querySelector('input')
+    const target = field
+      ? shouldAutoFocusText()
+        ? field
+        : panel.current
+      : panel.current?.querySelector<HTMLButtonElement>(
+          'button:not([disabled])',
+        )
     target?.focus({ preventScroll: true })
     if (step.kind === 'new' && target instanceof HTMLInputElement)
       target.select()

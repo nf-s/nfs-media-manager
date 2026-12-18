@@ -30,6 +30,8 @@
 
 ## Interaction
 
+- On phone-width or touch-first screens, including landscape, let the user tap or Tab into a text field. Opening a page, changing steps, restoring a failed form or closing a detail must not bring up the keyboard. Use `shouldAutoFocusText()` from `@repo/ui/lib/focus` before focusing or selecting text and `restoreFocus` for triggers that may be text fields. Keep focus inside a panel on its container (`tabIndex={-1}`) or Close button. Check [Add to playlist](../apps/web/e2e/tracks-browse.spec.ts) on mobile and desktop, including New playlist, Back and typing.
+
 - Dismiss a dialog or popover when the user submits a valid final action. Run the write in the background and show progress once, on the initiating control if it remains visible or in a nonblocking notification. Use `useBackgroundDialog` or `useBackgroundPopover`. Keep the submitted values, destination and selection. On failure restore the same form with the error and a way to correct it or retry. A late result must leave newer work intact.
 - Keep Close, Escape and outside dismissal available while loading, searching, previewing or checking an action. Only a critical step that requires immediate attention may block dismissal. Waiting for the network or a cache refresh never qualifies. Check with a held response, a failed write and a successful retry.
 - Lists scroll continuously, including in pickers and dialogs. Do not show page numbers or Previous and Next page controls. For trees, establish folder order and membership before requesting visible rows, so a request boundary cannot split or reorder a folder.

@@ -35,6 +35,7 @@ async function removeFolder(page: Page, id: string) {
 
 test('a slow folder save releases the page and restores the failed draft after a newer dialog', async ({
   page,
+  isMobile,
 }, info) => {
   const name = `Folder draft ${info.project.name} ${Date.now()}`
   await page.goto('/playlists?mediaType=album&view=table')
@@ -45,6 +46,9 @@ test('a slow folder save releases the page and restores the failed draft after a
   const release = await holdFirstWrite(page, path + '/folders')
   try {
     await trigger.click()
+    await expect(
+      isMobile ? dialog.getByRole('button', { name: 'Close' }) : input,
+    ).toBeFocused()
     await input.fill(name)
     await create.click()
     await expect(dialog).toBeHidden()
@@ -58,6 +62,7 @@ test('a slow folder save releases the page and restores the failed draft after a
     await expect(input).toHaveValue('Another draft')
     await page.keyboard.press('Escape')
     await expect(input).toHaveValue(name)
+    if (isMobile) await expect(input).not.toBeFocused()
     await expect(dialog).toContainText('Fixture save failed')
     const saved = page.waitForResponse(
       (r) =>
@@ -91,6 +96,7 @@ test('a slow folder save releases the page and restores the failed draft after a
 
 test('Add to playlist creates a subfolder under the selected parent without losing the playlist or items', async ({
   page,
+  isMobile,
 }, info) => {
   const name = `Playlist draft ${info.project.name} ${Date.now()}`
   const parent = name + ' parent'
@@ -144,6 +150,7 @@ test('Add to playlist creates a subfolder under the selected parent without losi
     release()
     await expect(folder).toContainText('Fixture save failed')
     await expect(label).toHaveValue(child)
+    if (isMobile) await expect(label).not.toBeFocused()
     await expect(folder.getByRole('radio', { name: parent })).toBeChecked()
     const saved = page.waitForResponse(
       (r) =>

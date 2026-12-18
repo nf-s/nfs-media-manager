@@ -1,5 +1,6 @@
 'use client'
 
+import { restoreFocus, shouldAutoFocusText } from '@repo/ui/lib/focus'
 import { ReadButton } from '@/components/read-button'
 import { useDeferredValue, useEffect, useId, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -127,11 +128,10 @@ function TrackMergeWithDialog({
     const element = dialog.current
     const previous = document.activeElement
     if (!element?.open) element?.showModal()
-    element?.querySelector('input')?.focus()
+    if (shouldAutoFocusText()) element?.querySelector('input')?.focus()
     return () => {
       element?.close()
-      if (previous instanceof HTMLElement && previous.isConnected)
-        previous.focus({ preventScroll: true })
+      restoreFocus(previous)
     }
   }, [])
   return (

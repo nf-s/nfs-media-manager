@@ -1,5 +1,6 @@
 'use client'
 
+import { restoreFocus } from '@repo/ui/lib/focus'
 import Link from 'next/link'
 import { MixDock } from './mix-dock'
 import { DockPopover } from './dock-popover'
@@ -1815,8 +1816,7 @@ function NowPlayingSheet({
     const previous = document.activeElement
     panel.current?.focus({ preventScroll: true })
     return () => {
-      if (previous instanceof HTMLElement && previous.isConnected)
-        previous.focus({ preventScroll: true })
+      restoreFocus(previous)
     }
   }, [])
   useEffect(() => {

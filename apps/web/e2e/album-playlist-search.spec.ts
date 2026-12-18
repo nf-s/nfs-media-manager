@@ -615,8 +615,9 @@ async function prepareTrackPlaylistMatch(
   })
   const dialog = page.getByRole('dialog', { name: 'Spotify track search' })
 
-  async function reviewMatch() {
+  async function reviewMatch(isMobile: boolean) {
     await expect(search).toBeVisible()
+    await expect(isMobile ? picker : search).toBeFocused()
     await expect(
       picker.getByText('This track has no Spotify recording to add.'),
     ).toBeVisible()
@@ -675,6 +676,7 @@ async function prepareTrackPlaylistMatch(
 
 test('a track with no eligible recording offers library playlists from both detail actions', async ({
   page,
+  isMobile,
 }) => {
   const match = await prepareTrackPlaylistMatch(page)
   const { track, dialog, reviewMatch } = match
@@ -685,7 +687,7 @@ test('a track with no eligible recording offers library playlists from both deta
     exact: true,
   })
   await headerButton.click()
-  await reviewMatch()
+  await reviewMatch(isMobile)
   await dialog
     .getByRole('button', { name: 'Close Spotify track search' })
     .click()
@@ -697,7 +699,7 @@ test('a track with no eligible recording offers library playlists from both deta
   await page
     .getByRole('menuitem', { name: 'Add to playlist…', exact: true })
     .click()
-  await reviewMatch()
+  await reviewMatch(isMobile)
   await dialog.getByRole('button', { name: 'Confirm Spotify match' }).click()
   await expect(dialog).toBeHidden()
   expect(match.matched).toBe(true)
@@ -785,7 +787,7 @@ for (const entry of ['More menu', 'single selection']) {
         .getByRole('button', { name: 'Retry', exact: true })
         .click()
     }
-    await reviewMatch()
+    await reviewMatch(isMobile)
     await dialog.getByRole('button', { name: 'Confirm Spotify match' }).click()
     await expect(dialog).toBeHidden()
     expect(match.matched).toBe(true)

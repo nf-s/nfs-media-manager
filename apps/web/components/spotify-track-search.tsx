@@ -1,5 +1,6 @@
 'use client'
 
+import { shouldAutoFocusText } from '@repo/ui/lib/focus'
 import { CheckedTrackActions } from './track-merge-bar'
 
 import { ReadButton } from '@/components/read-button'
@@ -1171,7 +1172,8 @@ export function SpotifyTrackSearchReview(
     onPendingChange?.(changingMatch)
   }, [changingMatch, onPendingChange])
   useEffect(() => {
-    if (searchMode === 'edit-query') searchInput.current?.focus()
+    if (searchMode === 'edit-query' && shouldAutoFocusText())
+      searchInput.current?.focus()
     else closeButton.current?.focus()
   }, [searchMode])
   const job = search.data?.job

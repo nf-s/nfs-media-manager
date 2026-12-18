@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { Check, Search } from 'lucide-react'
+import { phoneMediaQuery, shouldAutoFocusText } from '../../lib/focus'
 import { ButtonFeedbackLabel, type ButtonFeedback } from '../ui/button'
 
 export type SortOption<Key extends string> = { key: Key; label: string }
@@ -25,9 +26,6 @@ export function matchSortOptions<Key extends string>(
   })
   return ranked.sort((a, b) => a.rank - b.rank).map(({ option }) => option)
 }
-
-/** The width below which the field list is a sheet, as in the stylesheet. */
-const phone = '(max-width: 700px)'
 
 /**
  * Picks the field a list is sorted by. The button is the select's box at a
@@ -101,8 +99,7 @@ export function SearchSelect<Key extends string>({
     panel.current
       ?.querySelector('[aria-selected="true"]')
       ?.scrollIntoView({ block: 'center' })
-    if (!window.matchMedia(phone).matches)
-      input.current?.focus({ preventScroll: true })
+    if (shouldAutoFocusText()) input.current?.focus({ preventScroll: true })
   }, [open])
 
   useEffect(() => {
@@ -111,7 +108,7 @@ export function SearchSelect<Key extends string>({
       const button = trigger.current
       const box = panel.current
       if (!button || !box) return
-      if (window.matchMedia(phone).matches) {
+      if (window.matchMedia(phoneMediaQuery).matches) {
         box.style.left = ''
         box.style.top = ''
         return

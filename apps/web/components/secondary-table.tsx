@@ -1,5 +1,6 @@
 'use client'
 
+import { shouldAutoFocusText } from '@repo/ui/lib/focus'
 import { useResultAction } from './result-feedback'
 import {
   Fragment,
@@ -386,11 +387,12 @@ export function SecondaryHeaderFilter({
       trigger.current?.focus()
     }
     position()
-    panel.current
-      ?.querySelector<HTMLElement>(
-        'input:not(:disabled), button:not(:disabled), select:not(:disabled)',
-      )
-      ?.focus()
+    const target = shouldAutoFocusText()
+      ? panel.current?.querySelector<HTMLElement>(
+          'input:not(:disabled), button:not(:disabled), select:not(:disabled)',
+        )
+      : panel.current
+    target?.focus()
     const observer = new ResizeObserver(position)
     if (panel.current) observer.observe(panel.current)
     window.addEventListener('resize', position)
@@ -426,6 +428,7 @@ export function SecondaryHeaderFilter({
         popover="auto"
         role="dialog"
         aria-label={`Filter ${label}`}
+        tabIndex={-1}
         className="secondary-header-filter-popover"
         onToggle={(event) => {
           const next = event.newState === 'open'
