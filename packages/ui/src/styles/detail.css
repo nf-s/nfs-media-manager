@@ -201,14 +201,16 @@
 .dtl-browse-frame[data-panel-scroll] .dtl-browse-entries {
   overflow-y: hidden;
 }
-/* The selection bar stays at the foot of the view while its list runs below. */
+/* Active selections stay above the page result while the list scrolls. */
 .dtl-browse-frame > :is(.ds-selection-footer, .ds-selectbar),
 .dtl-browse-frame > [aria-busy] > .ds-selection-footer,
 :is(.dtl-browse-entries, .dtl-entries)
-  ~ :is(.ds-selection-footer, .ds-selectbar) {
+  ~ :is(.ds-selection-footer, .ds-selectbar),
+.dtl-detail .ds-section > .ds-selection-footer,
+.dtl-detail .ds-section > [aria-busy] > .ds-selection-footer {
   position: sticky;
   bottom: 0;
-  z-index: 3;
+  z-index: 5;
 }
 
 /* Smaller scroll areas inside detail sections */
@@ -376,19 +378,13 @@
 .dtl-back {
   justify-self: start;
 }
-/* Keep track actions reachable while a long detail table scrolls beneath them. */
-.dtl-detail .ds-section > .ds-selection-footer,
-.dtl-detail .ds-section > [aria-busy] > .ds-selection-footer {
-  position: sticky;
-  bottom: 0;
-  z-index: 3;
-}
-
-/* A standalone page's result line stays in view at the foot of the page. */
+/* The result line sits above pinned columns, table headers and detail tabs. */
 .dtl-page > .sec-selectbar {
   position: sticky;
   bottom: 0;
+  z-index: 4;
   min-width: 0;
+  border-radius: 0 0 var(--ds-r-lg) var(--ds-r-lg);
 }
 @media (max-width: 700px) {
   .dtl-page {
