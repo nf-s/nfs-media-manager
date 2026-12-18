@@ -83,10 +83,7 @@ import {
 } from './tag-hierarchy'
 import { inLibraryPlaylist } from './library-playlist-entries'
 import { playlistFolderFilterMembers } from './playlist-folder-members'
-import {
-  publicPlaylistBrowseRows,
-  savedPublicPlaylist,
-} from './public-playlist-browse'
+import { publicPlaylistBrowseRows } from './public-playlist-browse'
 import {
   ratingsBrowseMembership,
   ratingsBrowseResults,
@@ -542,9 +539,11 @@ export function matchesValue(
       union all select id from (${publicPlaylistBrowseRows(mediaType, sql`lower(p.name) = ${match}`)}) public_memberships
     ), false)`
   if (mediaType === 'track' && key === 'playlist')
-    return sql`(exists (select 1 from playlist_item pi join playlist p on p.id = pi.playlist_id
-      where pi.media_item_id = ${mediaItem.id} and p.kind = 'playlist' and lower(p.name) = ${match})
-      or coalesce(${mediaItem.id} in (select id from (${publicPlaylistBrowseRows(mediaType, sql`lower(p.name) = ${match}`)}) public_memberships), false))`
+    return sql`${mediaItem.id} in (
+      select pi.media_item_id from playlist_item pi join playlist p on p.id = pi.playlist_id
+      where pi.media_item_id is not null and p.kind = 'playlist' and lower(p.name) = ${match}
+      union all select id from (${publicPlaylistBrowseRows(mediaType, sql`lower(p.name) = ${match}`)}) public_memberships
+    )`
   if (key === 'playlist' || key === 'collection')
     return sql`exists (select 1 from playlist_item pi join playlist p on p.id = pi.playlist_id where pi.media_item_id = ${mediaItem.id} and p.kind = ${key} and lower(p.name) = ${match})`
   if (key === 'provider')
@@ -4037,6 +4036,49 @@ function liveTagLocationField(library: MediaType, key: string) {
   return library === 'album' && (key === 'genre' || key === 'hasTags')
 }
 
+// Snapshots change independently of the stored vocabulary. Recount only
+// matching snapshot names, including same-name imports in the same read.
+// The published vocabulary can predate an edit to one of those imports.
+function readPlaylistFacetOverlay(
+  library: 'album' | 'track',
+  field: BrowseField,
+  query: BrowseFacetQuery,
+  limit: number,
+  ranked: (restriction: SQL) => SQL,
+) {
+  const names = facetValueMatches(field, query, undefined, sql`p.name`)
+  const imported =
+    library === 'album'
+      ? albumPlaylistRows(sql`p.name = n.value`)
+      : sql`select pi.media_item_id as id from playlist p
+          join playlist_item pi on pi.playlist_id = p.id
+          where p.kind = 'playlist' and p.name = n.value`
+  const unchanged = ranked(
+    sql`and value not in (select value from snapshot_names)`,
+  )
+  return sql`(with snapshot_members as materialized (
+    ${publicPlaylistBrowseRows(library, names)}
+  ), snapshot_names as materialized (
+    select distinct value from snapshot_members where value <> ''
+  ), changed as (
+    select member.value, count(distinct member.id)::int as count
+    from (
+      select id, value from snapshot_members where value <> ''
+      union all
+      select i.id, n.value from snapshot_names n
+        cross join lateral (${imported} offset 0) i
+    ) member join media_item on media_item.id = member.id
+    where exists (select 1 from snapshot_names) and media_item.media_type = ${library}
+      and media_item.in_library and ${unarchivedMedia}
+      ${library === 'track' ? sql`and ${nonredundantTrackRow}` : sql``}
+    group by member.value
+  )
+  select * from (
+    select 'playlist'::text as field, value, count from changed
+    union all ${unchanged}
+  ) candidates ${facetOrder(query, limit)})`
+}
+
 function readFacetVocabularyQuery(
   vocabulary: FacetVocabulary,
   fields: BrowseField[],
@@ -4099,29 +4141,21 @@ function readFacetVocabularyQuery(
         : single
           ? tagLevelFacetFields[single]
           : tagCombinationFacetField(levels)
-    const storedFacet = sql`(select ${field.key}::text as field, value, count from ${value}
+    const ranked = (
+      restriction = sql``,
+    ) => sql`(select ${field.key}::text as field, value, count from ${value}
       where field = ${stored}
-        ${matches ? sql`and ${matches}` : sql``}
+        ${matches ? sql`and ${matches}` : sql``} ${restriction}
       order by ${priority}rank limit ${limit})`
-    if (vocabulary.library !== 'film' && field.key === 'playlist') {
-      const nameMatches = facetValueMatches(
+    if (vocabulary.library !== 'film' && field.key === 'playlist')
+      return readPlaylistFacetOverlay(
+        vocabulary.library,
         field,
         query,
-        undefined,
-        sql`p.name`,
+        limit,
+        ranked,
       )
-      const hasPublic = sql`exists (select 1 from playlist p where ${savedPublicPlaylist}
-        ${nameMatches ? sql`and ${nameMatches}` : sql``})`
-      const live = browseFacetQuery(
-        vocabulary.library,
-        [field],
-        { ...query, limitPerField: limit },
-        {},
-      )
-      return sql`(select * from (${storedFacet}) stored_playlist where not ${hasPublic}
-        union all select * from (${live}) live_playlist where ${hasPublic})`
-    }
-    return storedFacet
+    return ranked()
   })
   return sql`with ${ready} as materialized (
       select ${generationReady} as ready

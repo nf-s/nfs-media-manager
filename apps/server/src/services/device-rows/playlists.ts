@@ -83,7 +83,16 @@ export async function renderPlaylists(
   const payloads = new Map<string, JsonObject>()
   for (const item of items) {
     const projection = projections.get(item.id)
-    if (projection) payloads.set(item.id, { ...projection, item: toJson(item) })
+    if (!projection) continue
+    // The playlist_item projection has no saved snapshot entries. Sort and
+    // filter by the same counts and duration shown in the directory row.
+    if (item.savedPublic && isJsonObject(projection.num)) {
+      projection.num.tracks = item.trackCount
+      projection.num.linkedTracks = item.linkedTrackCount
+      projection.num.albums = item.albumCount
+      projection.num.duration = item.durationSec
+    }
+    payloads.set(item.id, { ...projection, item: toJson(item) })
   }
   return payloads
 }

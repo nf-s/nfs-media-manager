@@ -646,6 +646,8 @@ export type PlaylistDirectoryFilter = z.infer<
 
 export const PlaylistSummarySchema = z.object({
   inLibrary: z.boolean().optional(),
+  /** Saved public entries are resolved from a snapshot, outside the device membership rows. */
+  savedPublic: z.boolean().optional(),
   /** When this playlist was first added to this library, not saved on Spotify. */
   createdAt: z.string().datetime().nullable().default(null),
   id: z.string(),

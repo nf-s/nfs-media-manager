@@ -19,24 +19,37 @@ it('uses the API for public snapshot memberships and matching autocomplete in bo
       payload: { kind: 'providers', names: [] },
     },
     playlist('public', 'Saved public list', {
+      item: { source: null, savedPublic: true },
+      extra: { source: 'library' },
+    }),
+    playlist('old-public', 'Earlier public list', {
       item: { source: null },
+      extra: { source: 'library' },
+    }),
+    playlist('legacy', 'Legacy list', {
+      item: { source: null, savedPublic: false },
       extra: { source: 'library' },
     }),
     playlist('imported', 'Imported list'),
   ])
   try {
-    for (const mode of ['required', 'any', 'exclude']) {
-      const filters = JSON.stringify([
-        { field: 'playlist', value: 'SAVED PUBLIC LIST', mode },
-      ])
-      expect(
-        await device.source.trackCount(TrackQuerySchema.parse({ filters })),
-      ).toEqual({ served: false, reason: 'public-playlist' })
-      expect(
-        await device.source.albumPage(AlbumQuerySchema.parse({ filters })),
-      ).toEqual({ served: false, reason: 'public-playlist' })
+    for (const value of ['SAVED PUBLIC LIST', 'Earlier public list']) {
+      for (const mode of ['required', 'any', 'exclude']) {
+        const filters = JSON.stringify([{ field: 'playlist', value, mode }])
+        expect(
+          await device.source.trackCount(TrackQuerySchema.parse({ filters })),
+        ).toEqual({ served: false, reason: 'public-playlist' })
+        expect(
+          await device.source.albumPage(AlbumQuerySchema.parse({ filters })),
+        ).toEqual({ served: false, reason: 'public-playlist' })
+      }
     }
-    for (const q of ['Saved public', 'Playlists: Saved public', '']) {
+    for (const q of [
+      'Saved public',
+      'Playlists: Saved public',
+      'Earlier public',
+      '',
+    ]) {
       expect(
         await device.source.trackFacets(BrowseFacetQuerySchema.parse({ q })),
       ).toEqual({ served: false, reason: 'public-playlist' })
@@ -50,6 +63,7 @@ it('uses the API for public snapshot memberships and matching autocomplete in bo
     }
     const filters = JSON.stringify([
       { field: 'playlist', value: 'Imported list' },
+      { field: 'playlist', value: 'Legacy list' },
     ])
     expect(
       (await device.source.trackCount(TrackQuerySchema.parse({ filters })))
@@ -62,7 +76,7 @@ it('uses the API for public snapshot memberships and matching autocomplete in bo
     expect(
       (
         await device.source.trackFacets(
-          BrowseFacetQuerySchema.parse({ q: 'Imported list' }),
+          BrowseFacetQuerySchema.parse({ q: 'Legacy list' }),
         )
       ).served,
     ).toBe(true)

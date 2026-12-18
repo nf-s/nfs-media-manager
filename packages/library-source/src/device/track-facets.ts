@@ -13,8 +13,10 @@ import { readBrowseFields } from '../compile/fields'
 import {
   browseTagFacetFields,
   facetMatch,
+  facetSources,
   facetValueMatches,
   readFacets,
+  suggestsFilterableText,
   type FacetSource,
   type FacetTable,
 } from '../compile/facets'
@@ -317,6 +319,14 @@ export async function trackFacets(
 ): Promise<TrackFilterOption[]> {
   if (!isMemberScope(query, 'track')) unsupported('catalog-scope')
   const fields = await readBrowseFields(read.tx, 'track')
+  // As on Albums, unknown fields take precedence over fallback reasons
+  // that require folding the search text.
+  facetSources(
+    trackFacetTable,
+    fields.filter(suggestsFilterableText),
+    query.q,
+    read.fold,
+  )
   await checkPublicPlaylistFacetReads(read, fields, query.q)
   let tagCounts: Promise<Map<string, TagCounts>> | undefined
   const context: TrackFacetContext = {

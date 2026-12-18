@@ -104,6 +104,7 @@ const PlaylistRowsSchema = z.array(
     presentation: PlaylistPresentationSchema,
     presentation_override: PlaylistPresentationSchema.nullable(),
     duration_sec: z.coerce.number().int(),
+    saved_public: z.boolean(),
     public_snapshot: z.boolean(),
     public_version: z.string().nullable(),
   }),
@@ -532,6 +533,7 @@ async function readPlaylistSummaries(
         coalesce(snapshot_stats.duration_sec, stats.duration_sec) as duration_sec,
         coalesce(snapshot_stats.album_count, ${playlistAlbumCount}) as album_count,
         snapshot_stats.version as public_version,
+        ${savedPublicPlaylist} as saved_public,
         (snapshot_stats.version is not null or (${publicPlaylistOnly} and exists (
           select 1 from catalog_observation observation
           where observation.target_kind = 'playlist' and observation.target_id = p.id
@@ -587,6 +589,7 @@ async function readPlaylistSummaries(
     const summary = PlaylistSummarySchema.parse({
       id: row.id,
       inLibrary: row.in_library,
+      ...(row.source === null && { savedPublic: row.saved_public }),
       name: row.name,
       source: row.source,
       ownerName: row.owner_name,

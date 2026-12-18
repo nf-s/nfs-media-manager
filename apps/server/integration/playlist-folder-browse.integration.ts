@@ -406,7 +406,8 @@ it('includes saved public entries in the directory count, kind and count filter'
 })
 
 it('filters saved public playlist snapshots by name and suggests distinct members in each library scope', async () => {
-  const { listBrowseFacets } = await import('@/services/browse')
+  const { listBrowseFacets, browseFacetResult } =
+    await import('@/services/browse')
   const playlist = (
     value: string,
     mode?: BrowseFilter['mode'],
@@ -464,9 +465,20 @@ it('filters saved public playlist snapshots by name and suggests distinct member
     }),
   )
   expect(directory.items[0]).toMatchObject({
+    savedPublic: true,
     trackCount: 4,
     itemCount: 4,
     albumCount: 2,
+  })
+  const { renderPlaylists } = await import('@/services/device-rows/playlists')
+  const device = await renderPlaylists(['saved-public'])
+  expect(device.get('saved-public')).toMatchObject({
+    item: { savedPublic: true, trackCount: 4 },
+    num: {
+      tracks: 4,
+      albums: 2,
+      linkedTracks: overview.summary.linkedTrackCount,
+    },
   })
   for (const { library, members, outside, extraTitle, extraId } of [
     {
@@ -547,4 +559,19 @@ it('filters saved public playlist snapshots by name and suggests distinct member
   const importedBlocks = await sharedBlocksOf(() => read('Stored import'))
   const publicBlocks = await sharedBlocksOf(() => read(saved))
   expect(publicBlocks).toBeLessThan(importedBlocks + 1000)
+
+  // While a replacement vocabulary is pending, an imported overlap that
+  // disappears must not be counted again on top of the published total.
+  await pool.query(
+    "delete from playlist_item where playlist_id = 'same-name-import'",
+  )
+  const dirty = await browseFacetResult(
+    'track',
+    { q: saved },
+    { allowPublished: true },
+  )
+  expect(dirty.published).toBe(true)
+  expect(dirty.options).toContainEqual(
+    expect.objectContaining({ field: 'playlist', value: saved, count: 2 }),
+  )
 })
