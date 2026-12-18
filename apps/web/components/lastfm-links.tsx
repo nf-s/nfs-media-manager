@@ -66,6 +66,7 @@ import {
 import {
   LastfmLinkWorkflow,
   type LastfmLinkPanelMode,
+  type LastfmLinkSelection,
 } from './lastfm-link-panel'
 import LastfmSearchActions from './lastfm-search-actions'
 import { useConfig } from './providers'
@@ -289,10 +290,20 @@ export default function LastfmLinks() {
   const [anchor, setAnchor] = useState<string | null>(null)
   const [queuePending, setQueuePending] = useState(false)
   const all = useRef<HTMLInputElement>(null)
-  const [selected, setSelected] = useState<{
-    group: LastfmLinkGroup
-    mode: LastfmLinkPanelMode
-  } | null>(null)
+  const [panels, setPanels] = useState<LastfmLinkSelection[]>([])
+  function openPanel(selection: LastfmLinkSelection) {
+    const key = lastfmLinkKey(selection.group)
+    setPanels((current) =>
+      current.some((panel) => lastfmLinkKey(panel.group) === key)
+        ? current
+        : [...current, selection],
+    )
+  }
+  function closePanel(key: string) {
+    setPanels((current) =>
+      current.filter((panel) => lastfmLinkKey(panel.group) !== key),
+    )
+  }
   useEffect(() => {
     const timer = window.setTimeout(() => {
       const next = draft.trim()
@@ -628,7 +639,7 @@ export default function LastfmLinks() {
                         )
                         setAnchor(id)
                       }}
-                      onOpen={(mode) => setSelected({ group, mode })}
+                      onOpen={(mode) => openPanel({ group, mode })}
                     />
                   )}
                 />
@@ -651,8 +662,9 @@ export default function LastfmLinks() {
         </SecondaryTableSelectionBar>
       </SecondaryTableFrame>
       <LastfmLinkWorkflow
-        selection={selected}
-        onSelectionChange={setSelected}
+        panels={panels}
+        onOpen={openPanel}
+        onClose={closePanel}
       />
     </>
   )

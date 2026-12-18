@@ -1,9 +1,11 @@
 'use client'
 
 import { ReadButton } from '@/components/read-button'
+import { useBackgroundDialog } from '@/hooks/use-background-dialog'
 import { useEffect, useId, useRef, useState } from 'react'
 import {
   queryOptions,
+  useIsMutating,
   useMutation,
   useQueries,
   useQuery,
@@ -229,9 +231,11 @@ function candidateDetails(candidate: SonovaultTrackCandidate) {
 function SonovaultCandidates({
   track,
   candidates,
+  onFinished,
 }: {
   track: CandidateTrack
   candidates: readonly SonovaultTrackCandidate[]
+  onFinished: () => void
 }) {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
@@ -241,6 +245,7 @@ function SonovaultCandidates({
     waiting.find(({ sonovaultTrackId }) => sonovaultTrackId === chosenId) ??
     (waiting.length === 1 ? waiting[0] : undefined)
   const decide = useMutation({
+    mutationKey: [...candidatesKey, track.id, 'decide'],
     retry: false,
     mutationFn: async ({
       candidate,
@@ -275,9 +280,10 @@ function SonovaultCandidates({
         init,
       )
     },
-    onSuccess: ({ review }) => {
+    onSuccess: ({ review, spotifyWarning }) => {
       setChosenId(null)
       client.setQueryData([...candidatesKey, track.id], review)
+      if (!spotifyWarning && !pending(review).length) onFinished()
     },
     onSettled: async () => {
       await invalidateCandidates(client)
@@ -430,24 +436,27 @@ function SonovaultCandidates({
 export function SonovaultCandidateReviewDialog({
   track,
   onClose,
+  onPendingChange,
 }: {
   track: CandidateTrack
   onClose: () => void
+  onPendingChange?: (pending: boolean) => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   const titleId = useId()
   const review = useSonovaultCandidates(track.id)
+  const deciding =
+    useIsMutating({
+      mutationKey: [...candidatesKey, track.id, 'decide'],
+      exact: true,
+    }) > 0
+  useBackgroundDialog(dialog, deciding, 'Saving candidate decision…')
   useEffect(() => {
-    const element = dialog.current
-    const previous = document.activeElement
-    if (!element?.open) element?.showModal()
+    onPendingChange?.(deciding)
+  }, [deciding, onPendingChange])
+  useEffect(() => {
     closeButton.current?.focus()
-    return () => {
-      element?.close()
-      if (previous instanceof HTMLElement && previous.isConnected)
-        previous.focus({ preventScroll: true })
-    }
   }, [])
   const accepted = review.data?.candidates.find(
     ({ status }) => status === 'accepted',
@@ -519,6 +528,9 @@ export function SonovaultCandidateReviewDialog({
                 <SonovaultCandidates
                   track={track}
                   candidates={review.data.candidates}
+                  onFinished={() => {
+                    if (dialog.current) onClose()
+                  }}
                 />
               ) : (
                 <p className="ds-muted">No Sonovault candidates.</p>

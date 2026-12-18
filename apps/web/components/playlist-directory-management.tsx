@@ -3,8 +3,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
-  ChevronLeft,
-  ChevronRight,
   Ellipsis,
   Folder,
   FolderPlus,
@@ -19,20 +17,20 @@ import type {
   PlaylistFolderChange,
   PlaylistFolderTree,
 } from '@repo/schemas/playlist-folders'
-import type { PlaylistSummary } from '@repo/schemas/tracks'
 import { Notice, State } from '@repo/ui/components/ds/feedback'
 import { Button } from '@repo/ui/components/ui/button'
 import { Input } from '@repo/ui/components/ui/input'
 import { Label } from '@repo/ui/components/ui/label'
-import { formatCount, formatItemCount } from '@repo/ui/lib/format'
-import { clientQueryDefaults } from '@/utils/query-cache'
+import { formatItemCount } from '@repo/ui/lib/format'
 import { libraryPlaylistNouns } from '@/utils/library-playlists'
 import { ActionMenu } from './action-menu'
 import { BrowseSelectionDialog } from './browse-selection-dialog'
-import { BrowseSelectionCheckbox } from './browse-selection-checkbox'
+import { MovePlaylistsHere } from './move-playlists-here'
 import { errorMessage } from './lastfm-sync'
 import {
   directoryFolderPath,
+  directoryPlaylistTarget,
+  type Target,
   PlaylistFolderCount,
   PlaylistFolderDisclosure,
   PlaylistFolderField,
@@ -40,7 +38,6 @@ import {
   playlistFolderHref,
   usePlaylistFolderMutation,
 } from './playlist-folders'
-import { playlistSourceLabel } from '@/utils/playlist-sync'
 import {
   playlistDirectoryPage,
   type PlaylistDirectoryScope,
@@ -48,12 +45,6 @@ import {
 import { useReportResult } from './result-line'
 
 const noun = { one: 'playlist', other: 'playlists' }
-
-type Target = {
-  id: string
-  name: string
-  origin: 'folder' | 'library' | 'imported'
-}
 
 export type DirectoryFolderDialog =
   | { action: 'create'; parentId: string | null }
@@ -66,17 +57,6 @@ export type DirectoryFolderDialog =
     }
 
 export { directoryFolderPath }
-
-export function directoryPlaylistTarget(
-  row: PlaylistSummary,
-): Target | undefined {
-  if (row.origin === 'collection') return
-  return {
-    id: row.id,
-    name: row.name,
-    origin: row.origin === 'library' ? 'library' : 'imported',
-  }
-}
 
 function playlistIsAt(
   tree: PlaylistFolderTree | undefined,
@@ -202,144 +182,6 @@ export function DirectoryFolderHeading({
         )}
       />
     </div>
-  )
-}
-
-const pickerPageSize = 40
-
-function MovePlaylistsHere({
-  scope,
-  folder,
-  tree,
-  chosen,
-  onChoose,
-}: {
-  scope: PlaylistDirectoryScope
-  folder: PlaylistFolder
-  tree: PlaylistFolderTree | undefined
-  chosen: ReadonlyMap<string, Target>
-  onChoose: (target: Target) => void
-}) {
-  const [search, setSearch] = useState('')
-  const [page, setPage] = useState(1)
-  const result = useQuery({
-    queryKey: [
-      'playlists',
-      'folder-move-picker',
-      folder.library,
-      search.trim(),
-      page,
-    ],
-    queryFn: ({ signal }) =>
-      playlistDirectoryPage(
-        {
-          ...scope,
-          filters: {
-            library: folder.library,
-            q: search.trim(),
-            playlistFolderLibrary: folder.library,
-          },
-          sortBy: 'name',
-          direction: 'asc',
-        },
-        page,
-        pickerPageSize,
-        signal,
-      ),
-    ...clientQueryDefaults,
-  })
-  const entries = (result.data?.items ?? []).flatMap((row) => {
-    const target = directoryPlaylistTarget(row)
-    if (
-      !target ||
-      target.origin === 'folder' ||
-      playlistIsAt(tree, target, folder.id)
-    )
-      return []
-    return [
-      {
-        ...target,
-        origin: target.origin,
-        playlistId: target.id,
-        source: playlistSourceLabel(row.source),
-      },
-    ]
-  })
-  return (
-    <>
-      <Input
-        type="search"
-        aria-label="Find a playlist or folder"
-        placeholder="Find a playlist or folder"
-        maxLength={200}
-        value={search}
-        onChange={(event) => {
-          setSearch(event.target.value)
-          setPage(1)
-        }}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') event.preventDefault()
-        }}
-      />
-      {result.isError ? (
-        <Notice
-          tone="danger"
-          action={
-            <Button size="xs" onClick={() => void result.refetch()}>
-              Retry
-            </Button>
-          }
-        >
-          Could not load playlists.
-        </Notice>
-      ) : result.isPending ? (
-        <State size="sm" title="Loading playlists…" />
-      ) : entries.length ? (
-        <PlaylistHierarchy
-          library={folder.library}
-          entries={entries}
-          renderItem={(entry) => (
-            <label className="ds-menu-item">
-              <ListMusic className="ds-i" aria-hidden="true" />
-              <span className="ds-truncate">{entry.name}</span>
-              <span className="ds-muted">{entry.source}</span>
-              <BrowseSelectionCheckbox
-                checked={chosen.has(entry.id)}
-                onChange={() => onChoose(entry)}
-                aria-label={`Select ${entry.name}`}
-              />
-            </label>
-          )}
-        />
-      ) : (
-        <State size="sm" title="No playlists to move." />
-      )}
-      {(page > 1 || result.data?.hasMore) && (
-        <div className="ds-actions">
-          <Button
-            type="button"
-            size="xs"
-            icon
-            disabled={page === 1}
-            aria-label="Previous page"
-            onClick={() => setPage(page - 1)}
-          >
-            <ChevronLeft className="ds-i" aria-hidden="true" />
-          </Button>
-          <span className="ds-muted">Page {formatCount(page)}</span>
-          <Button
-            type="button"
-            size="xs"
-            icon
-            disabled={!result.data?.hasMore}
-            aria-label="Next page"
-            onClick={() => setPage(page + 1)}
-          >
-            <ChevronRight className="ds-i" aria-hidden="true" />
-          </Button>
-        </div>
-      )}
-    </>
   )
 }
 
@@ -518,6 +360,13 @@ export function PlaylistDirectoryFolderDialog({
       title={title}
       onClose={onClose}
       pending={mutation.isPending}
+      progress={
+        moving
+          ? 'Moving…'
+          : dialog.action === 'remove'
+            ? 'Removing folder…'
+            : 'Saving folder…'
+      }
     >
       <form
         className="ds-pop-form playlist-folder-form"
@@ -622,19 +471,16 @@ export function PlaylistDirectoryFolderDialog({
             }}
           />
         )}
-        {invalidTarget && (
-          <Notice tone="attention">
-            Already in this folder. Choose a different folder.
-          </Notice>
-        )}
+        {invalidTarget &&
+          !mutation.isPending &&
+          (dialog.action !== 'move' || parentId !== dialog.parentId) && (
+            <Notice tone="attention">
+              Already in this folder. Choose a different folder.
+            </Notice>
+          )}
         {error && <Notice tone="danger">{error}</Notice>}
         <div className="ds-actions">
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={onClose}
-            disabled={mutation.isPending}
-          >
+          <Button type="button" variant="ghost" onClick={onClose}>
             Cancel
           </Button>
           <Button

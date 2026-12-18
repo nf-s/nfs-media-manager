@@ -2,13 +2,14 @@
 
 import { Fragment, useId, useState, type ReactNode } from 'react'
 import Link from 'next/link'
-import { Folder, ListMusic, Plus } from 'lucide-react'
+import { Folder, FolderPlus, ListMusic, Plus } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   PLAYLIST_FOLDER_FILTER_FIELD,
   type BrowseFilter,
   type LibraryPlaylistLibrary,
 } from '@repo/schemas/browse'
+import type { PlaylistSummary } from '@repo/schemas/tracks'
 import { Select } from '@repo/ui/components/ds/toolbar'
 import {
   PlaylistFolderTreeSchema,
@@ -36,6 +37,23 @@ import { ReadButton } from './read-button'
 import { useConfig } from './providers'
 
 export { PlaylistFolderDisclosure }
+
+export type Target = {
+  id: string
+  name: string
+  origin: 'folder' | 'library' | 'imported'
+}
+
+export function directoryPlaylistTarget(
+  row: PlaylistSummary,
+): Target | undefined {
+  if (row.origin === 'collection') return
+  return {
+    id: row.id,
+    name: row.name,
+    origin: row.origin === 'library' ? 'library' : 'imported',
+  }
+}
 
 type Library = LibraryPlaylistLibrary
 type Entry = { playlistId: string; origin: 'library' | 'imported' }
@@ -65,6 +83,8 @@ export function usePlaylistFolderMutation(library: Library) {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
   return useMutation({
+    // Each response replaces this library's whole tree, including the undo order.
+    scope: { id: `${apiBaseUrl}${base}/${library}` },
     mutationFn: (change: PlaylistFolderChange) =>
       fetchApiData(apiBaseUrl, base, PlaylistFolderResultSchema, {
         method: 'POST',
@@ -74,7 +94,7 @@ export function usePlaylistFolderMutation(library: Library) {
       const queryKey = treeKey(library)
       await client.cancelQueries({ queryKey })
       client.setQueryData(queryKey, result.tree)
-      await client.invalidateQueries({
+      void client.invalidateQueries({
         predicate: ({ queryKey: key }) =>
           key[0] === 'playlists' ||
           (key[0] === libraryPlaylistsKey[0] && key[1] !== 'folders') ||
@@ -354,12 +374,14 @@ export function PlaylistFolderField({
   library,
   value,
   onChange,
+  onNewFolder,
   exclude = [],
   disabled = false,
 }: {
   library: Library
   value: string | null
   onChange: (value: string | null) => void
+  onNewFolder?: (parentId: string | null) => void
   exclude?: readonly string[]
   disabled?: boolean
 }) {
@@ -414,6 +436,17 @@ export function PlaylistFolderField({
       <div className="ds-actions">
         Folder{' '}
         <span className="ds-muted">{playlistFolderPath(tree, value)}</span>
+        {onNewFolder && (
+          <Button
+            type="button"
+            size="xs"
+            disabled={disabled}
+            onClick={() => onNewFolder(value)}
+          >
+            <FolderPlus className="ds-i" aria-hidden />
+            New folder
+          </Button>
+        )}
       </div>
       <FolderStatus read={read} />
       <div className="ds-pop-list">
@@ -478,6 +511,7 @@ export function PlaylistHierarchy<T extends Entry>({
   entries,
   renderItem,
   onCreate,
+  onNewFolder,
   createDisabled = false,
   showCounts = true,
   search = '',
@@ -490,6 +524,7 @@ export function PlaylistHierarchy<T extends Entry>({
   entries: readonly T[]
   renderItem: (entry: T) => ReactNode
   onCreate?: (folderId: string) => void
+  onNewFolder?: (parentId: string) => void
   createDisabled?: boolean
   showCounts?: boolean
   search?: string
@@ -555,19 +590,36 @@ export function PlaylistHierarchy<T extends Entry>({
                 }
                 extra={
                   onCreate && (
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      icon
-                      hit="touch"
-                      disabled={createDisabled}
-                      aria-label={'New playlist in ' + folder.name}
-                      title={'New playlist in ' + folder.name}
-                      onClick={() => onCreate(folder.id)}
-                    >
-                      <Plus className="ds-i" aria-hidden />
-                    </Button>
+                    <>
+                      {onNewFolder && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          icon
+                          hit="touch"
+                          disabled={createDisabled}
+                          aria-label={'New folder in ' + folder.name}
+                          title={'New folder in ' + folder.name}
+                          onClick={() => onNewFolder(folder.id)}
+                        >
+                          <FolderPlus className="ds-i" aria-hidden />
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        icon
+                        hit="touch"
+                        disabled={createDisabled}
+                        aria-label={'New playlist in ' + folder.name}
+                        title={'New playlist in ' + folder.name}
+                        onClick={() => onCreate(folder.id)}
+                      >
+                        <Plus className="ds-i" aria-hidden />
+                      </Button>
+                    </>
                   )
                 }
               >

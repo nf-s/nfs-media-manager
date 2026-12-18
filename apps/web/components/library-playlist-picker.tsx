@@ -12,8 +12,19 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
+import {
+  backgroundPopover,
+  useBackgroundPopover,
+} from '@/hooks/use-background-dialog'
 import { createPortal } from 'react-dom'
-import { Check, ChevronDown, ListMusic, Plus, Search } from 'lucide-react'
+import {
+  Check,
+  ChevronDown,
+  FolderPlus,
+  ListMusic,
+  Plus,
+  Search,
+} from 'lucide-react'
 import {
   useInfiniteQuery,
   useMutation,
@@ -39,6 +50,7 @@ import {
 import { Input } from '@repo/ui/components/ui/input'
 import { Label } from '@repo/ui/components/ui/label'
 import { Notice, Skeleton } from '@repo/ui/components/ds/feedback'
+import { MoreRows } from './browse-items'
 import { ReadButton } from './read-button'
 import { PickerDuplicatesStep } from './playlist-duplicates-step'
 import {
@@ -68,6 +80,7 @@ import {
   playlistFolderPath,
   playlistParent,
   usePlaylistFolders,
+  usePlaylistFolderMutation,
 } from './playlist-folders'
 import {
   PENDING_ADDITION_TRACK_MAX,
@@ -127,6 +140,7 @@ export const FirstPlaylistContext = createContext<
 type PickerStep =
   | { kind: 'list' }
   | { kind: 'new' }
+  | { kind: 'folder'; parentId: string | null; back: 'new' | 'list' }
   | {
       kind: 'duplicates'
       playlist: LibraryPlaylistSummary
@@ -221,6 +235,11 @@ export function LibraryPlaylistPicker({
   }, [host, showOnMount])
   useAnchoredPopover(anchor, panel, open, sheet)
   function close() {
+    if (panel.current && backgroundPopover(panel.current)) {
+      setOpen(false)
+      onOpenChange?.(false)
+      return
+    }
     // A quick reopen can coalesce the two native toggle events.
     setOpen(false)
     panel.current?.hidePopover()
@@ -254,6 +273,7 @@ export function LibraryPlaylistPicker({
       className="ds-pop ds-pop-dialog"
       data-sheet={sheet ? '' : undefined}
       onToggle={(event) => {
+        if (backgroundPopover(event.currentTarget)) return
         const next = event.newState === 'open'
         setOpen(next)
         onOpenChange?.(next)
@@ -710,6 +730,8 @@ function PickerContent({
   const [step, setStep] = useState<Step>({ kind: 'list' })
   const [search, setSearch] = useState('')
   const [name, setName] = useState('')
+  const [folderName, setFolderName] = useState('')
+  const createFolder = usePlaylistFolderMutation(subject.library)
   const [folderId, setFolderId] = useState<string | null>(null)
   const [takenName, setTakenName] = useState<string | null>(null)
   const [browseCollapsed, setBrowseCollapsed] = useState<ReadonlySet<string>>(
@@ -881,10 +903,23 @@ function PickerContent({
     },
   })
   const busy =
+    createFolder.isPending ||
     add.isPending ||
     check.isPending ||
     create.isPending ||
     Boolean(spotify?.control.pendingDestination)
+
+  useBackgroundPopover(
+    panel,
+    busy,
+    createFolder.isPending
+      ? 'Creating folder…'
+      : create.isPending
+        ? 'Creating playlist…'
+        : check.isPending
+          ? 'Checking playlist…'
+          : (spotify?.control.pendingLabel ?? 'Adding to playlist…'),
+  )
 
   function write(destination: DestinationWrite) {
     if (destination.kind === 'add') add.mutate(destination.addition)
@@ -991,6 +1026,73 @@ function PickerContent({
     )
   }
 
+  function newFolder(parentId: string | null) {
+    createFolder.reset()
+    setFolderName('')
+    setStep({
+      kind: 'folder',
+      parentId,
+      back: step.kind === 'new' ? 'new' : 'list',
+    })
+  }
+
+  if (step.kind === 'folder') {
+    const trimmedFolder = folderName.trim()
+    const duplicate = Boolean(
+      folders.data?.folders.some(
+        (folder) => folder.name.toLowerCase() === trimmedFolder.toLowerCase(),
+      ),
+    )
+    return (
+      <PickerNewStep
+        headingId={headingId}
+        subject={subject}
+        creatingFolder
+        name={folderName}
+        taken={duplicate}
+        folder={
+          <>
+            <PlaylistFolderField
+              library={subject.library}
+              value={step.parentId}
+              onChange={(parentId) => setStep({ ...step, parentId })}
+            />
+            {createFolder.isError && (
+              <Notice tone="danger">
+                {errorMessage(
+                  createFolder.error,
+                  'Could not create the folder.',
+                )}
+              </Notice>
+            )}
+          </>
+        }
+        onName={setFolderName}
+        onBack={() => setStep({ kind: step.back })}
+        onSubmit={() => {
+          if (busy || duplicate || !trimmedFolder) return
+          createFolder.mutate(
+            { action: 'create', name: trimmedFolder, parentId: step.parentId },
+            {
+              onSuccess: ({ tree }) => {
+                const created = tree.folders.find(
+                  (folder) =>
+                    folder.name === trimmedFolder &&
+                    folder.parentId === step.parentId,
+                )
+                if (!created) return
+                if (step.back === 'new') {
+                  setFolderId(created.id)
+                  setStep({ kind: 'new' })
+                } else startCreate(created.id)
+              },
+            },
+          )
+        }}
+      />
+    )
+  }
+
   if (step.kind === 'new')
     return (
       <PickerNewStep
@@ -1003,6 +1105,7 @@ function PickerContent({
             library={subject.library}
             value={folderId}
             onChange={setFolderId}
+            onNewFolder={newFolder}
             disabled={create.isPending}
           />
         }
@@ -1252,6 +1355,14 @@ function PickerContent({
             onSelect={() => startCreate(null)}
           />
         )}
+        {!spotifyOnly && (
+          <PickerMenuItem
+            icon={<FolderPlus className="ds-i" data-size="sm" aria-hidden />}
+            label="New folder…"
+            disabled={busy}
+            onSelect={() => newFolder(null)}
+          />
+        )}
         <PlaylistHierarchy
           library={subject.library}
           entries={rows}
@@ -1261,6 +1372,7 @@ function PickerContent({
               : spotifyRow(row.playlist, undefined, row.playlist.trackCount)
           }
           onCreate={spotifyOnly ? undefined : startCreate}
+          onNewFolder={spotifyOnly ? undefined : newFolder}
           createDisabled={busy}
           showCounts={
             (spotifyOnly || (choices.isSuccess && !choices.hasNextPage)) &&
@@ -1346,21 +1458,18 @@ function PickerContent({
               </Link>
             </p>
           )}
-        {((!spotifyOnly && choices.hasNextPage) ||
-          (destinations && imported.hasNextPage)) && (
-          <ReadButton
-            size="xs"
-            read={() =>
-              Promise.all([
-                !spotifyOnly && choices.hasNextPage && choices.fetchNextPage(),
-                destinations &&
-                  imported.hasNextPage &&
-                  imported.fetchNextPage(),
-              ])
-            }
-          >
-            Load more playlists
-          </ReadButton>
+        {((!spotifyOnly && choices.hasNextPage && !choices.isError) ||
+          (destinations && imported.hasNextPage && !imported.isError)) && (
+          <MoreRows
+            count={1}
+            loading={choices.isFetching || imported.isFetching}
+            onVisible={() => {
+              if (!spotifyOnly && choices.hasNextPage && !choices.isError)
+                void choices.fetchNextPage()
+              if (destinations && imported.hasNextPage && !imported.isError)
+                void imported.fetchNextPage()
+            }}
+          />
         )}
       </div>
       <div className="ds-pop-form">
@@ -1497,6 +1606,7 @@ export function PickerNewStep({
   subject,
   name,
   taken,
+  creatingFolder = false,
   folder,
   feedback,
   onName,
@@ -1507,6 +1617,7 @@ export function PickerNewStep({
   subject: PlaylistSubject
   name: string
   taken: boolean
+  creatingFolder?: boolean
   folder?: ReactNode
   feedback?: ButtonFeedback
   onName: (name: string) => void
@@ -1518,7 +1629,7 @@ export function PickerNewStep({
   return (
     <>
       <div className="ds-pop-head" id={headingId}>
-        New playlist
+        {creatingFolder ? 'New folder' : 'New playlist'}
       </div>
       <form
         className="ds-pop-form"
@@ -1542,7 +1653,9 @@ export function PickerNewStep({
         {folder}
         {taken && (
           <span className="ds-help" role="alert">
-            A playlist with this name exists.
+            {creatingFolder
+              ? 'A folder with this name exists.'
+              : 'A playlist with this name exists.'}
           </span>
         )}
         <span className="ds-actions">
@@ -1560,7 +1673,7 @@ export function PickerNewStep({
             feedback={feedback}
             disabled={!name.trim() || taken || pending}
           >
-            {createButtonLabel(subject)}
+            {creatingFolder ? 'Create' : createButtonLabel(subject)}
           </Button>
         </span>
       </form>

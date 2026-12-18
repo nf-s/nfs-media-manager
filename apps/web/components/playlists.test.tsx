@@ -197,8 +197,13 @@ test('the default columns are Playlist, Type, Source, the count, Saved view and 
       noun,
       'Saved view',
       'Updated',
-      'Actions',
     ])
+    const nameCell = rowOf(html, importedRow.name).match(
+      /<td[\s\S]*?<\/td>/g,
+    )?.[1]
+    assert.ok(nameCell)
+    assert.match(nameCell, /More actions for Synthetic mix/)
+    assert.match(nameCell, /Remove Synthetic mix/)
     for (const label of ['Type', 'Source', noun, 'Updated'])
       assert.match(head, new RegExp(`title="Sort by ${label}"`))
     assert.doesNotMatch(head, /title="Sort by Saved view"/)

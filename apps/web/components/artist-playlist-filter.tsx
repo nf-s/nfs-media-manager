@@ -15,8 +15,7 @@ import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import { useDetailView } from './detail-inspector-context'
 import { useConfig } from './providers'
 import { SecondaryHeaderFilter, SecondaryTableSearch } from './secondary-table'
-import { RetryButton } from './browse-items'
-import { ReadButton } from './read-button'
+import { MoreRows, RetryButton } from './browse-items'
 import { useImportedPlaylistMatches } from './playlist-addition-controls'
 import {
   PlaylistHierarchy,
@@ -236,10 +235,12 @@ function ArtistPlaylistChoices({
             )}
           />
           {choices.isPending && <Skeleton height={10} width="70%" />}
-          {choices.hasNextPage && (
-            <ReadButton size="xs" read={() => choices.fetchNextPage()}>
-              Load more playlists
-            </ReadButton>
+          {choices.hasNextPage && !choices.isError && (
+            <MoreRows
+              count={1}
+              loading={choices.isFetching}
+              onVisible={() => void choices.fetchNextPage()}
+            />
           )}
         </div>
       )}

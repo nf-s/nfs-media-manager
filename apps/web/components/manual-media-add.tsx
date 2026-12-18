@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from 'react'
 import { useVirtualRows, useVirtualTable } from '@/hooks/useVirtualTable'
+import { useBackgroundDialog } from '@/hooks/use-background-dialog'
 import {
   existingLibraryAddition,
   libraryAdditionUnavailable,
@@ -277,10 +278,12 @@ export function ManualMediaSearch({
     mediaType,
     searchMedia,
   ])
-  const busy = disabled || search.isPending || (isLinking && adding)
+  const finalAddition = adding && openAddedFor.current !== null
+  const busy =
+    disabled || search.isPending || finalAddition || (isLinking && adding)
   useEffect(() => {
-    onPendingChange?.(adding)
-  }, [adding, onPendingChange])
+    onPendingChange?.(finalAddition)
+  }, [finalAddition, onPendingChange])
 
   const [searchControl, setSearchControl] = useState<
     'search' | 'previous' | 'next'
@@ -680,16 +683,9 @@ export default function ManualMediaAdd({
   const dialog = useRef<HTMLDialogElement>(null)
   const titleId = useId()
   const [pending, setPending] = useState(false)
+  useBackgroundDialog(dialog, pending, `Adding ${mediaType}…`)
   useEffect(() => {
-    const element = dialog.current
-    const previous = document.activeElement
-    if (!element?.open) element?.showModal()
-    element?.querySelector('input')?.focus()
-    return () => {
-      element?.close()
-      if (previous instanceof HTMLElement && previous.isConnected)
-        previous.focus({ preventScroll: true })
-    }
+    dialog.current?.querySelector('input')?.focus()
   }, [])
   return (
     <dialog
@@ -699,11 +695,11 @@ export default function ManualMediaAdd({
       onCancel={(event) => {
         event.preventDefault()
         event.stopPropagation()
-        if (!pending) onClose()
+        onClose()
       }}
       onClick={(event) => {
         event.stopPropagation()
-        if (!pending && event.target === event.currentTarget) onClose()
+        if (event.target === event.currentTarget) onClose()
       }}
       onKeyDown={(event) => event.stopPropagation()}
     >
@@ -716,7 +712,6 @@ export default function ManualMediaAdd({
             variant="ghost"
             icon
             aria-label={`Close add ${mediaType}`}
-            disabled={pending}
             onClick={onClose}
           >
             <X className="ds-i" aria-hidden="true" />

@@ -228,14 +228,15 @@ test('further Spotify pages remain reachable and an empty result explains eligib
     )
   const long = cached(pages(first))
   assert.match(long, /Mix 24/)
-  assert.match(long, />Load more playlists<\/button>/)
+  assert.doesNotMatch(long, /Load more playlists/)
+  assert.match(long, /data-placeholder=""/)
   assert.doesNotMatch(long, /Synthetic mix/)
   const complete = cached(
     pages(first, { ...pickerPage(), page: 2, totalCount: 27 }),
   )
   assert.match(complete, /Mix 24/)
   assert.match(complete, /Synthetic mix/)
-  assert.doesNotMatch(complete, />Load more playlists<\/button>/)
+  assert.doesNotMatch(complete, /data-placeholder=""/)
   assert.match(
     render([[['spotify-account'], account]], results()),
     /class="ds-skel"/,

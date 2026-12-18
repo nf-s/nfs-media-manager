@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useId, useRef, useState } from 'react'
+import { useBackgroundPopover } from '@/hooks/use-background-dialog'
 import { createPortal } from 'react-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import {
@@ -62,7 +63,7 @@ export function DiscogsListImport({
       ),
     onSuccess: ({ jobId, collectionId }) => {
       setUrl('')
-      close()
+      setOpen(false)
       onQueued(jobId)
       void client.invalidateQueries({ queryKey: ['album-collections'] })
       void client.invalidateQueries({ queryKey: ['playlists'] })
@@ -74,6 +75,12 @@ export function DiscogsListImport({
     },
   })
 
+  useBackgroundPopover(
+    panel,
+    submission.isPending,
+    'Queuing import…',
+    submission.isSuccess,
+  )
   return (
     <>
       <Button

@@ -28,6 +28,9 @@ Keep installation-specific notes and records out of this repository. Do not publ
 
 ## Interface
 
+- Keep row menus and remove buttons in the name or title cell. Folder headings start in the selection column. Show one continuously scrolling list, including inside pickers. Keep API paging behind the interface.
+- Background final dialog submissions and restore failed forms with their input and error. Slow reads and saves must never trap the user. Test Close, Escape, navigation, failure and retry with a held request. See [Interaction](docs/dev-guidelines-ui.md#interaction).
+
 The prototype governs the screen and its behaviour. Use shared [design-system components and tokens](docs/design-system/README.md) to implement it. If a component is missing, use the prototype as its approved design, then build and document it. Read the design system before any interface work, and open its pages in a browser to see each component and screen.
 
 - Build screens from the shared components in `packages/ui/src/components/ds` and `packages/ui/src/components/ui`. Style only with the `--ds-*` tokens in `packages/ui/src/design-system/tokens.css`. No literal colours, sizes, radii, shadows or fonts, no component styles written for one page, and no second style of table, card, list row, pill, tab, status or chart.

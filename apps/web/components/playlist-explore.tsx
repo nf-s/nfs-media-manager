@@ -206,13 +206,13 @@ export function PlaylistMatchCost({ quote }: { quote: PlaylistMatchQuote }) {
   )
 }
 
-function PlaylistMatchAction({
+function usePlaylistMatchAction({
   data,
   busy,
   path,
   queryKey,
 }: {
-  data: PlaylistExplore
+  data: PlaylistExplore | undefined
   busy: boolean
   path: string
   queryKey: readonly string[]
@@ -241,12 +241,13 @@ function PlaylistMatchAction({
         { queryKey },
         (saved) => saved && { ...saved, matchJobs },
       )
+      plan.reset()
     },
     onSettled: () => {
-      plan.reset()
-      return client.invalidateQueries({ queryKey })
+      void client.invalidateQueries({ queryKey })
     },
   })
+  if (!data) return null
   const quote = plan.data
   const disabled =
     busy ||
@@ -256,7 +257,7 @@ function PlaylistMatchAction({
     plan.isPending
   const jobs = data.matchJobs ?? []
   const failed = jobs.find((job) => job.status === 'failed')
-  if (!data.total && !jobs.length) return null
+  if (!data.total && !jobs.length && !quote && !plan.error) return null
   return (
     <>
       <FilterLine>
@@ -299,7 +300,7 @@ function PlaylistMatchAction({
           before matching.
         </Notice>
       )}
-      {(confirm.error || plan.error) && (
+      {!quote && (confirm.error || plan.error) && (
         <Notice tone="danger">
           {errorMessage(
             confirm.error ?? plan.error,
@@ -311,17 +312,38 @@ function PlaylistMatchAction({
         <BrowseSelectionDialog
           title="Match on Spotify"
           pending={confirm.isPending}
+          progress="Queuing matches…"
           onClose={() => plan.reset()}
         >
           <PlaylistMatchCost quote={quote} />
+          {confirm.isError && (
+            <Notice tone="danger">
+              {errorMessage(
+                confirm.error,
+                'Could not queue the match. Check the cost again.',
+              )}
+            </Notice>
+          )}
           <FilterLine>
-            <Button disabled={confirm.isPending} onClick={() => plan.reset()}>
-              Cancel
-            </Button>
-            {quote.rows > 0 && (
-              <Button disabled={disabled} onClick={() => confirm.mutate(quote)}>
-                Confirm match
+            <Button onClick={() => plan.reset()}>Cancel</Button>
+            {confirm.isError ? (
+              <Button
+                onClick={() => {
+                  confirm.reset()
+                  plan.mutate()
+                }}
+              >
+                Check cost again
               </Button>
+            ) : (
+              quote.rows > 0 && (
+                <Button
+                  disabled={disabled}
+                  onClick={() => confirm.mutate(quote)}
+                >
+                  Confirm match
+                </Button>
+              )
             )}
           </FilterLine>
         </BrowseSelectionDialog>
@@ -364,7 +386,7 @@ export default function PlaylistExploreView(props: PlaylistExploreProps) {
       {mode === 'playlists' ? (
         <PlaylistOverlaps path={path} id={target.id} />
       ) : (
-        <ExploreTracks {...props} path={path} kind={kind} />
+        <ExploreTracks key={path} {...props} path={path} kind={kind} />
       )}
     </>
   )
@@ -440,6 +462,13 @@ function ExploreTracks({
     lastfm: reads.lastfm.isPending,
   }
   const data = query.data
+  // A quote applies to the playlist and must survive a change of ranked rows.
+  const matchAction = usePlaylistMatchAction({
+    data,
+    busy: pending.tidal || pending.lastfm || query.isRefetchError,
+    path,
+    queryKey: key,
+  })
   const rows = useMemo(() => data && playlistExploreRows(data), [data])
   function goTo(next: number) {
     const params = new URLSearchParams(detail.params)
@@ -476,13 +505,7 @@ function ExploreTracks({
         pending={pending}
         onRead={(provider) => reads[provider].mutate()}
       />
-      <PlaylistMatchAction
-        key={`${path}:${page}`}
-        data={data}
-        busy={pending.tidal || pending.lastfm || query.isRefetchError}
-        path={path}
-        queryKey={key}
-      />
+      {matchAction}
       {query.isRefetchError && (
         <Notice tone="danger" action={retry}>
           Could not update Explore.

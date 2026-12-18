@@ -9,6 +9,10 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
+import {
+  backgroundPopover,
+  useBackgroundPopover,
+} from '@/hooks/use-background-dialog'
 import { createPortal } from 'react-dom'
 import { useMutation } from '@tanstack/react-query'
 import type { LibraryPlaylistLibrary } from '@repo/schemas/library-playlists'
@@ -192,6 +196,11 @@ export function PlaylistNamePopover({
   }, [host, showOnMount])
   useAnchoredPopover(anchor, panel, open, sheet)
   function close() {
+    if (panel.current && backgroundPopover(panel.current)) {
+      setOpen(false)
+      onOpenChange?.(false)
+      return
+    }
     panel.current?.hidePopover()
     // An immediate reopen can coalesce the close and open into one toggle event.
     setOpen(false)
@@ -215,6 +224,7 @@ export function PlaylistNamePopover({
       className="ds-pop ds-pop-dialog"
       data-sheet={sheet ? '' : undefined}
       onToggle={(event) => {
+        if (backgroundPopover(event.currentTarget)) return
         const next = event.newState === 'open'
         setOpen(next)
         onOpenChange?.(next)
@@ -288,6 +298,7 @@ function NameContent({
     !unchanged &&
     (takenName === trimmed.toLowerCase() || isTaken(trimmed))
   const wording = playlistNameWording[mode]
+  useBackgroundPopover(panel, submit.isPending, wording.pending)
   return (
     <PlaylistNameForm
       headingId={headingId}

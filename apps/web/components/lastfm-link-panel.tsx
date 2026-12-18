@@ -1,6 +1,7 @@
 'use client'
 
 import { ReadButton } from '@/components/read-button'
+import { useBackgroundDialog } from '@/hooks/use-background-dialog'
 import { JobStatusIndicator, closeReviewOnJobOpen } from './job-indicator'
 import { DetailLink } from './detail-link'
 import { AlbumReferencePlayButton } from './play-controls'
@@ -227,16 +228,13 @@ export default function LastfmLinkPanel({
   const albumName = group.albumName
   const linked = group.reason === 'linked' || group.reason === 'manual'
 
+  useBackgroundDialog(
+    dialog,
+    busy,
+    backgroundPending ? '' : 'Saving scrobble link…',
+  )
   useEffect(() => {
-    const element = dialog.current
-    const previous = document.activeElement
-    if (!element?.open) element?.showModal()
-    element?.querySelector('input')?.focus()
-    return () => {
-      element?.close()
-      if (previous instanceof HTMLElement && previous.isConnected)
-        previous.focus({ preventScroll: true })
-    }
+    dialog.current?.querySelector('input')?.focus()
   }, [])
 
   async function link(albumId: string) {
@@ -271,11 +269,11 @@ export default function LastfmLinkPanel({
       onCancel={(event) => {
         event.preventDefault()
         event.stopPropagation()
-        if (!locallyBusy) onClose()
+        onClose()
       }}
       onClick={(event) => {
         event.stopPropagation()
-        if (!locallyBusy && event.target === event.currentTarget) onClose()
+        if (event.target === event.currentTarget) onClose()
       }}
       onKeyDown={(event) => event.stopPropagation()}
     >
@@ -288,7 +286,6 @@ export default function LastfmLinkPanel({
             variant="ghost"
             icon
             aria-label="Close scrobble link"
-            disabled={locallyBusy}
             onClick={onClose}
           >
             <X className="ds-i" aria-hidden="true" />
@@ -518,11 +515,13 @@ function additionFeedback(operation: BackgroundAddition): ButtonFeedback {
 
 /** Keeps album additions alive while the user moves between scrobbled names. */
 export function LastfmLinkWorkflow({
-  selection,
-  onSelectionChange,
+  panels,
+  onOpen,
+  onClose,
 }: {
-  selection: LastfmLinkSelection | null
-  onSelectionChange: (selection: LastfmLinkSelection | null) => void
+  panels: readonly LastfmLinkSelection[]
+  onOpen: (selection: LastfmLinkSelection) => void
+  onClose: (key: string) => void
 }) {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
@@ -534,8 +533,6 @@ export function LastfmLinkWorkflow({
   } | null>(null)
   const pending = useRef(new Set<string>())
   const added = useRef(new Map<string, string | null>())
-  const currentSelection = useRef(selection)
-  currentSelection.current = selection
   const addition = useMutation({
     retry: false,
     mutationFn: async ({ group, item, key }: BackgroundAddition) => {
@@ -565,6 +562,7 @@ export function LastfmLinkWorkflow({
           item.key === operation.key ? { ...item, done: true } : item,
         ),
       )
+      onClose(operation.key)
     },
     onError: (error, operation) => {
       const message = errorMessage(error, 'Could not add and link the album.')
@@ -579,14 +577,6 @@ export function LastfmLinkWorkflow({
             : item,
         ),
       )
-      if (currentSelection.current === null) {
-        const next: LastfmLinkSelection = {
-          group: operation.group,
-          mode: 'new',
-        }
-        currentSelection.current = next
-        onSelectionChange(next)
-      }
     },
     onSettled: (_, __, operation) => {
       pending.current.delete(operation.key)
@@ -597,6 +587,8 @@ export function LastfmLinkWorkflow({
     const key = lastfmLinkKey(group)
     if (pending.current.has(key)) return
     pending.current.add(key)
+    // Retry can also start from a previous operation’s notice.
+    onOpen({ group, mode: 'new' })
     const operation = {
       group,
       item,
@@ -609,16 +601,9 @@ export function LastfmLinkWorkflow({
       ...current.filter((entry) => entry.key !== key),
       operation,
     ])
-    currentSelection.current = null
-    onSelectionChange(null)
     addition.mutate(operation)
   }
 
-  const selectedOperation = selection
-    ? operations.find(
-        (operation) => operation.key === lastfmLinkKey(selection.group),
-      )
-    : undefined
   return (
     <>
       {linkResult && (
@@ -668,7 +653,7 @@ export function LastfmLinkWorkflow({
                     <Button
                       size="xs"
                       onClick={() =>
-                        onSelectionChange({
+                        onOpen({
                           group: operation.group,
                           mode: 'new',
                         })
@@ -710,29 +695,35 @@ export function LastfmLinkWorkflow({
           ))}
         </div>
       )}
-      {selection && (
-        <LastfmLinkPanel
-          key={lastfmLinkKey(selection.group)}
-          group={selection.group}
-          initialMode={selection.mode}
-          onClose={() => onSelectionChange(null)}
-          onChanged={(label, albumId) =>
-            setLinkResult({ label, albumId, group: selection.group })
-          }
-          onChoose={(item) => start(selection.group, item)}
-          backgroundError={selectedOperation?.error ?? undefined}
-          backgroundPending={
-            selectedOperation !== undefined &&
-            !selectedOperation.done &&
-            selectedOperation.error === null
-          }
-          onRetry={
-            selectedOperation?.error
-              ? () => start(selectedOperation.group, selectedOperation.item)
-              : undefined
-          }
-        />
-      )}
+      {panels.map((selection) => {
+        const key = lastfmLinkKey(selection.group)
+        const selectedOperation = operations.find(
+          (operation) => operation.key === key,
+        )
+        return (
+          <LastfmLinkPanel
+            key={key}
+            group={selection.group}
+            initialMode={selection.mode}
+            onClose={() => onClose(key)}
+            onChanged={(label, albumId) =>
+              setLinkResult({ label, albumId, group: selection.group })
+            }
+            onChoose={(item) => start(selection.group, item)}
+            backgroundError={selectedOperation?.error ?? undefined}
+            backgroundPending={
+              selectedOperation !== undefined &&
+              !selectedOperation.done &&
+              selectedOperation.error === null
+            }
+            onRetry={
+              selectedOperation?.error
+                ? () => start(selectedOperation.group, selectedOperation.item)
+                : undefined
+            }
+          />
+        )
+      })}
     </>
   )
 }

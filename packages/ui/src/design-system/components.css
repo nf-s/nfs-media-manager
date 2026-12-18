@@ -2690,6 +2690,12 @@ a:focus-visible > .ds-logo[data-none] {
 .ds-pop-list .ds-menu-item > .ds-truncate {
   min-width: 0;
 }
+/* A destination with its folder path needs room for both lines. */
+.ds-pop-list .ds-menu-item:has(> .ds-row-main > .ds-row-by) {
+  min-height: var(--ds-row-media);
+  height: auto;
+  padding-block: var(--ds-2);
+}
 /* A choice's hint, or the phase of the request it started, on one line */
 .ds-pop-list .ds-menu-item > .ds-muted {
   display: inline-flex;

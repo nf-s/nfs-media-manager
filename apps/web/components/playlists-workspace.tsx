@@ -5,6 +5,7 @@ import {
   BrowseSourceFilterPill,
 } from './browse-source-filter'
 
+import { useDialogDrafts } from '@/hooks/use-background-dialog'
 import { useBrowseSelection } from '@/hooks/useBrowseSelection'
 import {
   BrowseSelectAllMatching,
@@ -99,6 +100,7 @@ import {
 } from './playlist-directory-filters'
 import { ResultLineSlot } from './result-line'
 import {
+  directoryPlaylistTarget,
   playlistFolderPath,
   playlistParent,
   usePlaylistFolders,
@@ -107,7 +109,6 @@ import {
   DirectoryFolderHeading,
   PlaylistDirectoryFolderDialog,
   directoryFolderPath,
-  directoryPlaylistTarget,
   type DirectoryFolderDialog,
 } from './playlist-directory-management'
 import {
@@ -147,8 +148,6 @@ export { formatPlaylistDuration, invalidatePlaylists }
 
 const PLAYLISTS = { one: 'playlist', other: 'playlists' }
 const TRACKS = { one: 'track', other: 'tracks' }
-/** Room for the row's menu or remove button. */
-const ACTIONS_WIDTH = 44
 // Keep the page's single trigger and its client-side portal linked across hydration.
 const newPlaylistId = 'playlists-create'
 
@@ -195,9 +194,22 @@ export default function PlaylistsWorkspace() {
   const tree = folderQuery.data
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
   const [located, setLocated] = useState<string | null>(null)
-  const [folderDialog, setFolderDialog] = useState<DirectoryFolderDialog>()
-  const [playlistFolder, setPlaylistFolder] = useState<string>()
-  const folderPlaylistAnchor = useRef<HTMLElement | null>(null)
+  const folderDialogs = useDialogDrafts<{
+    dialog: DirectoryFolderDialog
+    library: typeof library
+  }>()
+  function openFolderDialog(dialog: DirectoryFolderDialog) {
+    folderDialogs.open({ dialog, library })
+  }
+  const names = useDialogDrafts<
+    {
+      anchor: { current: HTMLElement }
+      library: typeof library
+    } & (
+      | { mode: 'create'; folderId: string }
+      | { mode: 'rename'; playlist: PlaylistSummary }
+    )
+  >()
   const focusedFolder =
     tree?.folders.find((folder) => folder.id === located)?.id ?? null
   const folderLocation = host.params.get('folder')
@@ -238,14 +250,13 @@ export default function PlaylistsWorkspace() {
   ).data
   const sortBy =
     sortOptions.find((option) => option.key === requested)?.key ?? 'name'
-  const filterColumns = playlistColumns.flatMap(({ key, label }) =>
-    key === 'actions' ? [] : [{ key, label }],
-  )
+  const filterColumns = playlistColumns.map(({ key, label }) => ({
+    key,
+    label,
+  }))
   const active = filterColumns.filter(({ key }) => directory.summary(key))
   const actions = useLibraryPlaylistActions()
   const newPlaylistButton = useRef<HTMLButtonElement>(null)
-  const renameAnchor = useRef<HTMLElement | null>(null)
-  const [renaming, setRenaming] = useState<PlaylistSummary | null>(null)
   const [outcome, setOutcome] = useState<{
     id: string
     message: string
@@ -457,9 +468,7 @@ export default function PlaylistsWorkspace() {
   )
   const layout = columns.layout([
     rowSelectionWidth,
-    ...shown.map((column) =>
-      column.key === 'actions' ? ACTIONS_WIDTH : column.key,
-    ),
+    ...shown.map((column) => column.key),
   ])
   function toggleFolder(id: string) {
     setExpanded((previous) => {
@@ -506,8 +515,12 @@ export default function PlaylistsWorkspace() {
       playlist.origin === 'library'
         ? playlistRowMenuItems(playlist, library, {
             rename: (anchor) => {
-              renameAnchor.current = anchor
-              setRenaming(playlist)
+              names.open({
+                mode: 'rename',
+                anchor: { current: anchor },
+                playlist,
+                library,
+              })
             },
             remove: () =>
               void actions.remove({
@@ -522,7 +535,7 @@ export default function PlaylistsWorkspace() {
           {
             label: 'Move to folder…',
             onSelect: () =>
-              setFolderDialog({
+              openFolderDialog({
                 action: 'move',
                 target,
                 parentId: playlistFolderId(playlist),
@@ -651,17 +664,14 @@ export default function PlaylistsWorkspace() {
           )}
         </TableCell>
         {shown.map((column) =>
-          column.key === 'actions' ? (
-            <TableCell key={column.key} align="end">
-              {rowActions(playlist)}
-            </TableCell>
-          ) : column.key === 'name' ? (
+          column.key === 'name' ? (
             <TableCell key={column.key} sticky={rowSelectionWidth} stickyEdge>
               <div style={folderIndent(depth)}>
                 <PlaylistNameCell
                   playlist={playlist}
                   library={library}
                   more={phoneMenu(playlist)}
+                  actions={rowActions(playlist)}
                   notes={playlistFolderLink(playlist)}
                 />
               </div>
@@ -697,10 +707,14 @@ export default function PlaylistsWorkspace() {
         onToggle={() => toggleFolder(folder.id)}
         onLocate={() => locateFolder(folder.id)}
         onNewPlaylist={(anchor) => {
-          folderPlaylistAnchor.current = anchor
-          setPlaylistFolder(folder.id)
+          names.open({
+            mode: 'create',
+            anchor: { current: anchor },
+            folderId: folder.id,
+            library,
+          })
         }}
-        onDialog={setFolderDialog}
+        onDialog={openFolderDialog}
       />
     )
   }
@@ -714,7 +728,7 @@ export default function PlaylistsWorkspace() {
           type="button"
           variant="ghost"
           size="xs"
-          onClick={() => setFolderDialog({ action: 'fill', folder })}
+          onClick={() => openFolderDialog({ action: 'fill', folder })}
         >
           Move playlists here
         </Button>
@@ -757,7 +771,10 @@ export default function PlaylistsWorkspace() {
               <Button
                 type="button"
                 onClick={() =>
-                  setFolderDialog({ action: 'create', parentId: focusedFolder })
+                  openFolderDialog({
+                    action: 'create',
+                    parentId: focusedFolder,
+                  })
                 }
               >
                 <FolderPlus className="ds-i" data-size="sm" aria-hidden />
@@ -812,58 +829,66 @@ export default function PlaylistsWorkspace() {
           onSubmit={(name, id) => actions.create(library, name, id)}
         />
       )}
-      {playlistFolder && (
+      {names.drafts.map(({ key, value }) => (
         <PlaylistNamePopover
-          key={playlistFolder}
-          mode="create"
-          anchor={folderPlaylistAnchor}
+          key={key}
+          mode={value.mode}
+          anchor={value.anchor}
           showOnMount
           sheet
-          folderDestination={{ library, initialFolderId: playlistFolder }}
-          onSubmit={async (name, id) => {
-            await actions.create(library, name, id)
-            if (id) locateFolder(id)
-          }}
-          onOpenChange={(open) => {
-            if (!open) setPlaylistFolder(undefined)
-          }}
-        />
-      )}
-      {folderDialog && (
-        <PlaylistDirectoryFolderDialog
-          dialog={folderDialog}
-          library={library}
-          tree={tree}
-          scope={request}
-          onClose={() => setFolderDialog(undefined)}
-          onSuccess={(id) => {
-            if (folderDialog.action === 'move-selection') selection.clear()
-            if (id) {
-              locateFolder(id)
-              setReveal(id)
-            } else setLocated(null)
-            setFolderDialog(undefined)
-          }}
-        />
-      )}
-      {renaming && (
-        <PlaylistNamePopover
-          key={renaming.id}
-          mode="rename"
-          anchor={renameAnchor}
-          initialName={renaming.name}
-          showOnMount
-          sheet
-          onSubmit={(name) =>
-            actions.rename(
-              { id: renaming.id, name: renaming.name, library },
-              name,
-            )
+          initialName={
+            value.mode === 'rename' ? value.playlist.name : undefined
           }
+          folderDestination={
+            value.mode === 'create'
+              ? { library: value.library, initialFolderId: value.folderId }
+              : undefined
+          }
+          onSubmit={async (name, id) => {
+            if (value.mode === 'rename') {
+              await actions.rename(
+                {
+                  id: value.playlist.id,
+                  name: value.playlist.name,
+                  library: value.library,
+                },
+                name,
+              )
+            } else {
+              await actions.create(value.library, name, id)
+              if (id && names.latest(key) && value.library === library)
+                locateFolder(id)
+            }
+          }}
           onOpenChange={(open) => {
-            if (!open) setRenaming(null)
+            if (!open) names.close(key)
           }}
         />
+      ))}
+      {folderDialogs.drafts.map(
+        ({ key, value: { dialog: folderDialog, library: source } }) => (
+          <PlaylistDirectoryFolderDialog
+            key={key}
+            dialog={folderDialog}
+            library={source}
+            tree={source === library ? tree : undefined}
+            scope={request}
+            onClose={() => folderDialogs.close(key)}
+            onSuccess={(id) => {
+              folderDialogs.close(key)
+              if (folderDialog.action === 'move-selection')
+                selection.complete(null)
+              if (!folderDialogs.latest(key) || source !== library) {
+                if (id) setExpanded((previous) => new Set([...previous, id]))
+                return
+              }
+              if (id) {
+                locateFolder(id)
+                setReveal(id)
+              } else setLocated(null)
+            }}
+          />
+        ),
       )}
       <div className="sec-notices">
         {((!hierarchy && query.isError) || folderErrors.length > 0) && (
@@ -1170,12 +1195,12 @@ export default function PlaylistsWorkspace() {
                         key={`folder-${folder.id}`}
                         className="playlist-folder-row"
                       >
-                        <TableCell sticky={0} />
                         {shown.map((column) =>
                           column.key === 'name' ? (
                             <TableCell
                               key={column.key}
-                              sticky={rowSelectionWidth}
+                              colSpan={2}
+                              sticky={0}
                               stickyEdge
                             >
                               <div style={folderIndent(group.depth)}>
@@ -1296,7 +1321,7 @@ export default function PlaylistsWorkspace() {
               <Button
                 type="button"
                 onClick={() =>
-                  setFolderDialog({
+                  openFolderDialog({
                     action: 'move-selection',
                     count: selection.count,
                     resolve: selection.resolve,

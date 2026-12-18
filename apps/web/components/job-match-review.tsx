@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { ArtistProfileProviderSchema } from '@repo/schemas/artist-profiles'
 import type { NeedsMatchQuery } from '@repo/schemas/find-match'
@@ -25,17 +25,26 @@ export function JobMatchReview({
   jobId,
   onDone,
   onClose,
+  onPendingChange,
 }: {
   scope: { kind: NeedsMatchQuery['kind']; id: string }
   provider: string
   jobId: string
   onDone?: () => void
   onClose?: () => void
+  onPendingChange?: (pending: boolean) => void
 }) {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
   const [closed, setClosed] = useState(false)
   const [refreshId, setRefreshId] = useState<string>()
+  const active = useRef(true)
+  useEffect(() => {
+    active.current = true
+    return () => {
+      active.current = false
+    }
+  }, [])
   const receipt = useSubmittedJob(refreshId)
   const catalog = useSourceCatalog()
   const source = catalog.data?.find((entry) => entry.id === provider)
@@ -72,10 +81,12 @@ export function JobMatchReview({
     query: query.data.query ?? undefined,
     cancel: onClose ?? (() => setClosed(true)),
     chosen: () => {
+      if (!active.current) return
       setClosed(true)
       onDone?.()
     },
     onJob: (job) => setRefreshId(job.id),
+    onPendingChange,
   }
   if (scope.kind === 'artist')
     return (

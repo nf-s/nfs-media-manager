@@ -3,6 +3,8 @@
 import { ReadButton } from '@/components/read-button'
 import { useResultAction } from './result-feedback'
 import {
+  useEffect,
+  useRef,
   type ComponentProps,
   type CSSProperties,
   type HTMLAttributes,
@@ -510,5 +512,40 @@ export function RowSkeleton({ ratio }: { ratio?: ArtRatio }) {
         <Skeleton height={12} width="60%" />
       </div>
     </div>
+  )
+}
+
+/** Loads the next page of an open group when its placeholder rows scroll into view. */
+export function MoreRows({
+  count,
+  loading,
+  onVisible,
+}: {
+  count: number
+  loading: boolean
+  onVisible: () => void
+}) {
+  const first = useRef<HTMLDivElement>(null)
+  const latest = useRef(onVisible)
+  latest.current = onVisible
+  useEffect(() => {
+    const element = first.current
+    if (!element || loading || typeof IntersectionObserver !== 'function')
+      return
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) latest.current()
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [loading])
+  return (
+    <>
+      <div ref={first} aria-hidden="true">
+        <RowSkeleton />
+      </div>
+      {Array.from({ length: Math.min(count, 4) - 1 }, (_, index) => (
+        <RowSkeleton key={index} />
+      ))}
+    </>
   )
 }

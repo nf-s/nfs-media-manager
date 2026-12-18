@@ -46,7 +46,7 @@ export function useLibraryPlaylistActions() {
   return {
     async rename(playlist: Playlist, name: string) {
       await renameLibraryPlaylist(apiBaseUrl, playlist.id, name)
-      await refresh(playlist.id)
+      void refresh(playlist.id)
     },
     /** New playlist on the Playlists page: an empty playlist in `library`. */
     async create(
@@ -60,7 +60,7 @@ export function useLibraryPlaylistActions() {
         name,
         ...(folderId ? { folderId } : {}),
       })
-      await refresh(playlist.id)
+      void refresh(playlist.id)
       report({
         text: createdPlaylistText(playlist.name),
         playlist: { id: playlist.id, library },

@@ -2,6 +2,7 @@
 
 import { ReadButton } from '@/components/read-button'
 import { useDeferredValue, useEffect, useId, useRef, useState } from 'react'
+import { useBackgroundDialog } from '@/hooks/use-background-dialog'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { X } from 'lucide-react'
 import { PaginatedDataSchema } from '@repo/schemas/common'
@@ -348,24 +349,23 @@ export function TrackMergePanel({
         ? changeTrackScrobbleMatch(apiBaseUrl, track.id, chosen.id, correction)
         : mergeLibraryTrack(apiBaseUrl, track, chosen, namesOnly),
     onSuccess: async ({ targetId, sourceRemoved }) => {
-      onMerged(targetId, sourceRemoved)
-      onClose()
+      if (dialog.current) {
+        onMerged(targetId, sourceRemoved)
+        onClose()
+      }
       await invalidateScrobbleLinks(
         client,
         sourceRemoved || (!correction && !namesOnly) ? track.id : undefined,
       )
     },
   })
+  useBackgroundDialog(
+    dialog,
+    merge.isPending,
+    correction ? 'Saving match…' : 'Merging…',
+  )
   useEffect(() => {
-    const element = dialog.current
-    const previous = document.activeElement
-    if (!element?.open) element?.showModal()
-    element?.querySelector('input')?.focus()
-    return () => {
-      element?.close()
-      if (previous instanceof HTMLElement && previous.isConnected)
-        previous.focus({ preventScroll: true })
-    }
+    dialog.current?.querySelector('input')?.focus()
   }, [])
   return (
     <dialog
@@ -375,11 +375,11 @@ export function TrackMergePanel({
       onCancel={(event) => {
         event.preventDefault()
         event.stopPropagation()
-        if (!merge.isPending) onClose()
+        onClose()
       }}
       onClick={(event) => {
         event.stopPropagation()
-        if (!merge.isPending && event.target === event.currentTarget) onClose()
+        if (event.target === event.currentTarget) onClose()
       }}
       onKeyDown={(event) => event.stopPropagation()}
     >
@@ -400,7 +400,6 @@ export function TrackMergePanel({
             aria-label={
               correction ? 'Close scrobble match' : 'Close track merge'
             }
-            disabled={merge.isPending}
             onClick={onClose}
           >
             <X className="ds-i" aria-hidden="true" />

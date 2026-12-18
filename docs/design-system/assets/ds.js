@@ -616,7 +616,7 @@
   function idCell(item, o = {}) {
     const lead =
       o.thumb === false ? '' : o.thumb === 'slot' ? THUMB_SLOT : thumb(item)
-    return `<span class="ds-cell-id">${lead}<a class="ds-cell-title" href="#">${esc(item.title)}</a>${itemPlay(item, 'row', o)}</span>`
+    return `<span class="ds-cell-id">${lead}<a class="ds-cell-title" href="#">${esc(item.title)}</a>${itemPlay(item, 'row', o)}${o.actions || ''}</span>`
   }
 
   /* An album's own tracklist (its Overview's Tracks): selection, #, Title,
@@ -1139,7 +1139,7 @@
   const popChoice = (ic, label, hint) =>
     `<button type="button" class="ds-menu-item" title="${esc(label)}">${icon(ic, { size: 'sm' })}<span class="ds-truncate">${esc(label)}</span>${hint ? `<span class="ds-muted">${esc(hint)}</span>` : ''}</button>`
   const popList = (choices, o = {}) =>
-    `<label class="ds-search">${icon('search', { size: 'sm' })}<input type="search" placeholder="Find a playlist" aria-label="Find a playlist"${attrs({ value: o.query })} /></label><div class="ds-pop-list">${popChoice('plus', 'New playlist…')}${choices
+    `<label class="ds-search">${icon('search', { size: 'sm' })}<input type="search" placeholder="Find a playlist" aria-label="Find a playlist"${attrs({ value: o.query })} /></label><div class="ds-pop-list">${popChoice('plus', 'New playlist…')}${popChoice('folder', 'New folder…')}${choices
       .map(([label, hint, ic]) => popChoice(ic || 'listMusic', label, hint))
       .join(
         '',

@@ -34,6 +34,7 @@ import {
   formatItemCount,
   EMPTY_VALUE,
 } from '@repo/ui/lib/format'
+import { useDialogDrafts } from '@/hooks/use-background-dialog'
 import { useVirtualTable } from '@/hooks/useVirtualTable'
 import { fetchApiData } from '@/utils/api'
 import { queueArtistRefresh } from '@/utils/artist-providers'
@@ -121,7 +122,15 @@ export function MatchViews({
   )
 }
 
-export function DecisionEvidence({ decision }: { decision: MatchDecision }) {
+export function DecisionEvidence({
+  decision,
+  onSaved,
+  onPendingChange,
+}: {
+  decision: MatchDecision
+  onSaved?: () => void
+  onPendingChange?: (pending: boolean) => void
+}) {
   const { matcher, chosen } = decision
   return (
     <div className="data-stack">
@@ -195,6 +204,8 @@ export function DecisionEvidence({ decision }: { decision: MatchDecision }) {
       {decision.action === 'no-match' && !decision.supersededById && (
         <MatchAvailabilityAction
           input={{ action: 'restore-automatic', decisionId: decision.id }}
+          onSaved={onSaved}
+          onPendingChange={onPendingChange}
         />
       )}
     </div>
@@ -265,7 +276,7 @@ export function MatchReview({
     key: 'when',
     direction: 'desc',
   })
-  const [selected, setSelected] = useState<{ row: Row; index: number }>()
+  const reviews = useDialogDrafts<{ row: Row; index: number }>()
   const catalog = useSourceCatalog()
   const q = useDeferredValue(search.trim())
   const applied = Object.entries(filters).filter(([, value]) => value.trim())
@@ -368,23 +379,6 @@ export function MatchReview({
         setFilters({ ...filters, [name]: event.target.value }),
     }
   }
-  function close() {
-    setSelected(undefined)
-  }
-  const row = selected?.row
-  const subject = row && ('subject' in row ? row.subject : row)
-  const jobId = row && ('subject' in row ? row.matcher.jobId : row.jobId)
-  const itemId =
-    row &&
-    ('subject' in row
-      ? row.subject.kind === kind
-        ? row.subject.id
-        : row.chosen?.referenceType === 'library-' + kind
-          ? row.chosen.externalId
-          : null
-      : row.review?.target
-        ? null
-        : (row.review?.sourceId ?? row.id))
   return (
     <ResultSection
       className="browse-workspace"
@@ -571,7 +565,7 @@ export function MatchReview({
                         align={column.key === 'candidates' ? 'end' : undefined}
                       >
                         {cell(entry, column.key, () =>
-                          setSelected({ row: entry, index }),
+                          reviews.open({ row: entry, index }),
                         )}
                       </TableCell>
                     ))}
@@ -598,88 +592,136 @@ export function MatchReview({
           </SecondaryTableSelectionBar>
         )}
       </SecondaryTableFrame>
-      {row && subject && selected && (
-        <FilterDialog
-          inspector
-          open
+      {reviews.drafts.map(({ key, value: { row, index } }) => (
+        <ReviewDialog
+          key={key}
+          row={row}
+          kind={kind}
           title={title}
-          closeLabel="Close review"
-          onClose={close}
-          bodyClassName="ds-inspector-body sec-stack"
-        >
-          <div className="data-stack">
-            <strong>
-              {itemId ? (
-                <DetailLink
-                  kind={kind}
-                  id={itemId}
-                  tab="sources"
-                  view={{ sourceProvider: row.provider }}
-                  onClick={close}
-                >
-                  {identityText(subject.identity) || 'Open item'}
-                </DetailLink>
-              ) : (
-                identityText(subject.identity)
-              )}
-            </strong>
-            <span className="ds-actions">
-              {row.provider} · {row.step}{' '}
-              {jobId && (
-                <DetailLink kind="job" id={jobId} onClick={close}>
-                  Open job
-                </DetailLink>
-              )}
-            </span>
-            {'recordingMatch' in row && row.recordingMatch && (
-              <div>
-                <strong>
-                  Recording credits · {row.recordingMatch.title} ·{' '}
-                  {row.recordingMatch.externalId}
-                </strong>
-                <ul>
-                  {row.recordingMatch.tracks.map((track) => (
-                    <li key={track.id}>
-                      <DetailLink kind="track" id={track.id} onClick={close}>
-                        {track.title}
-                      </DetailLink>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-            {'subject' in row ? (
-              <DecisionEvidence decision={row} />
-            ) : row.review ? (
-              <TaskMatchReview
-                key={row.id + row.step + row.review.revision}
-                row={row}
-                review={row.review}
-                onClose={close}
-              />
-            ) : (
-              kind !== 'track' &&
-              row.jobId && (
-                <JobMatchReview
-                  key={JSON.stringify([row.id, row.jobId])}
-                  scope={{ kind, id: row.id }}
-                  provider={row.provider}
-                  jobId={row.jobId}
-                  onClose={close}
-                  onDone={() => {
-                    const next = query.slots.find(
-                      (slot) => slot.index === selected.index + 1,
-                    )?.item
-                    setSelected(
-                      next ? { row: next, index: selected.index } : undefined,
-                    )
-                  }}
-                />
-              )
-            )}
-          </div>
-        </FilterDialog>
-      )}
+          close={() => reviews.close(key)}
+          onDone={() => {
+            reviews.close(key)
+            if (!reviews.latest(key)) return
+            const next = query.slots.find(
+              (slot) => slot.index === index + 1,
+            )?.item
+            if (next) reviews.open({ row: next, index })
+          }}
+        />
+      ))}
     </ResultSection>
+  )
+}
+
+function ReviewDialog({
+  row,
+  kind,
+  title,
+  close,
+  onDone,
+}: {
+  row: Row
+  kind: Kind | 'track'
+  title: string
+  close: () => void
+  onDone: () => void
+}) {
+  const [taskPending, setTaskPending] = useState(false)
+  const [nestedPending, setNestedPending] = useState(false)
+  const subject = 'subject' in row ? row.subject : row
+  const jobId = 'subject' in row ? row.matcher.jobId : row.jobId
+  const itemId =
+    'subject' in row
+      ? row.subject.kind === kind
+        ? row.subject.id
+        : row.chosen?.referenceType === 'library-' + kind
+          ? row.chosen.externalId
+          : null
+      : row.review?.target
+        ? null
+        : (row.review?.sourceId ?? row.id)
+  return (
+    <FilterDialog
+      inspector
+      open
+      title={title}
+      closeLabel="Close review"
+      onClose={close}
+      pending={taskPending || nestedPending}
+      pendingLabel={nestedPending ? '' : 'Saving match…'}
+      bodyClassName="ds-inspector-body sec-stack"
+    >
+      <div className="data-stack">
+        <strong>
+          {itemId ? (
+            <DetailLink
+              kind={kind}
+              id={itemId}
+              tab="sources"
+              view={{ sourceProvider: row.provider }}
+              onClick={close}
+            >
+              {identityText(subject.identity) || 'Open item'}
+            </DetailLink>
+          ) : (
+            identityText(subject.identity)
+          )}
+        </strong>
+        <span className="ds-actions">
+          {row.provider} · {row.step}{' '}
+          {jobId && (
+            <DetailLink kind="job" id={jobId} onClick={close}>
+              Open job
+            </DetailLink>
+          )}
+        </span>
+        {'recordingMatch' in row && row.recordingMatch && (
+          <div>
+            <strong>
+              Recording credits · {row.recordingMatch.title} ·{' '}
+              {row.recordingMatch.externalId}
+            </strong>
+            <ul>
+              {row.recordingMatch.tracks.map((track) => (
+                <li key={track.id}>
+                  <DetailLink kind="track" id={track.id} onClick={close}>
+                    {track.title}
+                  </DetailLink>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {'subject' in row ? (
+          <DecisionEvidence
+            decision={row}
+            onSaved={close}
+            onPendingChange={setTaskPending}
+          />
+        ) : row.review ? (
+          <TaskMatchReview
+            key={row.id + row.step + row.review.revision}
+            row={row}
+            review={row.review}
+            onClose={close}
+            onPendingChange={setTaskPending}
+            onNestedPendingChange={setNestedPending}
+          />
+        ) : (
+          kind !== 'track' &&
+          row.jobId && (
+            <JobMatchReview
+              key={JSON.stringify([row.id, row.jobId])}
+              scope={{ kind, id: row.id }}
+              provider={row.provider}
+              jobId={row.jobId}
+              onClose={close}
+              onPendingChange={setTaskPending}
+              onDone={onDone}
+            />
+          )
+        )}
+      </div>
+    </FilterDialog>
   )
 }

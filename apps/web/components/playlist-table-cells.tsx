@@ -58,7 +58,7 @@ function DateValue({
 export type PlaylistColumn = TableColumn &
   (
     | { key: PlaylistBrowseSort; sortable: true }
-    | { key: 'savedView' | 'actions' | 'seriesType'; sortable: false }
+    | { key: 'savedView' | 'seriesType'; sortable: false }
   )
 
 /** The Playlists table's columns that hold a number, aligned to the end. */
@@ -72,7 +72,7 @@ export const playlistNumericColumns = new Set<string>([
 
 /**
  * PL-50: Playlist, Type, Source, the count in the library's noun, Saved
- * view, Updated and the row's menu by default. Every other column stays
+ * view and Updated. The menu stays beside the name. Every other column stays
  * available under Columns.
  */
 export function playlistColumnsFor(
@@ -186,7 +186,6 @@ export function playlistColumnsFor(
       width: 150,
       defaultVisible: false,
     },
-    { key: 'actions', sortable: false, label: 'Actions' },
   ]
   // The columns hidden by default are imported playlists'; a library without
   // imported playlists has none of them.
@@ -208,6 +207,7 @@ export function PlaylistNameCell({
   playlist,
   library,
   more,
+  actions,
   opens,
   notes,
 }: {
@@ -216,6 +216,7 @@ export function PlaylistNameCell({
     | Pick<PlaylistSummary, 'id' | 'name' | 'artworkUrl'>
   library: LibraryPlaylistLibrary
   more?: ReactNode
+  actions?: ReactNode
   opens?: { kind: 'collection'; id: string; mediaType?: 'album' | 'film' }
   /** After the name: such as the evidence of a collection membership. */
   notes?: ReactNode
@@ -269,6 +270,7 @@ export function PlaylistNameCell({
       {!target && summary && (
         <PlaylistRowPlayback playlist={summary} library={library} more={more} />
       )}
+      {actions}
     </span>
   )
 }
@@ -306,13 +308,13 @@ export function PlaylistRowPlayback({
   ) : null
 }
 
-/** A Playlists table cell's value for every column but Playlist and Actions. */
+/** A Playlists table cell's value for every column except Playlist. */
 export function PlaylistColumnValue({
   column,
   playlist,
   library,
 }: {
-  column: Exclude<PlaylistColumn['key'], 'name' | 'actions'>
+  column: Exclude<PlaylistColumn['key'], 'name'>
   playlist: PlaylistSummary
   library: LibraryPlaylistLibrary
 }) {

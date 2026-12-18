@@ -1,5 +1,7 @@
 'use client'
 
+import { useBackgroundDialog } from '@/hooks/use-background-dialog'
+
 import { invalidatePublicPlaylistRows } from '@/utils/library-playlists'
 import { useEffect, useId, useRef, useState, type RefObject } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -438,15 +440,12 @@ function MatchDialog({
     },
   })
 
-  useEffect(() => {
-    const element = dialog.current
-    const origin = trigger.current
-    if (!element?.open) element?.showModal()
-    return () => {
-      element?.close()
-      if (origin?.isConnected) origin.focus({ preventScroll: true })
-    }
-  }, [trigger])
+  useBackgroundDialog(
+    dialog,
+    write.isPending,
+    write.variables && 'targetId' in write.variables ? 'Matching…' : 'Undoing…',
+    trigger.current,
+  )
 
   const title = verifiedMerge
     ? 'Verified match'
@@ -488,11 +487,11 @@ function MatchDialog({
       onCancel={(event) => {
         event.preventDefault()
         event.stopPropagation()
-        if (!changePending) onClose()
+        onClose()
       }}
       onClick={(event) => {
         event.stopPropagation()
-        if (!changePending && event.target === event.currentTarget) onClose()
+        if (event.target === event.currentTarget) onClose()
       }}
       onDoubleClick={(event) => event.stopPropagation()}
       onKeyDown={(event) => event.stopPropagation()}
@@ -510,7 +509,6 @@ function MatchDialog({
             icon
             aria-label="Close dialog"
             onClick={onClose}
-            disabled={changePending}
           >
             <X className="ds-i" aria-hidden="true" />
           </Button>

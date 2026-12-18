@@ -59,6 +59,7 @@ function directoryGroups(
   expanded: ReadonlySet<string>,
   total: number | undefined,
   scope: PlaylistDirectoryScope,
+  skipItemsIn?: string,
 ) {
   const children = new Map<string | null, PlaylistFolder[]>()
   const members = new Map<string, number>()
@@ -74,6 +75,7 @@ function directoryGroups(
   for (const { folderId } of tree.members)
     members.set(folderId, (members.get(folderId) ?? 0) + 1)
   for (const [folderId, count] of members) {
+    if (folderId === skipItemsIn) continue
     const path = new Set<string>()
     let cursor: string | null = folderId
     while (cursor && !path.has(cursor)) {
@@ -105,6 +107,7 @@ function directoryGroups(
       })
       if (expanded.has(folder.id)) append(folder.id, depth + 1)
     }
+    if (parentId === skipItemsIn) return
     groups.push({
       kind: 'items',
       parentId,
@@ -154,6 +157,7 @@ export function usePlaylistDirectoryWindow(
   scope: PlaylistDirectoryScope,
   view: BrowseView,
   viewport: Viewport,
+  skipItemsIn?: string,
 ) {
   const client = useQueryClient()
   const { columns, gap, rowHeight, scrollTop, viewportHeight, headerHeight } =
@@ -167,7 +171,7 @@ export function usePlaylistDirectoryWindow(
   const margin = rowHeight * 4
   let top = 0
   const groups = (
-    tree ? directoryGroups(tree, expanded, total, scope) : []
+    tree ? directoryGroups(tree, expanded, total, scope, skipItemsIn) : []
   ).map((group) => {
     if (group.kind === 'folder') {
       const height = folderRowHeight

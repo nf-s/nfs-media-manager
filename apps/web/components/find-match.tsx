@@ -1,7 +1,7 @@
 'use client'
 
 import { ReadButton } from '@/components/read-button'
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Job } from '@repo/schemas/job'
 import { ExternalLink } from 'lucide-react'
@@ -53,6 +53,7 @@ export type FindMatchContext = {
   /** Called after a candidate is stored, to show the row's history. */
   chosen: () => void
   onJob?: (job: Job) => void
+  onPendingChange?: (pending: boolean) => void
 }
 
 type FindMatchChoice = { job?: Job; refreshError?: string }
@@ -109,10 +110,12 @@ export function MatchAvailabilityAction({
   input,
   onSaved,
   disabled,
+  onPendingChange,
 }: {
   input: MatchAvailability
   onSaved?: () => void
   disabled?: boolean
+  onPendingChange?: (pending: boolean) => void
 }) {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
@@ -127,10 +130,12 @@ export function MatchAvailabilityAction({
         { method: 'POST', body: JSON.stringify(input) },
       ),
     onSuccess: () => {
-      onSaved?.()
       void client.invalidateQueries({ queryKey: ['jobs'] })
     },
   })
+  useEffect(() => {
+    onPendingChange?.(change.isPending)
+  }, [change.isPending, onPendingChange])
   return (
     <>
       <ConfirmAction
@@ -148,7 +153,7 @@ export function MatchAvailabilityAction({
           error: 'Could not save',
         })}
         confirmLabel={reopen ? 'Reopen' : 'No match'}
-        onConfirm={() => change.mutate()}
+        onConfirm={() => change.mutate(undefined, { onSuccess: onSaved })}
       >
         {reopen ? 'Reopen' : 'No match at this provider'}
       </ConfirmAction>
@@ -285,6 +290,10 @@ export function FindMatch({
       if (lookup) void client.invalidateQueries({ queryKey: ['jobs'] })
     },
   })
+  const { onPendingChange } = context
+  useEffect(() => {
+    onPendingChange?.(choose.isPending)
+  }, [choose.isPending, onPendingChange])
   const value = searchFieldValue(
     text,
     request,
@@ -595,6 +604,7 @@ export function FindMatch({
             }}
             disabled={busy}
             onSaved={context.chosen}
+            onPendingChange={onPendingChange}
           />
         </div>
       )}

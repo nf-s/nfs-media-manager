@@ -361,6 +361,91 @@ test('a mixed Browse selection adds only the existing Spotify recording without 
   await page.unrouteAll({ behavior: 'wait' })
 })
 
+test('recent playlists keep names and folder paths inside separate rows', async ({
+  page,
+}) => {
+  await prepareSpotifyPlaylist(page)
+  const names = [
+    'First mix',
+    'Quiet rotation',
+    'A playlist name that extends well beyond the width of the picker',
+  ]
+  const folders = [
+    'Mixes',
+    'Late night',
+    'A long nested folder path that exceeds the width of the picker',
+  ]
+  await page.route('**/api/v1/library-playlists/recent?*', (route) =>
+    route.fulfill({
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: {
+          items: names.map((name, index) => ({
+            source: 'spotify',
+            playlist: { id: 'fixture' + index, name },
+          })),
+        },
+      },
+    }),
+  )
+  await page.route('**/api/v1/library-playlists/folders?*', (route) =>
+    route.fulfill({
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: {
+          folders: folders.map((name, index) => ({
+            name,
+            id: 'folder' + index,
+            parentId: index ? 'folder0' : null,
+            library: 'tracks',
+            updatedAt: '2026-10-01T00:00:00.000Z',
+          })),
+          members: [1, 0, 2].map((number, index) => ({
+            origin: 'imported',
+            playlistId: 'fixture' + index,
+            folderId: 'folder' + number,
+          })),
+        },
+      },
+    }),
+  )
+  await page.goto('/tracks/track_3c533604ddc8e1666b42')
+  await page
+    .getByRole('button', { name: 'Add to playlist', exact: true })
+    .click()
+  const recent = page.getByRole('group', { name: 'Recently added to' })
+  await expect(
+    recent.getByText('Mixes / Late night', { exact: true }),
+  ).toBeVisible()
+  await page.evaluate(() => document.fonts.ready.then(() => {}))
+  const rows = recent.getByRole('button')
+  await expect(rows).toHaveCount(names.length)
+  for (const row of await rows.all()) {
+    const spacing = await row.evaluate((button) => {
+      const rect = button.getBoundingClientRect()
+      const title = button
+        .querySelector('.ds-truncate')
+        ?.getBoundingClientRect()
+      const path = button.querySelector('.ds-row-by')?.getBoundingClientRect()
+      const hint = button.querySelector('.ds-muted')?.getBoundingClientRect()
+      if (!title || !path || !hint)
+        throw new Error('Missing playlist, path or service')
+      return {
+        top: title.top - rect.top,
+        bottom: rect.bottom - path.bottom,
+        gap: path.top - title.bottom,
+        hint: hint.left - Math.max(path.right, title.right),
+      }
+    })
+    expect(spacing.top).toBeGreaterThan(0)
+    expect(spacing.bottom).toBeGreaterThan(0)
+    expect(spacing.gap).toBeGreaterThanOrEqual(0)
+    expect(spacing.hint).toBeGreaterThan(0)
+  }
+})
+
 test('the track header searches imported playlists and stores only that track with Undo', async ({
   page,
 }) => {

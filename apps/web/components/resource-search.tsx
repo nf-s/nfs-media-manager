@@ -72,7 +72,7 @@ import {
 } from '@/utils/resource-search'
 import { isWorkspaceTabGesture } from '@/utils/workspace-tab-destination'
 import { maximumTrackScrobbles } from '@/utils/track-browse'
-import { RetryButton, RowSkeleton } from './browse-items'
+import { MoreRows, RetryButton, RowSkeleton } from './browse-items'
 import { replaceWorkspaceUrl } from './detail-inspector-context'
 import { LibraryScopeToggle } from './library-scope-controls'
 import { useConfig } from './providers'
@@ -159,41 +159,6 @@ export type ShownGroup = {
   group: ResourceSearchGroup
   results: ResourceSearchResult[]
   expanded: boolean
-}
-
-/** Loads the next page of an open group when its placeholder rows scroll into view. */
-function MoreRows({
-  count,
-  loading,
-  onVisible,
-}: {
-  count: number
-  loading: boolean
-  onVisible: () => void
-}) {
-  const first = useRef<HTMLDivElement>(null)
-  const latest = useRef(onVisible)
-  latest.current = onVisible
-  useEffect(() => {
-    const element = first.current
-    if (!element || loading || typeof IntersectionObserver !== 'function')
-      return
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) latest.current()
-    })
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [loading])
-  return (
-    <>
-      <div ref={first} aria-hidden="true">
-        <RowSkeleton />
-      </div>
-      {Array.from({ length: Math.min(count, 4) - 1 }, (_, index) => (
-        <RowSkeleton key={index} />
-      ))}
-    </>
-  )
 }
 
 type LibraryResultsProps = {

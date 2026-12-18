@@ -1,9 +1,11 @@
 'use client'
 
 import { ReadButton } from '@/components/read-button'
+import { useBackgroundDialog } from '@/hooks/use-background-dialog'
 import { useEffect, useId, useRef, useState } from 'react'
 import {
   queryOptions,
+  useIsMutating,
   useMutation,
   useQueries,
   useQuery,
@@ -584,7 +586,10 @@ export function TidalTrackCandidates({
   )
 }
 
-export function useAcceptTidalTrackMatch(trackId: string) {
+export function useAcceptTidalTrackMatch(
+  trackId: string,
+  onAccepted?: () => void,
+) {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
   return useMutation({
@@ -600,8 +605,10 @@ export function useAcceptTidalTrackMatch(trackId: string) {
           body: JSON.stringify(TidalTrackMatchAcceptInputSchema.parse(input)),
         },
       ),
-    onSuccess: (review) =>
-      client.setQueryData([...tidalMatchKey, trackId], review),
+    onSuccess: (review) => {
+      client.setQueryData([...tidalMatchKey, trackId], review)
+      onAccepted?.()
+    },
     onSettled: () => invalidateSpotifySearchJobs(client),
   })
 }
@@ -612,13 +619,15 @@ export function TidalTrackMatchBody({
   review,
   upcs,
   showJob = true,
+  onAccepted,
 }: {
   track: TidalReviewTrack
   review: TidalTrackMatchReview
   upcs: ReadonlySet<string>
   showJob?: boolean
+  onAccepted?: () => void
 }) {
-  const accept = useAcceptTidalTrackMatch(track.id)
+  const accept = useAcceptTidalTrackMatch(track.id, onAccepted)
   const [chosen, setChosen] = useState<TidalTrackCandidate | null>(null)
   const { job, candidates, match } = review
   if (match)
@@ -726,9 +735,11 @@ export function TidalTrackIdentity({ track }: { track: TidalReviewTrack }) {
 export function TidalTrackMatchReviewDialog({
   track,
   onClose,
+  onPendingChange,
 }: {
   track: TidalReviewTrack
   onClose: () => void
+  onPendingChange?: (pending: boolean) => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
@@ -736,16 +747,22 @@ export function TidalTrackMatchReviewDialog({
   const review = useTidalTrackMatch(track.id)
   const upcs = useLibraryAlbumUpcs(track.album?.id)
   const match = useMatchTidalTracks()
+  const accepting =
+    useIsMutating({
+      mutationKey: [...tidalMatchKey, track.id, 'accept'],
+      exact: true,
+    }) > 0
+  const changingMatch = accepting || match.isPending
+  useBackgroundDialog(
+    dialog,
+    changingMatch,
+    match.isPending ? 'Matching on TIDAL…' : 'Saving match…',
+  )
   useEffect(() => {
-    const element = dialog.current
-    const previous = document.activeElement
-    if (!element?.open) element?.showModal()
+    onPendingChange?.(changingMatch)
+  }, [changingMatch, onPendingChange])
+  useEffect(() => {
     closeButton.current?.focus()
-    return () => {
-      element?.close()
-      if (previous instanceof HTMLElement && previous.isConnected)
-        previous.focus({ preventScroll: true })
-    }
   }, [])
   const job = review.data?.job
   const actionFeedback = tidalFeedback(match)
@@ -828,7 +845,22 @@ export function TidalTrackMatchReviewDialog({
                         size="xs"
                         disabled={!canMatch || match.isPending}
                         feedback={actionFeedback}
-                        onClick={() => match.mutate({ trackIds: [track.id] })}
+                        onClick={() =>
+                          match.mutate(
+                            { trackIds: [track.id] },
+                            {
+                              onSuccess: (run) => {
+                                if (
+                                  run.items.some(
+                                    (item) =>
+                                      item.trackId === track.id && item.match,
+                                  )
+                                )
+                                  onClose()
+                              },
+                            },
+                          )
+                        }
                       >
                         Match on TIDAL
                       </Button>
@@ -842,6 +874,9 @@ export function TidalTrackMatchReviewDialog({
                 review={review.data}
                 upcs={upcs}
                 showJob={!job}
+                onAccepted={() => {
+                  if (dialog.current) onClose()
+                }}
               />
               {match.isError && (
                 <Notice tone="danger">

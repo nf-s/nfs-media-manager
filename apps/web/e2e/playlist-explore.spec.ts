@@ -300,10 +300,10 @@ test('Playlist Explore quotes on click and confirms only the current price', asy
   expect(requests).toEqual(['quote'])
   await match.click()
   await confirm.click()
-  await expect(tab.getByText('This quote has changed.')).toBeVisible()
-  await expect(dialog).toHaveCount(0)
+  await expect(dialog.getByText('This quote has changed.')).toBeVisible()
+  await expect(confirm).toHaveCount(0)
   expect(requests).toEqual(['quote', 'quote', 'confirm'])
-  await tab.getByRole('button', { name: 'Check cost again' }).click()
+  await dialog.getByRole('button', { name: 'Check cost again' }).click()
   await expect(
     dialog.getByText(/Sonovault 100 credits · Spotify 0 to 100 searches/),
   ).toBeVisible()

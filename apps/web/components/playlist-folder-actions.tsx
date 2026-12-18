@@ -101,6 +101,7 @@ export function PlaylistImportButton({
   const library = useLibraryView() === 'album' ? 'albums' : 'tracks'
   const [choosing, setChoosing] = useState(false)
   const [folderId, setFolderId] = useState<string | null>(null)
+  const [submitting, setSubmitting] = useState(false)
   const [failure, setFailure] = useState('')
   const tree = usePlaylistFolders(library, choosing)
   const available =
@@ -108,6 +109,8 @@ export function PlaylistImportButton({
     tree.data?.folders.some((folder) => folder.id === folderId)
   const close = () => setChoosing(false)
   async function submit() {
+    if (submitting || pending) return
+    setSubmitting(true)
     setFailure('')
     try {
       await onImport(folderId ? { library, folderId } : undefined)
@@ -115,6 +118,8 @@ export function PlaylistImportButton({
     } catch (error) {
       setFailure(errorMessage(error, 'Could not queue the import. Try again.'))
       void tree.refetch()
+    } finally {
+      setSubmitting(false)
     }
   }
   return (
@@ -122,7 +127,7 @@ export function PlaylistImportButton({
       <Button
         type="button"
         variant={primary ? 'primary' : 'default'}
-        disabled={disabled}
+        disabled={disabled || submitting}
         feedback={feedback}
         title={title}
         aria-label={children}
@@ -138,7 +143,8 @@ export function PlaylistImportButton({
         <BrowseSelectionDialog
           title={children}
           onClose={close}
-          pending={pending}
+          pending={submitting}
+          progress={feedback?.phase === 'pending' ? '' : 'Queuing import…'}
         >
           {description}
           <PlaylistFolderField
@@ -159,7 +165,7 @@ export function PlaylistImportButton({
             failure && <Notice tone="danger">{failure}</Notice>
           )}
           <div className="ds-selection-form-actions">
-            <Button type="button" onClick={close} disabled={pending}>
+            <Button type="button" onClick={close}>
               Cancel
             </Button>
             <Button

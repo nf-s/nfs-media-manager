@@ -230,7 +230,7 @@ function appearanceColumns(
   // Smart playlists hold no entries, so no row has a saved view; the rows
   // have no menu.
   const playlist = playlistColumnsFor(subjectLibraries[subject])
-    .filter((column) => column.key !== 'savedView' && column.key !== 'actions')
+    .filter((column) => column.key !== 'savedView')
     .map((column) => ({
       ...column,
       sort: playlistSort(subject, column.key),
@@ -507,8 +507,7 @@ export function ItemAppearances({
             >
               <ItemValue column={column.key} row={row} />
             </TableCell>
-          ) : column.key === 'actions' ||
-            column.key === 'savedView' ? null : column.key ===
+          ) : column.key === 'savedView' ? null : column.key ===
               tracksColumn(subject) &&
             // An imported playlist's Tracks link to its tracks, as on Playlists.
             !(

@@ -1,5 +1,7 @@
 'use client'
 
+import { useBackgroundDialog } from '@/hooks/use-background-dialog'
+
 import {
   useEffect,
   useId,
@@ -349,16 +351,7 @@ function MergeReviewDialog<Plan>({
   const dialog = useRef<HTMLDialogElement>(null)
   const titleId = useId()
   const [acknowledged, setAcknowledged] = useState<Plan | null>(null)
-  useEffect(() => {
-    const element = dialog.current
-    const previous = document.activeElement
-    if (!element?.open) element?.showModal()
-    return () => {
-      element?.close()
-      if (previous instanceof HTMLElement && previous.isConnected)
-        previous.focus({ preventScroll: true })
-    }
-  }, [])
+  useBackgroundDialog(dialog, pending && !reviewing, 'Merging…')
   const { Review } = adapter
   const acknowledgement = adapter.acknowledgement?.(plan)
   return (
@@ -369,11 +362,11 @@ function MergeReviewDialog<Plan>({
       onCancel={(event) => {
         event.preventDefault()
         event.stopPropagation()
-        if (!pending) onClose()
+        onClose()
       }}
       onClick={(event) => {
         event.stopPropagation()
-        if (!pending && event.target === event.currentTarget) onClose()
+        if (event.target === event.currentTarget) onClose()
       }}
       onKeyDown={(event) => event.stopPropagation()}
     >
@@ -382,13 +375,7 @@ function MergeReviewDialog<Plan>({
           <div className="ds-crumbs">
             <b id={titleId}>{adapter.wording.title(plan)}</b>
           </div>
-          <Button
-            variant="ghost"
-            icon
-            aria-label="Close"
-            disabled={pending}
-            onClick={onClose}
-          >
+          <Button variant="ghost" icon aria-label="Close" onClick={onClose}>
             <X className="ds-i" aria-hidden="true" />
           </Button>
         </div>
@@ -435,9 +422,7 @@ function MergeReviewDialog<Plan>({
             >
               Merge
             </Button>
-            <Button disabled={pending} onClick={onClose}>
-              Cancel
-            </Button>
+            <Button onClick={onClose}>Cancel</Button>
           </div>
         </div>
       </div>
@@ -476,12 +461,6 @@ export function useMerge<Plan>(
     retry: false,
     mutationFn: (request: MergeRequest) => adapter.plan(apiBaseUrl, request),
     onMutate: () => setError(null),
-    onSuccess: (next) => {
-      onPlan?.(adapter.request(next).ids)
-      setReview(next)
-    },
-    onError: (failure) =>
-      setError(errorMessage(failure, 'The merge could not be planned.')),
   })
   const make = useMutation({
     retry: false,
@@ -565,11 +544,23 @@ export function useMerge<Plan>(
         error={error}
         follow={follow}
         onFollow={setFollow}
-        onPlan={(request) => plan.mutate(request)}
+        onPlan={(request) =>
+          plan.mutate(request, {
+            onSuccess: (next) => {
+              onPlan?.(adapter.request(next).ids)
+              setReview(next)
+            },
+            onError: (failure) =>
+              setError(
+                errorMessage(failure, 'The merge could not be planned.'),
+              ),
+          })
+        }
         onMerge={() =>
           make.mutate({ ...adapter.request(review), follow, reviewed: true })
         }
         onClose={() => {
+          plan.reset()
           setReview(null)
           setError(null)
         }}

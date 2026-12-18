@@ -1,10 +1,10 @@
 'use client'
 
 import { useResultAction } from './result-feedback'
+import { useBackgroundDialog } from '@/hooks/use-background-dialog'
 import {
   createContext,
   useContext,
-  useEffect,
   useId,
   useRef,
   useState,
@@ -104,6 +104,8 @@ export function FilterDialog({
   bodyClassName = 'ds-inspector-body browse-drawer-body',
   children,
   onClose,
+  pending = false,
+  pendingLabel = 'Saving match…',
 }: {
   id?: string
   open: boolean
@@ -115,21 +117,13 @@ export function FilterDialog({
   bodyClassName?: string
   children: ReactNode
   onClose: () => void
+  pending?: boolean
+  pendingLabel?: string
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const titleId = useId()
 
-  useEffect(() => {
-    if (!open) return
-    const element = dialog.current
-    const previous = document.activeElement
-    if (!element?.open) element?.showModal()
-    return () => {
-      element?.close()
-      if (previous instanceof HTMLElement && previous.isConnected)
-        previous.focus({ preventScroll: true })
-    }
-  }, [open])
+  useBackgroundDialog(dialog, pending, pendingLabel, undefined, open)
 
   return createPortal(
     <dialog

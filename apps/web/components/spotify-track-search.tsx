@@ -3,6 +3,7 @@
 import { CheckedTrackActions } from './track-merge-bar'
 
 import { ReadButton } from '@/components/read-button'
+import { useBackgroundDialog } from '@/hooks/use-background-dialog'
 import Link from 'next/link'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import {
@@ -918,9 +919,10 @@ export function SpotifyTrackSearchReview(
     onClose: () => void
     searchMode?: 'edit-query' | 'review-results'
     focusOrigin?: HTMLElement
+    onPendingChange?: (pending: boolean) => void
   },
 ) {
-  const { onClose, searchMode, focusOrigin } = props
+  const { onClose, searchMode, focusOrigin, onPendingChange } = props
   const library = 'track' in props ? props : null
   const suggestion = 'suggestion' in props ? props.suggestion : null
   const identity: Omit<SearchTrack, 'id'> =
@@ -1068,8 +1070,10 @@ export function SpotifyTrackSearchReview(
             href: spotifyAutomaticMatchHistoryHref(result.automaticChangeId),
           },
         })
-        library.onMatched(result.acceptedTrackId, true)
-        onClose()
+        if (dialog.current) {
+          library.onMatched(result.acceptedTrackId, true)
+          onClose()
+        }
         await invalidateScrobbleLinks(client, trackId)
       }
     },
@@ -1140,39 +1144,36 @@ export function SpotifyTrackSearchReview(
         const queryKey = lastfmSimilarKey(result.similar.itemId)
         await client.cancelQueries({ queryKey, exact: true })
         client.setQueryData(queryKey, result.similar)
-        onClose()
+        if (dialog.current) onClose()
         return
       }
       const { targetId } = result
-      library?.onMatched(targetId)
-      onClose()
+      if (dialog.current) {
+        library?.onMatched(targetId)
+        onClose()
+      }
       await invalidateScrobbleLinks(
         client,
         trackId !== targetId ? trackId : undefined,
       )
     },
   })
+  const changingMatch =
+    accept.isPending ||
+    (lookup.isPending && lookup.variables?.intent === 'match')
+  useBackgroundDialog(
+    dialog,
+    changingMatch,
+    'Matching on Spotify…',
+    focusOrigin,
+  )
   useEffect(() => {
-    const element = dialog.current
-    const previous = focusOrigin ?? document.activeElement
-    if (!element?.open) element?.showModal()
+    onPendingChange?.(changingMatch)
+  }, [changingMatch, onPendingChange])
+  useEffect(() => {
     if (searchMode === 'edit-query') searchInput.current?.focus()
     else closeButton.current?.focus()
-    return () => {
-      element?.close()
-      if (!(previous instanceof HTMLElement) || !previous.isConnected) return
-      // Desktop More is hidden once the pointer and focus have both left its row.
-      if (
-        focusOrigin?.closest('.ds-play[data-place="row"]') &&
-        getComputedStyle(previous).visibility === 'hidden'
-      )
-        previous
-          .closest('tr, .ds-row')
-          ?.querySelector<HTMLElement>('a[data-workspace-href]')
-          ?.focus({ preventScroll: true })
-      previous.focus({ preventScroll: true })
-    }
-  }, [searchMode, focusOrigin])
+  }, [searchMode])
   const job = search.data?.job
   const latestInteractive = search.data?.interactiveResults?.[0]
   const jobTime = job?.finishedAt ?? job?.startedAt ?? job?.createdAt
@@ -1194,9 +1195,6 @@ export function SpotifyTrackSearchReview(
       ? chosen
       : null
   const query = SpotifyTrackSearchQuerySchema.safeParse(draft)
-  const changingMatch =
-    accept.isPending ||
-    (lookup.isPending && lookup.variables?.intent === 'match')
   const canSubmit =
     query.success &&
     !catalog.invalidMarket &&
@@ -1212,11 +1210,11 @@ export function SpotifyTrackSearchReview(
       onCancel={(event) => {
         event.preventDefault()
         event.stopPropagation()
-        if (!changingMatch) onClose()
+        onClose()
       }}
       onClick={(event) => {
         event.stopPropagation()
-        if (!changingMatch && event.target === event.currentTarget) onClose()
+        if (event.target === event.currentTarget) onClose()
       }}
       onKeyDown={(event) => event.stopPropagation()}
     >
@@ -1230,7 +1228,6 @@ export function SpotifyTrackSearchReview(
             variant="ghost"
             icon
             aria-label="Close Spotify track search"
-            disabled={changingMatch}
             onClick={onClose}
           >
             <X className="ds-i" aria-hidden="true" />

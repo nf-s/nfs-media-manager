@@ -1,13 +1,7 @@
 'use client'
 
-import {
-  Fragment,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react'
+import { Fragment, useId, useRef, useState, type ReactNode } from 'react'
+import { useBackgroundDialog } from '@/hooks/use-background-dialog'
 import { Folder } from 'lucide-react'
 import {
   FolderStatus,
@@ -39,25 +33,18 @@ export function BrowseSelectionDialog({
   title,
   onClose,
   pending = false,
+  progress,
   children,
 }: {
   title: string
   onClose: () => void
   pending?: boolean
+  progress?: string
   children: ReactNode
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const titleId = useId()
-  useEffect(() => {
-    const element = dialog.current
-    const previous = document.activeElement
-    if (!element?.open) element?.showModal()
-    return () => {
-      element?.close()
-      if (previous instanceof HTMLElement && previous.isConnected)
-        previous.focus({ preventScroll: true })
-    }
-  }, [])
+  useBackgroundDialog(dialog, pending, progress ?? `${title}…`)
   return (
     <dialog
       ref={dialog}
@@ -66,11 +53,11 @@ export function BrowseSelectionDialog({
       onCancel={(event) => {
         event.preventDefault()
         event.stopPropagation()
-        if (!pending) onClose()
+        onClose()
       }}
       onClick={(event) => {
         event.stopPropagation()
-        if (!pending && event.target === event.currentTarget) onClose()
+        if (event.target === event.currentTarget) onClose()
       }}
       onKeyDown={(event) => event.stopPropagation()}
     >
@@ -79,13 +66,7 @@ export function BrowseSelectionDialog({
           <div className="ds-crumbs">
             <b id={titleId}>{title}</b>
           </div>
-          <Button
-            variant="ghost"
-            icon
-            aria-label="Close"
-            disabled={pending}
-            onClick={onClose}
-          >
+          <Button variant="ghost" icon aria-label="Close" onClick={onClose}>
             <X className="ds-i" aria-hidden="true" />
           </Button>
         </div>
