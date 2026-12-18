@@ -505,7 +505,8 @@ test('shows one continuous version with no playlist paging controls', async ({
     position: index + 1,
     title: `Fixture Recording ${index + 1}`,
     artist: 'Fixture Artist',
-    track: null,
+    track:
+      index === 0 ? { ...seedTrack, id: shadowId, title: 'First track' } : null,
   }))
   let nextPageRequested = false
   await page.route(
@@ -565,13 +566,30 @@ test('shows one continuous version with no playlist paging controls', async ({
   )
   await page.goto(`/playlists/public/${playlistId}?seedTrackId=${seedId}`)
   const tracks = page.getByRole('table', { name: 'Tracks', exact: true })
-  await expect(tracks.getByText('Fixture Seed Track')).toBeVisible()
+  await expect(tracks).toHaveAttribute('aria-rowcount', '102')
   expect(nextPageRequested).toBe(true)
-  await expect(tracks.locator('tbody tr')).toHaveCount(101)
+  await expect(tracks.getByText('First track', { exact: true })).toBeVisible()
+  expect(await tracks.locator('tbody tr').count()).toBeLessThan(50)
+  await tracks.getByRole('checkbox', { name: 'Select visible rows' }).check()
+  await expect(
+    page.getByRole('button', { name: '1 selected', exact: true }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'Select range' }).click()
+  await page
+    .getByRole('region', { name: 'Playlist tracks table', exact: true })
+    .evaluate((element) => (element.scrollTop = element.scrollHeight))
+  await expect(tracks.getByText('Fixture Seed Track')).toBeVisible()
+  await expect(tracks.getByText('First track', { exact: true })).toHaveCount(0)
+  await tracks.getByRole('checkbox', { name: /Fixture Seed Track/ }).check()
+  await expect(
+    page.getByRole('button', { name: '2 selected', exact: true }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'Clear selection' }).click()
   await expect(
     page.getByRole('button', { name: /^(Previous|Next) page$/ }),
   ).toHaveCount(0)
   const row = tracks.getByRole('row', { name: /Fixture Seed Track/ })
+  await expect(row).toHaveAttribute('aria-rowindex', '102')
   const more = row.getByRole('button', {
     name: 'More actions for Fixture Seed Track',
   })

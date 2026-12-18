@@ -1207,7 +1207,12 @@ export function SimilarTrack({
       : {}),
   }
   return (
-    <TableRow data-item-index={index} selected={selected} {...rowProps}>
+    <TableRow
+      aria-rowindex={index + 2}
+      data-item-index={index}
+      selected={selected}
+      {...rowProps}
+    >
       {select}
       {columns.map((field) => (
         <TableCell

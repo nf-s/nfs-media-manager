@@ -36,6 +36,7 @@ import { fitDetailList } from '@/utils/detail-list-space'
 
 import {
   Fragment,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -201,7 +202,7 @@ import { rowSelectionWidth } from './merge-bar'
 import { TrackSelectionBar } from './track-merge-bar'
 import { BrowseTagsResults } from './browse-tags-panel'
 import { useBrowseTagPanel } from '@/hooks/useBrowseTagPanel'
-import { browseRequestSignal } from '@/utils/virtual-browse'
+import { browseRequestSignal, browseWindow } from '@/utils/virtual-browse'
 import { TrackTagCountItemsSchema } from '@repo/schemas/tag-counts'
 import { ResultLineSlot } from './result-line'
 import {
@@ -267,6 +268,7 @@ const collection = 'tracks'
 const headerHeight = 28
 const listRowHeight = 48
 const tableRowHeight = 32
+const twoLineRowHeight = 44
 const noun = { one: 'track', other: 'tracks' }
 const recommendationOrder = {
   key: 'recommendation',
@@ -939,7 +941,9 @@ function TrackBrowse({
     recommendations && searchParams.get('multipleMatches') === 'true',
   )
   const explore = recommendations?.explore
-  const resetScrollOnQuery = !recommendations || Boolean(savedSimilar)
+  const playlistTable = Boolean(recommendations?.playlist && view === 'table')
+  const resetScrollOnQuery =
+    !recommendations || Boolean(savedSimilar) || playlistTable
   const exploreProviders = explore ? readExploreProviders(searchParams) : []
   const multipleSources = Boolean(
     explore && searchParams.get('multipleSources') === 'true',
@@ -1312,14 +1316,24 @@ function TrackBrowse({
         JSON.stringify(requestedListeningPeriod),
       )
   }
-  const similarSlots =
-    recommendations && similarParams
-      ? filterSimilarBrowseRows(recommendations.rows, similarParams).map(
-          (row, index) => ({ row, index }),
-        )
-      : undefined
-  const similarPlayback = similarSlots?.map(({ row }) =>
-    libraryTrackPlayable(similarPlaybackTrack(row)),
+  const similarRows = recommendations?.rows
+  const similarQuery = similarParams?.toString()
+  const similarSlots = useMemo(
+    () =>
+      similarRows && similarQuery !== undefined
+        ? filterSimilarBrowseRows(
+            similarRows,
+            new URLSearchParams(similarQuery),
+          ).map((row, index) => ({ row, index }))
+        : undefined,
+    [similarRows, similarQuery],
+  )
+  const similarPlayback = useMemo(
+    () =>
+      similarSlots?.map(({ row }) =>
+        libraryTrackPlayable(similarPlaybackTrack(row)),
+      ),
+    [similarSlots],
   )
   const trackPlaybackHref = browseSearchHref(
     `${host.pageHref ?? '/tracks'}?${searchParams.size ? searchParams : params}`,
@@ -1394,7 +1408,23 @@ function TrackBrowse({
     !mobile && versions.page === 1 && !versions.nextPage
       ? maximumTrackScrobbles(versions.items, (track) => track.scrobbles)
       : undefined
-  const { slots, padTop, padBottom } = query
+  // Stored playlist pages form one ordered list. Only mount the table rows
+  // near the viewport, keeping absolute positions for selection and playback.
+  const playlistWindow =
+    playlistTable && similarSlots
+      ? browseWindow({
+          total: similarSlots.length,
+          columns: 1,
+          rowHeight: recommendations?.playlist?.twoLineRows
+            ? twoLineRowHeight
+            : rowHeight,
+          headerHeight,
+          viewportHeight: viewport.height,
+          scrollTop,
+        })
+      : undefined
+  const { slots } = query
+  const { padTop, padBottom } = playlistWindow ?? query
   const total = similarSlots?.length ?? query.total
   const hasTotal = Boolean(similarSlots) || query.hasTotal
   const expandedSlot = slots.find(
@@ -1409,14 +1439,22 @@ function TrackBrowse({
   // The loaded table rows in order, with open release versions under their track.
   const rangeSelection = useTableBrowseSelection('tracks', params, query, view)
   const selectsEveryRow = Boolean(recommendations?.selectionActions)
-  const selectionId = (row: SimilarBrowseRow) =>
-    row.detailId ??
-    (selectsEveryRow
-      ? `${SIMILAR_ROW_SELECTION}${similarItemKey(row.item)}`
-      : undefined)
+  const selectionId = useCallback(
+    (row: SimilarBrowseRow) =>
+      row.detailId ??
+      (selectsEveryRow
+        ? `${SIMILAR_ROW_SELECTION}${similarItemKey(row.item)}`
+        : undefined),
+    [selectsEveryRow],
+  )
+  const similarIds = useMemo(
+    () => similarSlots?.map(({ row }) => selectionId(row)) ?? [],
+    [similarSlots, selectionId],
+  )
   const similarSelection = useLocalTrackSelection(
     scrollIdentity,
-    similarSlots?.map(({ row }) => selectionId(row)) ?? [],
+    similarIds,
+    playlistWindow,
   )
   const selection = recommendations
     ? similarSelection.selection
@@ -1489,7 +1527,9 @@ function TrackBrowse({
     const { item, track } = row
     const selectId = selectionId(row)
     const position = selectId
-      ? similarSelection.indices.get(selectId)
+      ? playlistWindow
+        ? index
+        : similarSelection.indices.get(selectId)
       : undefined
     const selected = position !== undefined && selection.has(position, selectId)
     return (
@@ -1967,7 +2007,11 @@ function TrackBrowse({
       </>
     ) : null
   const state = recommendations?.metadataState ?? query
-  const similarEntries = similarSlots?.map(renderSimilarRow)
+  const similarEntries = (
+    playlistWindow
+      ? similarSlots?.slice(playlistWindow.start, playlistWindow.end)
+      : similarSlots
+  )?.map(renderSimilarRow)
 
   return (
     <ResultSection
@@ -2338,7 +2382,7 @@ function TrackBrowse({
               role="region"
               aria-label={`${recommendations?.playlist ? 'Playlist tracks' : embedded && recommendations ? 'Similar tracks' : collection} ${view}`}
               onScroll={
-                recommendations
+                recommendations && !playlistWindow
                   ? undefined
                   : (event) =>
                       setScroll({
@@ -2478,7 +2522,7 @@ function TrackBrowse({
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {!similarSlots && padTop > 0 && (
+                    {(!similarSlots || playlistWindow) && padTop > 0 && (
                       <tr className="bi-spacer" aria-hidden="true">
                         <td
                           colSpan={tableWidths.length}
@@ -2551,7 +2595,7 @@ function TrackBrowse({
                           </Fragment>
                         )
                       })}
-                    {!similarSlots && padBottom > 0 && (
+                    {(!similarSlots || playlistWindow) && padBottom > 0 && (
                       <tr className="bi-spacer" aria-hidden="true">
                         <td
                           colSpan={tableWidths.length}
