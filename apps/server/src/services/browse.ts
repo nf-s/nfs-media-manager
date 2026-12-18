@@ -1847,9 +1847,13 @@ async function baseBrowseQueries(
   const matches = fieldConditions((filter) => {
     if (albumTagCandidates && filter.field === 'genre')
       return sql`coalesce(${mediaItem.id} in (${albumIdsWithTag(normalizeTagName(filter.value), undefined, albumTagCandidates)}), false)`
-    // A broad playlist can match most of the library. Keep its membership
-    // as a set so the plan does not probe each playlist member by ID.
-    if (groupedPlaylistOnly && filter.field === 'playlist')
+    // A broad playlist can match most of the library. Grouped pages and
+    // tempo order need a set so they don't probe each member by ID.
+    if (
+      filter.field === 'playlist' &&
+      (groupedPlaylistOnly ||
+        (mediaType === 'track' && sortField.key === 'bpm'))
+    )
       return sql`coalesce(${mediaItem.id} in (
         select pi.media_item_id from playlist p
         join playlist_item pi on pi.playlist_id = p.id
