@@ -703,6 +703,7 @@ function publicPlaylist(source: 'spotify' | null) {
 function seedPublicSource(
   client: QueryClient,
   job: SoundchartsPlaylist['job'] = null,
+  extras: Partial<SoundchartsPlaylist> = {},
 ) {
   client.setQueryData(
     [
@@ -732,6 +733,7 @@ function seedPublicSource(
       },
       placement: null,
       snapshot: null,
+      ...extras,
     }),
   )
 }
@@ -917,6 +919,83 @@ test('a public playlist not yet imported offers Import playlist in Sources and n
   assert.match(html, /<button[^>]*aria-label="Import playlist"[^>]*>Import/)
   assert.equal(html.match(/>Import playlist</g)?.length, 1)
   assert.doesNotMatch(html, /aria-label="Schedule"|Sync now/)
+})
+
+test('eligible public playlists have bounded loading and separate sync settings', async () => {
+  const playlist = { ...publicPlaylist(null), publicSnapshot: true }
+  const seed = (client: QueryClient) =>
+    seedPublicSource(client, null, {
+      syncSettings: { limit: 100, mode: 'new', schedule: 'off' },
+    })
+  const overview = drawerOf(
+    await render(
+      'playlist=playlist-1&tab=overview',
+      playlist,
+      undefined,
+      undefined,
+      undefined,
+      seed,
+    ),
+  )
+  assert.match(overview, /aria-label="Tracks to load"/)
+  assert.match(overview, /<option value="100" selected="">First 100/)
+  assert.match(overview, /Social Fetch · 2 credits for 100 tracks/)
+  assert.match(overview, />Sync settings</)
+  const sources = drawerOf(
+    await render(
+      'playlist=playlist-1&tab=sources',
+      playlist,
+      undefined,
+      undefined,
+      undefined,
+      seed,
+    ),
+  )
+  assert.match(sources, /aria-label="Track limit"/)
+  assert.match(sources, /aria-label="Sync mode"/)
+  assert.match(sources, /aria-label="Schedule"/)
+  assert.match(
+    sources,
+    /<button[^>]*disabled=""[^>]*aria-label="Import playlist"/,
+  )
+  assert.match(sources, /Load tracks before the first sync/)
+})
+
+test('an Apple Music public snapshot can configure a sync without Spotify import actions', async () => {
+  const playlist = {
+    ...publicPlaylist(null),
+    spotifyUrl: null,
+    publicSnapshot: true,
+    sync: { ...publicPlaylist(null).sync, publicImport: false },
+  }
+  const sources = drawerOf(
+    await render(
+      'playlist=playlist-1&tab=sources',
+      playlist,
+      undefined,
+      undefined,
+      undefined,
+      (client) =>
+        seedPublicSource(client, null, {
+          syncSettings: { limit: 100, mode: 'new', schedule: 'daily' },
+          selectedProvider: 'soundcharts',
+          providers: [{ provider: 'soundcharts', unavailableReason: null }],
+          source: {
+            playlistId: 'playlist-1',
+            name: 'Synthetic mix',
+            platform: 'apple-music',
+            storefront: null,
+            curator: null,
+            artworkUrl: null,
+            sourceUrl: null,
+          },
+        }),
+    ),
+  )
+  assert.match(sources, /aria-label="Track limit"/)
+  assert.match(sources, /aria-label="Sync mode"/)
+  assert.match(sources, /aria-label="Schedule"/)
+  assert.doesNotMatch(sources, /aria-label="Source"|>Import playlist</)
 })
 
 test('the Tracks browser opens the same drawer and filters itself by the playlist', async () => {

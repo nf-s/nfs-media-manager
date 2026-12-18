@@ -26,8 +26,7 @@ import {
 } from './public-spotify'
 
 export const SOUNDCHARTS_PROVIDER = 'soundcharts'
-export const SOUNDCHARTS_PLACEMENT_LIMIT = 20
-export const SOUNDCHARTS_EXPLORE_PLACEMENT_LIMIT = 100
+const SOUNDCHARTS_PLACEMENT_LIMIT = 100
 const SNAPSHOT_TRACK_LIMIT = 10_000
 const PLAYLIST_SEARCH_LIMIT = 20
 const PLAYLIST_SEARCH_PATH = '/api/v2/playlist/search/'
@@ -305,7 +304,7 @@ const PlacementSchema = z.object({
 
 const PlacementsSchema = z.object({
   related: SongSummarySchema.extend({ uuid: SoundchartsProviderIdSchema }),
-  items: z.array(PlacementSchema).max(SOUNDCHARTS_EXPLORE_PLACEMENT_LIMIT),
+  items: z.array(PlacementSchema).max(SOUNDCHARTS_PLACEMENT_LIMIT),
   page: PageSchema,
   errors: NoErrorsSchema,
 })
@@ -595,9 +594,6 @@ export async function fetchSoundchartsPlacements(
   platform: SoundchartsPlatform,
   offset: number,
   sort: SoundchartsPlacementSort = defaultSoundchartsPlacementSort,
-  limit:
-    | typeof SOUNDCHARTS_PLACEMENT_LIMIT
-    | typeof SOUNDCHARTS_EXPLORE_PLACEMENT_LIMIT = SOUNDCHARTS_PLACEMENT_LIMIT,
 ) {
   const id = SoundchartsProviderIdSchema.parse(recordingId)
   const url = new URL(
@@ -611,7 +607,7 @@ export async function fetchSoundchartsPlacements(
   )
   if (platform === 'apple-music') url.searchParams.set('countryCode', 'AU')
   url.searchParams.set('offset', String(offset))
-  url.searchParams.set('limit', String(limit))
+  url.searchParams.set('limit', String(SOUNDCHARTS_PLACEMENT_LIMIT))
   url.searchParams.set('sortBy', sort.sortBy)
   url.searchParams.set('sortOrder', sort.sortOrder)
   const parsed = PlacementsSchema.safeParse(
@@ -623,13 +619,12 @@ export async function fetchSoundchartsPlacements(
     )
   const { related, items, page } = parsed.data
   const expectedLength = Math.min(
-    page.limit ?? limit,
+    page.limit ?? SOUNDCHARTS_PLACEMENT_LIMIT,
     Math.max(0, page.total - offset),
   )
   if (
     related.uuid !== id ||
     page.offset !== offset ||
-    items.length > limit ||
     items.length !== expectedLength ||
     (items.length === 0 && offset < page.total)
   )
@@ -669,12 +664,29 @@ const TracklistSchema = z.object({
       z.object({
         position: PositivePosition.max(SNAPSHOT_TRACK_LIMIT),
         song: SongSummarySchema.nullish(),
+        entryDate: ProviderDateSchema.nullish().catch(null),
       }),
     )
     .max(SNAPSHOT_TRACK_LIMIT),
   page: PageSchema.nullish(),
   errors: NoErrorsSchema,
 })
+
+function snapshotEntry({
+  position,
+  song,
+  entryDate,
+}: z.infer<typeof TracklistSchema>['items'][number]) {
+  return {
+    position,
+    addedAt: sourceDate(entryDate),
+    recordingId: song?.uuid ?? null,
+    title: song?.name || null,
+    artist: song?.creditName || null,
+    artworkUrl: publicUrl(song?.imageUrl)?.href ?? null,
+    durationSec: song?.duration ? Math.round(song.duration) : null,
+  }
+}
 
 /** All pages must describe the same snapshot before its tracks can publish. */
 export async function fetchSoundchartsSnapshot(
@@ -683,13 +695,26 @@ export async function fetchSoundchartsSnapshot(
   playlistId: string,
   platform: SoundchartsPlatform,
   onPage?: (positions: { first: number; last: number }) => Promise<void>,
+  {
+    start = 0,
+    limit,
+    stop,
+  }: {
+    start?: number
+    limit?: number | null
+    stop?: (
+      entries: readonly ReturnType<typeof snapshotEntry>[],
+      total: number,
+    ) => boolean
+  } = {},
 ) {
   const id = SoundchartsProviderIdSchema.parse(playlistId)
   const url = new URL(
     `/api/v2.20/playlist/${id}/tracks/latest`,
     CATALOGUE_ORIGIN,
   )
-  const ordered: z.infer<typeof TracklistSchema>['items'] = []
+  if (start) url.searchParams.set('offset', String(start))
+  const ordered: ReturnType<typeof snapshotEntry>[] = []
   let total: number | undefined
   let date: string | null = null
   let metadata: SoundchartsPlaylistMetadata = {}
@@ -704,7 +729,7 @@ export async function fetchSoundchartsSnapshot(
       )
     const { related, items, page } = parsed.data
     assertPlaylistScope(related.playlist, platform)
-    const offset = ordered.length
+    const offset = start + ordered.length
     const end = offset + items.length
     const count = page?.total ?? related.playlist.latestTrackCount
     if (count != null && count > SNAPSHOT_TRACK_LIMIT)
@@ -731,25 +756,25 @@ export async function fetchSoundchartsSnapshot(
       )
     total = count
     date = pageDate
-    if (!offset) metadata = playlistMetadata(related.playlist)
-    ordered.push(...items)
-    await onPage?.({ first: offset + 1, last: end })
-    if (end === count) break
+    if (offset === start) metadata = playlistMetadata(related.playlist)
+    const remaining = limit == null ? items.length : limit - ordered.length
+    ordered.push(...items.slice(0, remaining).map(snapshotEntry))
+    await onPage?.({ first: offset + 1, last: start + ordered.length })
+    if (
+      start + ordered.length === count ||
+      stop?.(ordered, count) ||
+      (limit != null && ordered.length >= limit)
+    )
+      break
     // Construct the next request against our configured authenticated endpoint.
     url.searchParams.set('offset', String(end))
-    url.searchParams.set('limit', String(page?.limit || items.length))
+    url.searchParams.set('limit', '100')
   }
   return {
     ...(date ? { sourceObservedAt: new Date(date) } : {}),
     playlistMetadata: metadata,
-    entries: ordered.map(({ position, song }) => ({
-      position,
-      recordingId: song?.uuid ?? null,
-      title: song?.name || null,
-      artist: song?.creditName || null,
-      artworkUrl: publicUrl(song?.imageUrl)?.href ?? null,
-      durationSec: song?.duration ? Math.round(song.duration) : null,
-    })),
+    total,
+    entries: ordered,
   }
 }
 

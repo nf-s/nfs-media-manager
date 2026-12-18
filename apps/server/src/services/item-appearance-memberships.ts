@@ -189,8 +189,8 @@ function libraryMemberships(kind: AppearanceSubject, playlistsOnly: boolean) {
 const publicProviders = sql`('soundcharts', 'social-fetch', 'groundsocial')`
 
 /**
- * Outside-library playlists from stored data only: the latest complete
- * public snapshot of each playlist, read as `publicPlaylistEntries` reads it
+ * Outside-library playlists from stored data only: the latest published
+ * public list of each playlist, read as `publicPlaylistEntries` reads it
  * but from the item's tracks, and the stored Soundcharts placements of the
  * item's tracks. Nothing here asks a provider.
  */
@@ -232,7 +232,7 @@ const outsideRelations = sql`
     select p.id as playlist_id, snapshot.version
     from (select distinct playlist_id from entry_candidates) candidate
     join playlist p on p.id = candidate.playlist_id
-    cross join lateral (${latestPublicPlaylistSnapshot(sql`p.id`, publicPlaylistOnly)}) snapshot
+    cross join lateral (${latestPublicPlaylistSnapshot(sql`p.id`, publicPlaylistOnly, undefined, true)}) snapshot
   ), matched_entries as materialized (
     -- Restrict the occurrence read to the candidate playlists and check their exact positions as a set.
     select distinct entry.subject_id as playlist_id,

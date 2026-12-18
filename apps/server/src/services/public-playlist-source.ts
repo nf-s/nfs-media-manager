@@ -1,6 +1,8 @@
 import { and, eq, inArray, or, sql } from 'drizzle-orm'
 import {
   DEFAULT_PUBLIC_SPOTIFY_PLAYLIST_PROVIDER,
+  PublicPlaylistSyncSettingsSchema,
+  type PublicPlaylistSyncSettings,
   PlaylistProviderSchema,
   type PlaylistProvider,
 } from '@repo/schemas/soundcharts'
@@ -9,7 +11,12 @@ import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { createStableId } from '@/lib/media-utils'
 import { SpotifyIdSchema } from '@/lib/spotify-api'
-import { catalogObservation, providerSecret, scrapeJob } from '@/schemas/db'
+import {
+  catalogObservation,
+  playlist,
+  providerSecret,
+  scrapeJob,
+} from '@/schemas/db'
 import { resolvePlaylistIdentity } from './soundcharts-playlists'
 import { readPublicPlaylistOrigin } from './public-spotify-playlist-catalog'
 
@@ -65,7 +72,26 @@ export async function publicPlaylistSource(
             : (saved?.provider ?? DEFAULT_PUBLIC_SPOTIFY_PLAYLIST_PROVIDER),
         )
       : 'soundcharts'
+  const settings = PublicPlaylistSyncSettingsSchema.safeParse(
+    saved?.provider === selectedProvider
+      ? saved.details?.syncSettings
+      : undefined,
+  ).data
+  const syncSettings: PublicPlaylistSyncSettings | undefined =
+    identity.source === null
+      ? {
+          limit: settings ? settings.limit : 100,
+          mode: settings?.mode ?? 'new',
+          schedule:
+            settings &&
+            identity.syncUserId === userId &&
+            identity.syncSchedule === settings.schedule
+              ? settings.schedule
+              : 'off',
+        }
+      : undefined
   return {
+    syncSettings,
     playlistId,
     choiceId,
     choiceAt:
@@ -106,6 +132,61 @@ export async function playlistSources(
 }
 
 type PlaylistSource = Awaited<ReturnType<typeof publicPlaylistSource>>
+
+/** Store preferences with this reader's selected provider. Only the owner
+ * who enabled the schedule can trigger it, using that same provider. */
+export async function savePublicPlaylistSyncSettings(
+  address: string,
+  userId: string,
+  settings: PublicPlaylistSyncSettings,
+) {
+  const source = await publicPlaylistSource(db, address, userId)
+  if (!source.syncSettings)
+    throw new ServerError({
+      statusCode: 422,
+      message: 'This playlist uses its library sync settings.',
+    })
+  const { choiceId, playlistId, selectedProvider } = source
+  await db.transaction(async (tx) => {
+    const [updated] = await tx
+      .update(playlist)
+      .set({
+        syncSchedule: settings.schedule,
+        syncUserId: settings.schedule === 'off' ? null : userId,
+      })
+      .where(and(eq(playlist.id, playlistId), sql`${playlist.source} is null`))
+      .returning({ id: playlist.id })
+    const [choice] = await tx
+      .insert(catalogObservation)
+      .values({
+        id: choiceId,
+        targetKind: 'playlist-reader',
+        targetId: playlistId,
+        provider: selectedProvider,
+        operation,
+        details: { explicit: true, syncSettings: settings },
+      })
+      .onConflictDoUpdate({
+        target: catalogObservation.id,
+        set: {
+          provider: selectedProvider,
+          details: { explicit: true, syncSettings: settings },
+        },
+        setWhere: or(
+          eq(catalogObservation.provider, selectedProvider),
+          sql`${catalogObservation.details}->'explicit' = 'false'::jsonb`,
+        ),
+      })
+      .returning({ id: catalogObservation.id })
+    if (!updated || !choice)
+      throw new ServerError({
+        statusCode: 409,
+        message:
+          'The playlist source changed. Reopen Sources and check your settings.',
+      })
+  })
+  return settings
+}
 
 export function choosePlaylistProvider(
   source: PlaylistSource,
@@ -152,7 +233,13 @@ async function storePlaylistProvider(
     set: {
       provider,
       observedAt: values.observedAt,
-      ...(read ? {} : { details: values.details }),
+      ...(read
+        ? {}
+        : {
+            details: sql`case when ${catalogObservation.provider} = ${provider}
+          then coalesce(${catalogObservation.details}, '{}'::jsonb) || '{"explicit":true}'::jsonb
+          else '{"explicit":true}'::jsonb end`,
+          }),
     },
     setWhere:
       action === 'selection'

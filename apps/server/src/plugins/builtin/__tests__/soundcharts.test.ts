@@ -514,7 +514,7 @@ describe('Soundcharts catalogue', () => {
     })
     expect(request.mock.calls[0]?.[0]).toEqual(
       new URL(
-        `https://customer.api.soundcharts.com/api/v2.20/song/${recordingId}/playlist/current/spotify?currentOnly=1&type=curators_listeners&offset=40&limit=20&sortBy=subscriberCount&sortOrder=desc`,
+        `https://customer.api.soundcharts.com/api/v2.20/song/${recordingId}/playlist/current/spotify?currentOnly=1&type=curators_listeners&offset=40&limit=100&sortBy=subscriberCount&sortOrder=desc`,
       ),
     )
     const applePlaylist = {
@@ -547,7 +547,7 @@ describe('Soundcharts catalogue', () => {
     })
     expect(apple.mock.calls[0]?.[0]).toEqual(
       new URL(
-        `https://customer.api.soundcharts.com/api/v2.20/song/${recordingId}/playlist/current/apple-music?currentOnly=1&type=all&countryCode=AU&offset=0&limit=20&sortBy=subscriberCount&sortOrder=desc`,
+        `https://customer.api.soundcharts.com/api/v2.20/song/${recordingId}/playlist/current/apple-music?currentOnly=1&type=all&countryCode=AU&offset=0&limit=100&sortBy=subscriberCount&sortOrder=desc`,
       ),
     )
     const wrongMarket = respond({
@@ -611,6 +611,25 @@ describe('Soundcharts catalogue', () => {
     ).resolves.toMatchObject({
       placements: [{ title: 'Night Signals' }, { title: 'Untitled playlist' }],
     })
+  })
+
+  it('reads 100 placements in one request and continues at the actual end of a saved page', async () => {
+    const request = respond({
+      related: track,
+      items: Array.from({ length: 100 }, () => ({ playlist })),
+      page: { offset: 20, limit: 100, total: 121 },
+    })
+    const page = await fetchSoundchartsPlacements(
+      request,
+      token,
+      recordingId,
+      'spotify',
+      20,
+    )
+    expect(page.placements).toHaveLength(100)
+    expect(page.nextOffset).toBe(120)
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(String(request.mock.calls[0]?.[0])).toContain('offset=20&limit=100')
   })
 
   it('keeps the selected ordering when reading the next Spotify placement page', async () => {
@@ -680,7 +699,7 @@ describe('Soundcharts catalogue', () => {
         date,
       },
       items: [
-        { position: 3, song: track },
+        { position: 3, song: track, entryDate: date },
         { position: 1, song: track },
         {
           position: 2,
@@ -705,7 +724,7 @@ describe('Soundcharts catalogue', () => {
       entries: [
         { position: 1, recordingId },
         { position: 2, recordingId: null, title: 'Unidentified entry' },
-        { position: 3, recordingId },
+        { position: 3, recordingId, addedAt: new Date(date).toISOString() },
       ],
     })
     expect(request).toHaveBeenCalledTimes(1)

@@ -16,7 +16,7 @@ const mocks = vi.hoisted(() => {
     entries: SpotifyListingEntry[]
     total: number
     nextCursor: string | null
-    revision: string
+    revision: string | null
     creditsCharged: number
     sourceRequestId: null
   } = {
@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => {
     albumCredits,
     page,
     selects: new Array<unknown[]>(),
+    progress: new Array<unknown>(),
     lookUp: vi.fn(async () => {
       events.push('lookup')
       return { credits: albumCredits, outcomes: new Map(), unavailable: null }
@@ -106,8 +107,9 @@ function context(): TaskJobContext {
     progress: async () => undefined,
     activity: async () => undefined,
     // Records the transaction opening, then ends the run before it writes.
-    checkpoint: async () => {
+    checkpoint: async (_write, progress) => {
       mocks.events.push('checkpoint')
+      mocks.progress.push(progress)
       throw new Error('Transaction opened')
     },
   }
@@ -120,8 +122,10 @@ const input = {
 
 beforeEach(() => {
   mocks.events.length = 0
+  mocks.progress.length = 0
   mocks.lookUp.mockClear()
   mocks.page.entries = [listed]
+  mocks.page.revision = 'invented-revision'
   // The saved progress, then the page's stored response.
   mocks.selects.splice(
     0,
@@ -147,4 +151,147 @@ it('asks MusicBrainz about the last page before returning its write', async () =
   expect(result).toMatchObject({ outcome: 'complete' })
   expect(result.persist).toBeTypeOf('function')
   expect(mocks.events).toEqual(['lookup'])
+})
+
+function entries(
+  first: number,
+  count: number,
+  dateOffset = 0,
+): SpotifyListingEntry[] {
+  return Array.from({ length: count }, (_, index) => {
+    const position = first + index
+    return {
+      ...listed,
+      position,
+      spotifyId: `invented-track-${position + dateOffset}`,
+      addedAt: new Date(
+        Date.UTC(2025, 0, 1, 0, -(position + dateOffset)),
+      ).toISOString(),
+    }
+  })
+}
+
+function savedRows(
+  rows: SpotifyListingEntry[],
+  total: number,
+  revision: string | null,
+) {
+  return [
+    [
+      {
+        relationshipRole: 'playlist_preview',
+        details: {
+          version: 'previous-job',
+          loaded: rows.length,
+          total,
+          nextCursor: 'previous-cursor',
+          revision,
+          seen: ['previous-cursor'],
+          pages: 1,
+          credits: 1,
+          estimated: false,
+          responseId: 'previous-response',
+          spotifyId: 'invented-playlist',
+        },
+      },
+    ],
+    rows.map((details) => ({ position: details.position, details })),
+  ]
+}
+
+it('finishes a bounded Groundsocial preview after its first 100 rows', async () => {
+  mocks.page.entries = entries(1, 100)
+  mocks.page.total = 900
+  mocks.page.nextCursor = 'next-page'
+  const result = await runSpotifyListing(context(), {
+    ...input,
+    read: { action: 'load', limit: 100 },
+  })
+  expect(result).toMatchObject({
+    outcome: 'complete',
+    options: { progress: { pagesRead: 1, totalPages: 1 } },
+  })
+  expect(mocks.events).toEqual(['lookup'])
+})
+
+it('keeps a short nonterminal page within the paid limit and leaves the next cursor available', async () => {
+  mocks.page.entries = entries(1, 50)
+  mocks.page.total = 250
+  mocks.page.nextCursor = 'next-page'
+  const result = await runSpotifyListing(context(), {
+    ...input,
+    read: { action: 'load', limit: 100 },
+  })
+  expect(result).toMatchObject({
+    outcome: 'complete',
+    options: { progress: { pagesRead: 1, totalPages: 1 } },
+  })
+  expect(result.persist).toBeTypeOf('function')
+  expect(mocks.progress).toEqual([])
+})
+
+it('reserves only one additional Social Fetch page for a 100-row preview', async () => {
+  mocks.page.entries = entries(1, 50)
+  mocks.page.total = 900
+  mocks.page.nextCursor = 'next-page'
+  await runSpotifyListing(context(), {
+    ...input,
+    provider: 'social-fetch',
+    read: { action: 'load', limit: 100 },
+  })
+  expect(mocks.progress).toEqual([{ pagesRead: 1, totalPages: 2 }])
+})
+
+it.each(['groundsocial', 'social-fetch'])(
+  'continues %s from its saved cursor without a revision',
+  async (provider) => {
+    const nextPageSize = provider === 'social-fetch' ? 50 : 100
+    mocks.page.entries = entries(101, nextPageSize)
+    mocks.page.revision = null
+    mocks.page.total = 300
+    mocks.page.nextCursor = 'next-page'
+    mocks.selects.splice(1, 0, ...savedRows(entries(1, 100), 300, null))
+    const result = await runSpotifyListing(context(), {
+      ...input,
+      provider,
+      read: { action: 'more', limit: 100, version: 'previous-job' },
+    })
+    if (provider === 'groundsocial') {
+      expect(result).toMatchObject({ outcome: 'complete' })
+      expect(result.options?.progress).toEqual({ pagesRead: 1, totalPages: 1 })
+    } else {
+      expect(mocks.progress).toEqual([{ pagesRead: 1, totalPages: 2 }])
+    }
+    expect(mocks.lookUp).toHaveBeenCalledWith(mocks.page.entries)
+  },
+)
+
+it('stops a sync at a reliable overlap before its limit', async () => {
+  mocks.page.entries = entries(1, 100, -10)
+  mocks.page.total = 310
+  mocks.page.nextCursor = 'next-page'
+  mocks.selects.splice(1, 0, ...savedRows(entries(1, 150), 300, 'old-revision'))
+  const result = await runSpotifyListing(context(), {
+    ...input,
+    read: { action: 'sync', limit: 200, version: 'previous-job' },
+  })
+  expect(result).toMatchObject({
+    outcome: 'complete',
+    options: { progress: { pagesRead: 1, totalPages: 1 } },
+  })
+})
+
+it('ends sync at its limit when the checkpoint has not been reached', async () => {
+  mocks.page.entries = entries(1, 100, -150)
+  mocks.page.total = 450
+  mocks.page.nextCursor = 'next-page'
+  mocks.selects.splice(1, 0, ...savedRows(entries(1, 150), 300, 'old-revision'))
+  const result = await runSpotifyListing(context(), {
+    ...input,
+    read: { action: 'sync', limit: 100, version: 'previous-job' },
+  })
+  expect(result).toMatchObject({
+    outcome: 'complete',
+    options: { progress: { pagesRead: 1, totalPages: 1 } },
+  })
 })

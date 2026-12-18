@@ -132,7 +132,7 @@ describe('public Spotify playlist search', () => {
     ])
     expect(request).toHaveBeenCalledExactlyOnceWith(
       new URL(
-        'https://api.groundsocial.dev/v1/spotify/search?q=Night&type=playlist&limit=20',
+        'https://api.groundsocial.dev/v1/spotify/search?q=Night&type=playlist&limit=50',
       ),
       {
         headers: new Headers({
@@ -150,7 +150,7 @@ describe('public Spotify playlist search', () => {
     const invalid = respond({ data: { tracks: [] } })
     const oversized = respond({
       playlists: {
-        items: Array.from({ length: 21 }, () =>
+        items: Array.from({ length: 51 }, () =>
           groundPlaylist(firstId, 'Sample'),
         ),
       },

@@ -1,8 +1,9 @@
 import { and, desc, eq, gte, inArray, lt, sql } from 'drizzle-orm'
 import { z } from 'zod'
-import { ProviderRequestError } from '@repo/media-plugin-sdk'
+import { ProviderRequestError, type JsonValue } from '@repo/media-plugin-sdk'
 import {
   SPOTIFY_LISTING_TASK,
+  PublicPlaylistReadSchema,
   SoundchartsIdSchema,
   SpotifyListingProviderSchema,
 } from '@repo/schemas/soundcharts'
@@ -49,10 +50,18 @@ import {
   assertPublicSpotifyReadAllowed,
   retainLinkedPlaylistTitle,
 } from './public-spotify-playlist-catalog'
+import {
+  copyPlaylistEntries,
+  checkPlaylistSync,
+  playlistDateOrder,
+  readPlaylistEntries,
+  readPlaylistGeneration,
+} from './public-playlist-incremental'
 
 const Options = z.object({
   playlistId: SoundchartsIdSchema,
   provider: SpotifyListingProviderSchema,
+  read: PublicPlaylistReadSchema.optional(),
 })
 const Checkpoint = z.object({
   loaded: z.number().int().nonnegative(),
@@ -66,6 +75,8 @@ const Checkpoint = z.object({
   responseId: z.string(),
   spotifyId: z.string(),
   linkedPlaylistTitle: z.string().optional(),
+  baseLoaded: z.number().int().nonnegative().optional(),
+  pauseReason: z.string().optional(),
 })
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 type Page = Awaited<ReturnType<typeof fetchSpotifyListingPage>>
@@ -75,7 +86,7 @@ export async function prepareSpotifyListing(
   userId: string | null,
   input: Record<string, unknown>,
 ) {
-  const { provider, playlistId } = Options.parse(input)
+  const { provider, playlistId, read } = Options.parse(input)
   if (!userId)
     throw new ServerError({
       statusCode: 401,
@@ -99,6 +110,7 @@ export async function prepareSpotifyListing(
   return {
     provider,
     playlistId: source.playlistId,
+    ...(read && { read }),
     groupKey: createStableId(
       SPOTIFY_LISTING_TASK,
       JSON.stringify([provider, source.playlistId]),
@@ -140,6 +152,11 @@ export async function stageSpotifyListingPage(
   responseId: string,
   albumCredits: ListingAlbumCredits = new Map(),
   answers?: Pick<ListingAlbumAnswers, 'outcomes' | 'unavailable'>,
+  publication?: {
+    prefix?: Awaited<ReturnType<typeof readPlaylistEntries>>
+    tail?: Awaited<ReturnType<typeof readPlaylistEntries>>
+    preview?: Record<string, JsonValue>
+  },
 ) {
   const { playlistId, provider } = options
   const observedAt = new Date()
@@ -153,12 +170,23 @@ export async function stageSpotifyListingPage(
     .from(catalogObservation)
     .where(eq(catalogObservation.id, progressId))
   if (
-    (prior ? Checkpoint.parse(prior.details).loaded : 0) !== offset ||
+    (prior
+      ? Checkpoint.parse(prior.details).loaded
+      : (publication?.prefix?.length ?? 0)) !== offset ||
     prior?.details?.complete === true
   )
     throw new Error('This playlist page has been superseded.')
   if (!(await listingRequested(tx, playlistId, provider, jobId)))
     throw new Error('The playlist source changed.')
+  if (publication?.prefix?.length)
+    await copyPlaylistEntries(
+      tx,
+      playlistId,
+      provider,
+      jobId,
+      publication.prefix,
+      1,
+    )
   const origin: CatalogOrigin = {
     provider,
     operation: 'playlist-contents',
@@ -220,8 +248,23 @@ export async function stageSpotifyListingPage(
     },
   )
   await observeCatalogOccurrences(tx, occurrences)
-  const complete = state.nextCursor === null
-  const details = { ...state, version: jobId, complete, sourceObservedAt: null }
+  if (publication?.tail?.length)
+    await copyPlaylistEntries(
+      tx,
+      playlistId,
+      provider,
+      jobId,
+      publication.tail,
+      state.loaded + 1,
+    )
+  const complete = state.nextCursor === null && !publication?.preview
+  const details = {
+    ...state,
+    version: jobId,
+    complete,
+    sourceObservedAt: null,
+    ...(publication?.preview && { limited: true, ...publication.preview }),
+  }
   const values = {
     provider,
     operation: 'playlist-contents',
@@ -232,7 +275,11 @@ export async function stageSpotifyListingPage(
     observedAt,
     jobId,
     responseId: state.responseId,
-    relationshipRole: complete ? 'playlist_snapshot' : 'playlist_progress',
+    relationshipRole: complete
+      ? 'playlist_snapshot'
+      : publication?.preview
+        ? 'playlist_preview'
+        : 'playlist_progress',
     details,
   }
   await tx
@@ -247,7 +294,7 @@ export async function runSpotifyListing(
 ): Promise<TaskJobResult> {
   try {
     const options = Options.parse(input)
-    const { playlistId, provider } = options
+    const { playlistId, provider, read } = options
     const { jobId, requestedByUserId } = context
     if (
       !requestedByUserId ||
@@ -265,7 +312,57 @@ export async function runSpotifyListing(
       .where(
         eq(catalogObservation.id, createStableId('playlist-progress', jobId)),
       )
-    const prior = saved ? Checkpoint.parse(saved.details) : undefined
+    const current = saved ? Checkpoint.parse(saved.details) : undefined
+    const previous =
+      read?.version && (read.action === 'more' || read.action === 'sync')
+        ? await readPlaylistGeneration(db, playlistId, provider, read.version)
+        : undefined
+    if (
+      read?.action === 'more' &&
+      (!previous || previous.marker.relationshipRole !== 'playlist_preview')
+    )
+      throw new Error(
+        'The saved playlist preview is unavailable. Load tracks again.',
+      )
+    if (
+      read?.action === 'sync' &&
+      read.version &&
+      (!previous || previous.marker.relationshipRole === 'playlist_progress')
+    )
+      throw new Error(
+        'The saved playlist version is unavailable. Refresh the playlist.',
+      )
+    if (
+      previous &&
+      (previous.entries.length !==
+        (previous.marker.details?.loaded ?? previous.marker.details?.total) ||
+        previous.entries.some((row, index) => row.position !== index + 1))
+    )
+      throw new Error(
+        'The saved playlist entries are incomplete. Refresh the playlist.',
+      )
+    const continuing =
+      read?.action === 'more' && previous
+        ? Checkpoint.parse(previous.marker.details)
+        : undefined
+    if (
+      continuing &&
+      (!continuing.nextCursor ||
+        previous?.marker.details?.canResume === false ||
+        previous?.entries.length !== continuing.loaded)
+    )
+      throw new Error(
+        'The saved playlist cannot resume from its last page. Refresh the playlist.',
+      )
+    const prior =
+      current ??
+      (continuing && {
+        ...continuing,
+        pages: 0,
+        credits: 0,
+        estimated: false,
+        baseLoaded: continuing.loaded,
+      })
     if (!spotifyId || (prior && prior.spotifyId !== spotifyId))
       throw new Error('Playlist identity changed.')
     await assertPublicSpotifyReadAllowed(
@@ -372,26 +469,107 @@ export async function runSpotifyListing(
         !!prior?.estimated ||
         page.creditsCharged == null ||
         receipt.ordinal !== capture.firstOrdinal,
-      responseId: prior?.responseId ?? receipt.id,
+      responseId: current?.responseId ?? receipt.id,
+      baseLoaded: prior?.baseLoaded,
       linkedPlaylistTitle: prior
         ? prior.linkedPlaylistTitle
         : storedSource.linked
           ? page.playlistTitle
           : undefined,
     }
-    const remaining = Math.ceil(
-      (page.total - loaded) / (provider === 'social-fetch' ? 50 : 100),
+    const bounded = read && read.action !== 'full'
+    const pageSize = provider === 'social-fetch' ? 50 : 100
+    const maximum =
+      bounded && read.limit !== null
+        ? Math.min(10000, (state.baseLoaded ?? 0) + read.limit)
+        : page.total
+    const remainingRows = Math.min(page.total, maximum) - loaded
+    // The source chooses how many entries arrive per paid page. After a
+    // short page, leave the cursor for an explicit continuation when a full
+    // next page could exceed the chosen limit.
+    const remaining = Math.max(
+      0,
+      Math.min(
+        Math.ceil((page.total - loaded) / pageSize),
+        Math.floor(remainingRows / pageSize) +
+          (page.total <= maximum && remainingRows % pageSize !== 0 ? 1 : 0),
+      ),
     )
+    const publication: NonNullable<
+      Parameters<typeof stageSpotifyListingPage>[8]
+    > = {}
+    if (continuing && !current) publication.prefix = previous?.entries
+    if (bounded && (read.limit !== null || read.action === 'sync')) {
+      const earlier = current
+        ? await readPlaylistEntries(db, playlistId, provider, jobId)
+        : (publication.prefix ?? [])
+      const fresh = [
+        ...earlier.map((row) => row.details ?? {}),
+        ...page.entries,
+      ]
+      const dateProblem = playlistDateOrder(fresh)
+      if (dateProblem) state.pauseReason = dateProblem
+      // A complete traversal is authoritative even if the provider's order is
+      // unsuitable for a bounded read or for lazy sync.
+      if (
+        page.nextCursor &&
+        read.action === 'sync' &&
+        previous?.entries.length
+      ) {
+        const overlap = checkPlaylistSync(
+          fresh,
+          previous,
+          'spotifyId',
+          page.total,
+          remaining === 0,
+        )
+        const previousDetails = previous.marker.details ?? {}
+        if (overlap.kind === 'overlap') {
+          publication.tail = previous.entries.slice(overlap.matched)
+          const mergedLoaded = loaded + publication.tail.length
+          if (mergedLoaded > page.total)
+            throw new Error(
+              'The saved playlist overlap exceeds the reported total.',
+            )
+          publication.preview = {
+            loaded: mergedLoaded,
+            ...(publication.tail.length
+              ? { nextCursor: null, canResume: false }
+              : { canResume: true }),
+          }
+        } else if (overlap.kind === 'unsafe') {
+          publication.preview = {
+            ...previousDetails,
+            version: previousDetails.version ?? read.version ?? jobId,
+            loaded: previous.entries.length,
+            responseId: state.responseId,
+            pages: state.pages,
+            credits: state.credits,
+            estimated: state.estimated,
+            complete: false,
+            limited: true,
+            nextCursor: null,
+            canResume: false,
+            pauseReason: overlap.reason,
+          }
+        }
+      } else if (page.nextCursor && remaining === 0) {
+        publication.preview = {
+          canResume: true,
+          ...(state.pauseReason && { pauseReason: state.pauseReason }),
+        }
+      }
+    }
     const progress = {
       pagesRead: state.pages,
-      totalPages: state.pages + remaining,
+      totalPages: state.pages + (publication.preview ? 0 : remaining),
     }
     const message = `${loaded} of ${page.total} entries · ${state.credits} ${state.estimated ? 'estimated ' : ''}credits`
     if (!(await listingRequested(db, playlistId, provider, jobId)))
       return { outcome: 'stopped', stoppedMessage: 'Playlist source changed.' }
     // Asked before the page's transaction, which holds the library's write lock.
     const answers = await lookUpListingAlbumAnswers(page.entries)
-    if (!page.nextCursor)
+    if (!page.nextCursor || publication.preview)
       return {
         outcome: 'complete',
         message,
@@ -406,6 +584,7 @@ export async function runSpotifyListing(
             receipt.id,
             answers.credits,
             answers,
+            publication,
           ),
       }
     await context.checkpoint(async (tx) => {
@@ -443,6 +622,7 @@ export async function runSpotifyListing(
         receipt.id,
         answers.credits,
         answers,
+        publication,
       )
     }, progress)
     await context.log('info', message)

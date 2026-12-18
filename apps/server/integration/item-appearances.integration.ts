@@ -278,15 +278,17 @@ async function publicPlaylist(name: string) {
   return observed.playlistId
 }
 
-/** A complete snapshot of the public playlist listing `spotifyTrackIds` in order. */
+/** The published public playlist entries, in order. */
 async function publishSnapshot(
   playlistId: string,
   spotifyTrackIds: string[],
   observedAt: Date,
+  total = spotifyTrackIds.length,
 ) {
   await publishSoundchartsSnapshot({
     ...(await evidence(observedAt)),
     playlistId,
+    total,
     entries: spotifyTrackIds.map((platformTrackId, index) => ({
       position: index + 1,
       recordingId: null,
@@ -579,6 +581,16 @@ it('returns nothing for an item in no playlist or collection', async () => {
     pageCount: 0,
     scopeCounts: { library: 0, outside: 0 },
   })
+})
+
+it('shows a newly observed track from a limited read in Appears in', async () => {
+  const albumId = await addAlbum()
+  const track = await addTrack({ albumId })
+  const id = await publicPlaylist(unique('Limited preview'))
+  await publishSnapshot(id, [], earlier)
+  await publishSnapshot(id, [track.spotifyTrackId], later, 350)
+  const page = await appearances('track', track.id)
+  expect(page.items.map((item) => item.id)).toContain(id)
 })
 
 it('lists an outside-library album only in outside-library playlists', async () => {

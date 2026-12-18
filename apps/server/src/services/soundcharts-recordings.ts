@@ -44,6 +44,7 @@ export type SoundchartsEvidence = {
 
 export const soundchartsEntrySchema = z.object({
   position: z.number().int().positive(),
+  addedAt: z.string().nullish(),
   recordingId: soundchartsProviderId.nullable(),
   title: z.string().nullable(),
   artist: z.string().nullable(),

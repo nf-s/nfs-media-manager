@@ -1,4 +1,4 @@
-import { and, desc, eq, or, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import {
   defaultSoundchartsPlacementSort,
@@ -20,6 +20,7 @@ import { ServerError } from '@/lib/error'
 import { createStableId } from '@/lib/media-utils'
 import { catalogMediaAlias, catalogObservation, scrapeJob } from '@/schemas/db'
 import { lockLibraryTrackWrites } from './album-library-tracks'
+import { copyPlaylistEntries } from './public-playlist-incremental'
 import {
   observeCatalogOccurrences,
   resolveCatalogMediaId,
@@ -91,6 +92,9 @@ const PlacementDetails = VersionSchema.extend(soundchartsSourceSchema.shape)
   })
 const SnapshotDetails = VersionSchema.extend({
   complete: z.boolean(),
+  limited: z.boolean().optional(),
+  pauseReason: z.string().optional(),
+  canResume: z.boolean().optional(),
   loaded: z.number().int().nonnegative().optional(),
   total: z.number().int().nonnegative(),
   sourceObservedAt: z.iso.datetime().nullable(),
@@ -98,9 +102,9 @@ const SnapshotDetails = VersionSchema.extend({
   playlistMetadataResponseId: z.string().optional(),
 })
 const EntryDetails = soundchartsEntrySchema.extend({
+  responseJobId: z.string().optional(),
   artists: z.array(z.string()).optional(),
   album: z.string().nullish(),
-  addedAt: z.string().nullish(),
   trackId: z.string().nullable(),
   spotifyId: z.string().nullish(),
   spotifyAlbumId: z.string().nullish(),
@@ -138,6 +142,10 @@ type PlacementPageInput = SoundchartsEvidence & {
 }
 type SnapshotInput = SoundchartsEvidence & {
   playlistId: string
+  total?: number
+  prefix?: Observation[]
+  tail?: Observation[]
+  pauseReason?: string
   sourceObservedAt?: Date
   entries: SoundchartsEntry[]
   pages?: { first: number; last: number; responseId: string }[]
@@ -328,7 +336,7 @@ function completionMarker(playlistId: string) {
   )
 }
 
-/** Store a complete ordered snapshot as one transaction, including successful empty snapshots. */
+/** Publish a contiguous list. Only a traversal to the end can be imported. */
 export async function publishSoundchartsSnapshot(
   input: SnapshotInput,
   transaction?: Transaction,
@@ -337,26 +345,31 @@ export async function publishSoundchartsSnapshot(
     .array()
     .max(10_000)
     .parse(input.entries)
-  if (entries.some(({ position }, index) => position !== index + 1))
+  const start = input.prefix?.length ?? 0
+  const end = start + entries.length
+  const loaded = end + (input.tail?.length ?? 0)
+  const total = input.total ?? loaded
+  const limited = loaded < total || !!input.tail?.length || !!input.pauseReason
+  if (
+    loaded > total ||
+    entries.some(({ position }, index) => position !== start + index + 1)
+  )
     throw new Error('Soundcharts did not return a complete ordered playlist.')
   const pages = input.pages ?? [
-    { first: 1, last: entries.length, responseId: input.responseId },
+    { first: start + 1, last: end, responseId: input.responseId },
   ]
-  let nextPosition = 1
+  let nextPosition = start + 1
   for (const { first, last } of pages) {
     if (
       first !== nextPosition ||
       !Number.isInteger(last) ||
       last < (entries.length ? first : 0) ||
-      last > entries.length
+      last > end
     )
       throw new Error('Soundcharts playlist response coverage is incomplete.')
     nextPosition = last + 1
   }
-  if (
-    nextPosition !== entries.length + 1 ||
-    (!entries.length && pages.length !== 1)
-  )
+  if (nextPosition !== end + 1 || (!entries.length && pages.length !== 1))
     throw new Error('Soundcharts playlist response coverage is incomplete.')
   const publish = async (tx: Transaction) => {
     await lockLibraryTrackWrites(tx)
@@ -369,7 +382,14 @@ export async function publishSoundchartsSnapshot(
     const [stored] = await tx
       .select({ id: catalogObservation.id })
       .from(catalogObservation)
-      .where(and(completionMarker(playlistId), generation(input.jobId)))
+      .where(
+        and(
+          soundchartsObservation(contentsOperation),
+          eq(catalogObservation.targetKind, 'playlist'),
+          eq(catalogObservation.targetId, playlistId),
+          generation(input.jobId),
+        ),
+      )
       .limit(1)
     if (stored) return
     const snapshotOrigin = {
@@ -377,6 +397,24 @@ export async function publishSoundchartsSnapshot(
       subjectKind: 'playlist',
       subjectId: playlistId,
     }
+    if (input.prefix?.length)
+      await copyPlaylistEntries(
+        tx,
+        playlistId,
+        soundchartsProvider,
+        input.jobId,
+        input.prefix,
+        1,
+      )
+    if (input.tail?.length)
+      await copyPlaylistEntries(
+        tx,
+        playlistId,
+        soundchartsProvider,
+        input.jobId,
+        input.tail,
+        end + 1,
+      )
     const linkedTracks = await observeSoundchartsRecordings(
       tx,
       source.platform,
@@ -385,37 +423,39 @@ export async function publishSoundchartsSnapshot(
     )
     const version = { version: input.jobId, responseId: input.responseId }
     const observations = pages.flatMap(({ first, last, responseId }) =>
-      entries.slice(first - 1, last).flatMap((entry): CatalogOccurrence[] => {
-        const trackId = linkedTracks[entry.position - 1] ?? null
-        const entryOrigin = {
-          ...snapshotOrigin,
-          responseId,
-          page: first - 1,
-          relationshipRole: entryRole,
-          position: entry.position,
-          details: { ...entry, ...version, responseId, trackId },
-        }
-        const occurrence = {
-          target: {
-            kind: 'playlist-entry',
-            id: createStableId(
-              'playlist-entry',
-              `${input.jobId}:${entry.position}`,
-            ),
-          },
-          origin: entryOrigin,
-        }
-        // The occurrence survives if a linked track is later merged or removed.
-        return trackId
-          ? [
-              occurrence,
-              {
-                target: { kind: 'track', id: trackId },
-                origin: entryOrigin,
-              },
-            ]
-          : [occurrence]
-      }),
+      entries
+        .slice(first - start - 1, last - start)
+        .flatMap((entry): CatalogOccurrence[] => {
+          const trackId = linkedTracks[entry.position - start - 1] ?? null
+          const entryOrigin = {
+            ...snapshotOrigin,
+            responseId,
+            page: first - 1,
+            relationshipRole: entryRole,
+            position: entry.position,
+            details: { ...entry, ...version, responseId, trackId },
+          }
+          const occurrence = {
+            target: {
+              kind: 'playlist-entry',
+              id: createStableId(
+                'playlist-entry',
+                `${input.jobId}:${entry.position}`,
+              ),
+            },
+            origin: entryOrigin,
+          }
+          // The occurrence survives if a linked track is later merged or removed.
+          return trackId
+            ? [
+                occurrence,
+                {
+                  target: { kind: 'track', id: trackId },
+                  origin: entryOrigin,
+                },
+              ]
+            : [occurrence]
+        }),
     )
     await observeCatalogOccurrences(tx, [
       ...observations,
@@ -423,11 +463,17 @@ export async function publishSoundchartsSnapshot(
         target: { kind: 'playlist', id: playlistId },
         origin: {
           ...snapshotOrigin,
-          relationshipRole: completeRole,
+          relationshipRole: limited ? 'playlist_preview' : completeRole,
           details: {
             ...version,
-            total: entries.length,
-            complete: true,
+            total,
+            complete: !limited,
+            ...(limited && {
+              limited: true,
+              loaded,
+              canResume: !input.tail?.length && loaded < total,
+            }),
+            ...(input.pauseReason && { pauseReason: input.pauseReason }),
             sourceObservedAt: input.sourceObservedAt?.toISOString() ?? null,
             ...(input.playlistMetadata && {
               playlistMetadata: soundchartsMetadata(
@@ -690,20 +736,25 @@ export async function findStoredSoundchartsMatchReview(
   })
 }
 
-async function readSnapshotMarker(
-  tx: Transaction,
+export async function readSnapshotMarker(
+  tx: Pick<Transaction, 'select'>,
   playlistId: string,
   {
     selected,
     version,
     activeJob,
+    includePreview = true,
   }: {
     selected?: PlaylistProvider
     version?: string
     activeJob?: string
+    includePreview?: boolean
   },
 ) {
-  const complete = eq(catalogObservation.relationshipRole, completeRole)
+  const published = inArray(
+    catalogObservation.relationshipRole,
+    includePreview ? [completeRole, 'playlist_preview'] : [completeRole],
+  )
   const progress = version ?? activeJob
   const [marker] = await tx
     .select({
@@ -722,19 +773,19 @@ async function readSnapshotMarker(
         sql`${catalogObservation.provider} in ('soundcharts','social-fetch','groundsocial')`,
         progress
           ? or(
-              complete,
+              published,
               and(
                 eq(catalogObservation.relationshipRole, 'playlist_progress'),
                 generation(progress),
               ),
             )
-          : complete,
-        version ? generation(version) : undefined,
+          : published,
+        version ? eq(catalogObservation.jobId, version) : undefined,
       ),
     )
     .orderBy(
       ...(selected ? [desc(eq(catalogObservation.provider, selected))] : []),
-      desc(complete),
+      desc(published),
       ...byGeneration,
     )
     .limit(1)
@@ -791,6 +842,9 @@ async function readSnapshotEntries(
         album: entry?.album,
         dateAdded: entry?.addedAt,
         responseId: entry?.responseId,
+        responseJobId:
+          entry?.responseJobId ??
+          (details.version !== marker.jobId ? details.version : undefined),
         spotifyId: entry?.spotifyId,
         spotifyAlbumId: entry?.spotifyAlbumId,
         unavailableReason: entry?.unavailableReason,
@@ -835,6 +889,7 @@ export async function getSoundchartsPlaylist(
     resolved,
     selected = 'soundcharts',
     activeJob,
+    includePreview,
   }: {
     transaction?: Transaction
     resolved?: {
@@ -843,6 +898,7 @@ export async function getSoundchartsPlaylist(
     }
     selected?: PlaylistProvider
     activeJob?: string
+    includePreview?: boolean
   } = {},
 ): Promise<PlaylistResult | null> {
   return readSoundchartsCatalogue(
@@ -868,6 +924,7 @@ export async function getSoundchartsPlaylist(
         selected,
         version,
         activeJob,
+        includePreview,
       })
       if (!marker) {
         if (version)
@@ -967,6 +1024,9 @@ export async function getSoundchartsPlaylist(
         snapshot: {
           ...page,
           complete: details.complete,
+          limited: details.limited,
+          canResume: details.canResume,
+          pauseReason: details.pauseReason,
           loaded,
           observedAt:
             details.sourceObservedAt ?? marker.observedAt.toISOString(),

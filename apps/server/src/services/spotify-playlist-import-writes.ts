@@ -214,7 +214,10 @@ async function publishPlaylist(
     checkedAt: now,
     spotifyEditable: !(target.source === 'spotify' && target.publicSnapshot),
     ...(target.source === 'spotify' &&
-      target.publicSnapshot && { syncSchedule: 'off', syncUserId: null }),
+      (target.publicSnapshot || stored?.source === null) && {
+        syncSchedule: 'off',
+        syncUserId: null,
+      }),
   }
   await tx
     .insert(playlist)

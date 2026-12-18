@@ -8,6 +8,7 @@ import {
 import {
   SOUNDCHARTS_PLACEMENTS_TASK,
   SOUNDCHARTS_SNAPSHOT_TASK,
+  PublicPlaylistReadSchema,
   SoundchartsIdSchema,
   SoundchartsPlacementsQuerySchema,
   soundchartsPlacementSortKey,
@@ -26,7 +27,6 @@ import {
   fetchSoundchartsPlacements,
   fetchSoundchartsRecording,
   fetchSoundchartsSnapshot,
-  SOUNDCHARTS_EXPLORE_PLACEMENT_LIMIT,
   SOUNDCHARTS_PROVIDER,
   soundchartsPlugin,
   soundchartsToken,
@@ -49,11 +49,19 @@ import {
 } from './soundcharts-catalogue'
 import { soundchartsMetadata } from './soundcharts-playlists'
 import { listingRequested } from './public-playlist-source'
+import {
+  checkPlaylistSync,
+  playlistDateOrder,
+  readPlaylistGeneration,
+} from './public-playlist-incremental'
 
 const PlacementsOptionsSchema = SoundchartsPlacementsQuerySchema.extend({
   itemId: SoundchartsIdSchema,
 })
-const SnapshotOptionsSchema = z.object({ playlistId: SoundchartsIdSchema })
+const SnapshotOptionsSchema = z.object({
+  playlistId: SoundchartsIdSchema,
+  read: PublicPlaylistReadSchema.optional(),
+})
 
 const PlacementSubjectSchema = PlacementsOptionsSchema.extend({
   recordingId: SoundchartsIdSchema.nullable(),
@@ -145,10 +153,11 @@ export async function prepareSoundchartsSnapshot(
   input: Record<string, unknown>,
 ) {
   await requireSoundchartsFetch()
-  const { playlistId } = SnapshotOptionsSchema.parse(input)
+  const { playlistId, read } = SnapshotOptionsSchema.parse(input)
   const source = await requirePlaylist(playlistId)
   return {
     playlistId: source.playlistId,
+    ...(read && { read }),
     groupKey: createStableId(SOUNDCHARTS_SNAPSHOT_TASK, source.playlistId),
   }
 }
@@ -296,7 +305,6 @@ async function readPlacementPage(
         platform,
         offset,
         sort,
-        singleJob ? undefined : SOUNDCHARTS_EXPLORE_PLACEMENT_LIMIT,
       )
       const responseId = await capturedResponse()
       if (responseId === lookupResponseId)
@@ -373,7 +381,7 @@ export async function runSoundchartsSnapshot(
   input: Record<string, unknown>,
 ): Promise<TaskJobResult> {
   try {
-    const { playlistId } = SnapshotOptionsSchema.parse(input)
+    const { playlistId, read } = SnapshotOptionsSchema.parse(input)
     await requireSoundchartsFetch()
     const source = await requirePlaylist(playlistId)
     const assertSelected = async () => {
@@ -390,6 +398,38 @@ export async function runSoundchartsSnapshot(
         throw new PlaylistSourceChanged('Playlist source changed.')
     }
     await assertSelected()
+    const previous = read?.version
+      ? await readPlaylistGeneration(
+          db,
+          source.playlistId,
+          SOUNDCHARTS_PROVIDER,
+          read.version,
+        )
+      : undefined
+    if (
+      read?.version &&
+      (!previous ||
+        previous.marker.relationshipRole === 'playlist_progress' ||
+        previous.entries.length !==
+          (previous.marker.details?.loaded ?? previous.marker.details?.total) ||
+        previous.entries.some((entry, index) => entry.position !== index + 1))
+    )
+      throw new Error(
+        'The saved playlist version is incomplete. Refresh the playlist.',
+      )
+    const prefix = read?.action === 'more' ? previous?.entries : undefined
+    if (
+      read?.action === 'more' &&
+      (!prefix?.length ||
+        previous?.marker.relationshipRole !== 'playlist_preview' ||
+        previous.marker.details?.canResume === false)
+    )
+      throw new Error(
+        'The saved playlist cannot continue. Refresh the playlist.',
+      )
+    const start = prefix?.length ?? 0
+    const syncing =
+      read?.action === 'sync' && previous?.entries.length ? previous : undefined
     const observedAt = new Date()
     await context.activity('Reading the public playlist track list')
     const { snapshot, pages, responseId } = await readSoundcharts(
@@ -404,6 +444,20 @@ export async function runSoundchartsSnapshot(
           async (range) => {
             positions.push(range)
           },
+          {
+            start,
+            limit: read?.limit,
+            stop: syncing
+              ? (entries, total) =>
+                  checkPlaylistSync(
+                    entries,
+                    syncing,
+                    'recordingId',
+                    total,
+                    false,
+                  ).kind !== 'pending'
+              : undefined,
+          },
         )
         // Requests and capture complete in page order. A retry records its reused
         // response in this run's ordinal range, while failed requests stay in History.
@@ -417,8 +471,11 @@ export async function runSoundchartsSnapshot(
           return { ...range, responseId: page.id }
         })
         if (
-          snapshot.playlistMetadata.description &&
-          snapshot.playlistMetadata.genres != null
+          start + snapshot.entries.length < snapshot.total ||
+          syncing ||
+          prefix ||
+          (snapshot.playlistMetadata.description &&
+            snapshot.playlistMetadata.genres != null)
         )
           return { snapshot, pages, responseId: firstPage.id }
 
@@ -453,18 +510,64 @@ export async function runSoundchartsSnapshot(
       },
     )
     await assertSelected()
+    if (
+      prefix &&
+      (!previous ||
+        snapshot.total !== previous.marker.details?.total ||
+        (snapshot.sourceObservedAt?.toISOString() ?? null) !==
+          previous.marker.details?.sourceObservedAt)
+    )
+      throw new Error(
+        'The playlist changed between pages. Refresh the playlist.',
+      )
+    const partial = start + snapshot.entries.length < snapshot.total
+    const decision =
+      syncing && partial
+        ? checkPlaylistSync(
+            snapshot.entries,
+            syncing,
+            'recordingId',
+            snapshot.total,
+            true,
+          )
+        : undefined
+    const pauseReason =
+      decision?.kind === 'unsafe'
+        ? decision.reason
+        : partial
+          ? playlistDateOrder([
+              ...(prefix ?? []).map((row) => row.details ?? {}),
+              ...snapshot.entries,
+            ])
+          : undefined
+    const retain = decision?.kind === 'unsafe' ? syncing : undefined
+    const tail =
+      decision?.kind === 'overlap'
+        ? syncing?.entries.slice(decision.matched)
+        : retain?.entries
+    const previousTotal = retain?.marker.details?.total
     return {
       outcome: 'complete',
-      message: `Saved ${snapshot.entries.length} public playlist entries.`,
+      message:
+        pauseReason ??
+        `Saved ${snapshot.entries.length} public playlist entries.`,
       persist: (tx) =>
         publishSoundchartsSnapshot(
           {
             ...snapshot,
+            prefix,
+            tail,
+            pauseReason,
+            total:
+              typeof previousTotal === 'number'
+                ? previousTotal
+                : snapshot.total,
+            entries: retain ? [] : snapshot.entries,
             playlistId: source.playlistId,
             jobId: context.jobId,
             observedAt,
             responseId,
-            pages,
+            pages: retain ? undefined : pages,
           },
           tx,
         ),

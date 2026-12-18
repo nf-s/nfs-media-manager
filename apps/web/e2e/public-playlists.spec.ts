@@ -3,6 +3,7 @@ import { PlaybackSyncInputSchema } from '@repo/schemas/playback'
 import { LibraryPlaylistEligibleInputSchema } from '@repo/schemas/library-playlists'
 import { EMPTY_VALUE, formatDate } from '@repo/ui/lib/format'
 import {
+  PublicPlaylistSyncSettingsSchema,
   SoundchartsPlaylistSchema,
   SoundchartsSnapshotEntriesSchema,
   type PlaylistProvider,
@@ -400,6 +401,49 @@ test('opens the exact public snapshot and retains the track through inspector an
   ).toBeVisible()
 })
 
+test('looks up only the selected playlist platform and continues at the saved offset', async ({
+  page,
+}) => {
+  const calls: string[] = []
+  await page.route(
+    `**/api/v1/soundcharts/tracks/${seedId}/placements?*`,
+    (route) => {
+      const params = new URL(route.request().url()).searchParams
+      const platform = params.get('platform')
+      const offset = params.get('offset')
+      const fresh = route.request().method() === 'POST'
+      calls.push([route.request().method(), platform, offset].join(' '))
+      return ok(route, {
+        configured: true,
+        stale: !fresh,
+        job: null,
+        observedAt: fresh ? observedAt : null,
+        items: [],
+        nextOffset:
+          fresh && platform === 'spotify' && offset === '0' ? 100 : null,
+      })
+    },
+  )
+  await page.goto(`/tracks/${seedId}?tab=appearances`)
+  const spotify = page.getByRole('button', {
+    name: 'Look up Spotify playlists',
+  })
+  await expect(spotify).toBeVisible()
+  expect(calls).toEqual([])
+  await spotify.click()
+  await page.getByRole('button', { name: 'More Spotify playlists' }).click()
+  // Development Strict Mode can cancel and repeat a local cache GET.
+  const paid = () => calls.filter((call) => call.startsWith('POST'))
+  await expect.poll(paid).toEqual(['POST spotify 0', 'POST spotify 100'])
+  expect(calls.every((call) => call.includes(' spotify '))).toBe(true)
+  await page
+    .getByRole('button', { name: 'Look up Apple Music playlists' })
+    .click()
+  await expect
+    .poll(paid)
+    .toEqual(['POST spotify 0', 'POST spotify 100', 'POST apple-music 0'])
+})
+
 test('keeps the last complete snapshot visible across a failed refresh and retries explicitly', async ({
   page,
 }) => {
@@ -475,8 +519,8 @@ test('keeps the last complete snapshot visible across a failed refresh and retri
   } finally {
     releaseFailure()
   }
-  // The failure and its Retry are with the source, under Sources.
-  await expect(failure).toHaveCount(0)
+  // The failure and its Retry remain available on Overview and in Sources.
+  await expect(failure).toBeVisible()
   await expect(table.getByText('Fixture Unresolved Recording')).toBeVisible()
   await sources.click()
   await expect(failure).toBeVisible()
@@ -494,6 +538,161 @@ test('keeps the last complete snapshot visible across a failed refresh and retri
   await expect(page.getByText(/29 Nov 2026/).first()).toBeVisible()
   expect(updates).toEqual(['true', 'true'])
   expect(reads).toBe(2)
+})
+
+test('loads a bounded playlist, saves its sync settings and explicitly recovers a paused sync', async ({
+  page,
+}) => {
+  let settings = PublicPlaylistSyncSettingsSchema.parse({
+    limit: 100,
+    mode: 'new',
+    schedule: 'off',
+  })
+  let loaded = 0
+  let paused = false
+  let resumedTail = false
+  const total = 450
+  const reads: string[] = []
+  const settingWrites: unknown[] = []
+  const entries = Array.from({ length: total }, (_, index) => ({
+    ...entryFields(index + 1),
+    position: index + 1,
+    title: null,
+    artist: null,
+    dateAdded: new Date(
+      Date.UTC(2026, 10, 27) - index * 3600_000,
+    ).toISOString(),
+    spotifyId: seedTrack.spotifyTrackId,
+    track: seedTrack,
+  }))
+  await page.route(
+    `**/api/v1/soundcharts/playlists/${playlistId}/sync-settings`,
+    (route) => {
+      expect(route.request().method()).toBe('PUT')
+      settings = PublicPlaylistSyncSettingsSchema.parse(
+        route.request().postDataJSON(),
+      )
+      settingWrites.push(settings)
+      return ok(route, settings)
+    },
+  )
+  await page.route(
+    `**/api/v1/soundcharts/playlists/${playlistId}/snapshot*`,
+    (route) => {
+      if (route.request().method() === 'POST') {
+        const query = new URL(route.request().url()).searchParams
+        const action = query.get('action')
+        reads.push(action ?? '')
+        switch (action) {
+          case 'load': {
+            expect(query.get('limit')).toBe('200')
+            settings = { ...settings, limit: 200 }
+            loaded = 200
+            break
+          }
+          case 'more':
+            loaded = 300
+            break
+          case 'sync':
+            paused = true
+            resumedTail = true
+            break
+          case 'full':
+            loaded = total
+            paused = false
+            resumedTail = false
+            break
+          default:
+            throw new Error('Unexpected playlist read')
+        }
+      }
+      return ok(
+        route,
+        SoundchartsPlaylistSchema.parse({
+          configured: true,
+          stale: false,
+          selectedProvider: 'groundsocial',
+          providers: [
+            { provider: 'groundsocial', unavailableReason: null },
+            { provider: 'social-fetch', unavailableReason: null },
+          ],
+          syncSettings: settings,
+          source: { ...source, trackCount: total },
+          placement,
+          job: null,
+          snapshot:
+            loaded === 0
+              ? null
+              : {
+                  ...snapshot,
+                  jobId: 'fixture-read-' + reads.length,
+                  provider: 'groundsocial',
+                  complete: loaded === total,
+                  limited: loaded < total,
+                  canResume: !resumedTail && loaded < total,
+                  pauseReason: paused
+                    ? 'No saved tracks matched. New tracks only is paused.'
+                    : undefined,
+                  seedPositions: [],
+                  total,
+                  loaded,
+                  entries: entries.slice(0, loaded),
+                },
+        }),
+      )
+    },
+  )
+  await page.goto(`/playlists/public/${playlistId}`)
+  const amount = page.getByRole('combobox', { name: 'Tracks to load' })
+  await expect(amount).toHaveValue('100')
+  expect(reads).toEqual([])
+  await amount.selectOption('200')
+  await expect(
+    page.getByText('Groundsocial · 2 credits for 200 tracks'),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'Load tracks', exact: true }).click()
+  await expect(
+    page.getByText('200 of 450 tracks · about 1 credit for the next page.'),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'Sync settings' }).click()
+  await expect(page.getByRole('combobox', { name: 'Track limit' })).toHaveValue(
+    '200',
+  )
+  await expect(page.getByRole('combobox', { name: 'Sync mode' })).toHaveValue(
+    'new',
+  )
+  await expect(
+    page.getByRole('button', { name: 'Import playlist' }),
+  ).toBeDisabled()
+  await page.getByRole('combobox', { name: 'Schedule' }).selectOption('daily')
+  await page.getByRole('button', { name: 'Save settings' }).click()
+  await expect
+    .poll(() => settingWrites)
+    .toEqual([{ limit: 200, mode: 'new', schedule: 'daily' }])
+  await page.getByRole('tab', { name: 'Overview' }).click()
+  await page.getByRole('button', { name: 'Load next 100' }).click()
+  await expect(
+    page.getByText('300 of 450 tracks · about 1 credit for the next page.'),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'Sync now' }).click()
+  await expect(
+    page.getByText('No saved tracks matched. New tracks only is paused.'),
+  ).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Load next 100' })).toHaveCount(
+    0,
+  )
+  await page.getByRole('button', { name: 'Review full sync' }).click()
+  await expect(
+    page.getByText('Read all tracks · about 5 credits.'),
+  ).toBeVisible()
+  await expect(
+    page.getByRole('button', { name: 'Import playlist' }),
+  ).toBeDisabled()
+  await page.getByRole('button', { name: 'Full refresh' }).click()
+  await expect(
+    page.getByRole('button', { name: 'Import playlist' }),
+  ).toBeEnabled()
+  expect(reads).toEqual(['load', 'more', 'sync', 'full'])
 })
 
 test('shows one continuous version with no playlist paging controls', async ({
@@ -628,7 +827,7 @@ test('shows and sorts the addition date of each playlist occurrence', async ({
             provider: 'social-fetch',
             complete: true,
             total: 3,
-            entries: [later, null, earlier].map((dateAdded, index) => ({
+            entries: [earlier, null, later].map((dateAdded, index) => ({
               ...entryFields(index + 1),
               position: index + 1,
               dateAdded,
@@ -657,14 +856,10 @@ test('shows and sorts the addition date of each playlist occurrence', async ({
         ),
       column,
     )
-  await expect
-    .poll(dates)
-    .toEqual([formatDate(later), EMPTY_VALUE, formatDate(earlier)])
   const press = () =>
     isMobile
       ? header.getByRole('button').tap()
       : header.getByRole('button').click()
-  await press()
   await expect(header).toHaveAttribute('aria-sort', 'descending')
   await expect
     .poll(dates)

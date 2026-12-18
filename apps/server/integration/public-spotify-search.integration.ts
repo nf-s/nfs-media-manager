@@ -150,10 +150,24 @@ it('searches only the selected provider and registers only an explicitly opened 
       if (endpoint.origin === 'https://api.groundsocial.dev') {
         expect(endpoint.searchParams.get('q')).toBe(query)
         expect(endpoint.searchParams.get('type')).toBe('playlist')
+        expect(endpoint.searchParams.get('limit')).toBe('50')
         expect(headers.get('authorization')).toBe('Bearer ' + apiKey)
         return Response.json({
           playlists: {
             items: [
+              ...Array.from({ length: 49 }, (_, index) => {
+                const id = String(index).padStart(22, '0')
+                return {
+                  type: 'playlist',
+                  id,
+                  name: 'Playlist ' + index,
+                  uri: 'spotify:playlist:' + id,
+                  external_urls: {
+                    spotify: 'https://open.spotify.com/playlist/' + id,
+                  },
+                  images: [],
+                }
+              }),
               {
                 type: 'playlist',
                 id: spotifyPlaylistId,
@@ -193,9 +207,13 @@ it('searches only the selected provider and registers only an explicitly opened 
     request(searchPath, { provider: 'groundsocial', query }),
     PublicSpotifyPlaylistSearchSchema,
   )
-  expect(ground.playlists).toEqual([
-    { spotifyPlaylistId, name, url, artworkUrl: null },
-  ])
+  expect(ground.playlists).toHaveLength(50)
+  expect(ground.playlists.at(-1)).toEqual({
+    spotifyPlaylistId,
+    name,
+    url,
+    artworkUrl: null,
+  })
   expect(searched).toEqual(['https://api.groundsocial.dev'])
   expect(await fixture.select().from(schema.playlist)).toHaveLength(0)
   const receipts = await fixture.select().from(schema.providerResponse)

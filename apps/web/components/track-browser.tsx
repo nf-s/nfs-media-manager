@@ -666,7 +666,9 @@ export function SimilarTrackBrowser({
           ? 'playlist-tracks'
           : similarStorage[source],
       mediaType: 'album',
-      sort: { key: recommendationOrder.key, direction: 'asc' },
+      sort: playlist
+        ? { key: 'dateAdded', direction: 'desc' }
+        : { key: recommendationOrder.key, direction: 'asc' },
     },
     defaultBrowseView('track'),
   )

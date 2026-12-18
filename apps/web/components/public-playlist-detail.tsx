@@ -7,7 +7,9 @@ import {
   useId,
   useMemo,
   useRef,
+  useState,
   type ComponentProps,
+  type ReactNode,
 } from 'react'
 import {
   useInfiniteQuery,
@@ -17,23 +19,28 @@ import {
 } from '@tanstack/react-query'
 import {
   PlaylistProviderSchema,
+  PublicPlaylistLimitSchema,
+  PublicPlaylistSyncSettingsSchema,
   SoundchartsIdSchema,
   SoundchartsPlaylistSchema,
   SoundchartsSnapshotEntriesSchema,
   type PlaylistProvider,
+  type PublicPlaylistSyncSettings,
   type SoundchartsPlaylist,
   type SoundchartsPlaylistEntry,
 } from '@repo/schemas/soundcharts'
-import { KeyValues, Section } from '@repo/ui/components/ds/facts'
+import { PlaylistSyncScheduleSchema } from '@repo/schemas/tracks'
+import { Facts, KeyValues, Section } from '@repo/ui/components/ds/facts'
 import { Notice, Skeleton, State } from '@repo/ui/components/ds/feedback'
 import { JobStatusIndicator } from './job-indicator'
 import { Select } from '@repo/ui/components/ds/toolbar'
-import { Button } from '@repo/ui/components/ui/button'
+import { Button, mutationFeedback } from '@repo/ui/components/ui/button'
 import { formatCount, formatDate, formatItemCount } from '@repo/ui/lib/format'
 import { usePhoneWidth } from '@/hooks/useGridDensity'
 import { fetchApiData } from '@/utils/api'
 import { detailNetwork, detailRequestSignal } from '@/utils/detail-request'
 import { providerLabel } from '@/utils/field-provenance'
+import { youtubeScheduleLabels } from '@/utils/youtube'
 import { libraryTrackPlayable } from '@/utils/playback'
 import {
   similarBrowseRow,
@@ -91,6 +98,7 @@ function browseItem(
     durationSec: track?.durationSec ?? entry.durationSec,
     ...(native ? { occurrence: entry, occurrenceProvider: provider } : {}),
     sourceResponseId: entry.responseId,
+    sourceJobId: entry.responseJobId,
     releaseDate: track?.releaseDate ?? null,
     version: null,
     code: track?.isrc ?? null,
@@ -120,6 +128,8 @@ function failedListing(job: SoundchartsPlaylist['job']) {
   return job?.status === 'failed' || job?.status === 'cancelled'
 }
 
+type PlaylistReadAction = 'load' | 'more' | 'sync' | 'full' | 'select'
+
 /**
  * The stored copy of a public playlist. Opening it never reads the playlist
  * from its source: a playlist with no stored copy waits for `load`, and a
@@ -142,7 +152,13 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
     refetchInterval: ({ state }) =>
       loadingListing(state.data?.job ?? null) ? 3000 : false,
   })
-  const { mutate, isPending, variables, error } = useMutation({
+  const {
+    mutate,
+    isPending,
+    variables,
+    error,
+    data: submitted,
+  } = useMutation({
     ...detailNetwork,
     scope: { id: `${apiBaseUrl}${base}` },
     mutationFn: ({
@@ -150,24 +166,31 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
       provider,
       refresh,
       joinJobId,
+      action,
+      limit,
     }: {
       path: string
       provider?: PlaylistProvider
       refresh?: boolean
       joinJobId?: string
+      action?: PlaylistReadAction
+      limit?: number | null
     }) => {
       const [base, query] = path.split('?')
       const params = new URLSearchParams(query)
       if (provider) params.set('provider', provider)
       if (refresh) params.set('refresh', 'true')
       if (joinJobId) params.set('joinJobId', joinJobId)
+      if (action) params.set('action', action)
+      if (limit !== undefined)
+        params.set('limit', limit === null ? 'all' : String(limit))
       const url = params.size ? `${base}?${params}` : path
       return fetchApiData(apiBaseUrl, url, SoundchartsPlaylistSchema, {
         method: 'POST',
         signal: detailRequestSignal(undefined, 120_000),
       })
     },
-    onSuccess: async (result, { path: requestPath, provider }) => {
+    onSuccess: async (result, { path: requestPath, provider, action }) => {
       const target = soundchartsReadKey(apiBaseUrl, requestPath)
       await client.cancelQueries({ queryKey: target, exact: true })
       client.setQueryData<SoundchartsPlaylist>(target, (current) =>
@@ -181,7 +204,7 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
           ? current
           : result,
       )
-      if (provider)
+      if (provider || action)
         await client.invalidateQueries({
           predicate: ({ queryKey }) =>
             queryKey[0] === 'soundcharts' &&
@@ -203,7 +226,9 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
   const submitError = variables?.path === path ? error : null
   const failedSwitch = submitError ? variables?.provider : undefined
   const chosen =
-    (writing ? variables?.provider : undefined) ?? data?.selectedProvider
+    (writing ? variables?.provider : undefined) ??
+    data?.selectedProvider ??
+    (data?.syncSettings ? 'soundcharts' : undefined)
   const chosenReason = data?.providers?.find(
     ({ provider }) => provider === chosen,
   )?.unavailableReason
@@ -314,7 +339,15 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
     [items],
   )
   const complete =
-    !!first && first.complete !== false && items.length === first.total
+    !!first &&
+    !first.limited &&
+    first.complete !== false &&
+    items.length === first.total
+  const savedLoaded =
+    !!first &&
+    (first.limited || first.complete !== false) &&
+    items.length === (first.loaded ?? first.total) &&
+    !rest.isError
   const subscribers =
     data?.source.subscriberCount ?? data?.placement?.subscriberCount
   const provider = providerLabel(chosen ?? 'soundcharts')
@@ -330,12 +363,22 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
       : null
   const refresh = () => {
     attempted.current.add(attemptKey)
-    mutate({ path, refresh: true })
+    mutate(
+      data?.syncSettings ? { path, action: 'sync' } : { path, refresh: true },
+    )
   }
   /** The first read of a playlist with no stored copy. */
-  const load = () => {
+  const load = (limit?: number | null) => {
     attempted.current.add(attemptKey)
-    mutate({ path })
+    mutate(
+      data?.syncSettings
+        ? {
+            path,
+            action: 'load',
+            limit: limit === undefined ? data.syncSettings.limit : limit,
+          }
+        : { path },
+    )
   }
   const canRetry = failedSwitch
     ? data?.providers?.some(
@@ -344,8 +387,16 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
       )
     : data?.configured && !chosenReason
   function retry() {
-    if (failedSwitch) mutate({ path, provider: failedSwitch })
-    else refresh()
+    if (
+      variables?.path === path &&
+      !variables.joinJobId &&
+      (submitError ||
+        (failedListing(job) && submitted?.job?.jobId === job?.jobId))
+    ) {
+      mutate(variables)
+    } else if (data?.syncSettings && !first) {
+      load()
+    } else refresh()
   }
   const jobLink = job && (
     <JobStatusIndicator
@@ -355,6 +406,7 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
     />
   )
   const reading = writing || (progress && !failedSwitch)
+  const canRead = !!data?.configured && !chosenReason && !progress && !writing
   /** The read in progress: requested, then its job's state. */
   const readPhase: 'pending' | 'queued' | 'running' | null = writing
     ? 'pending'
@@ -401,20 +453,29 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
     items,
     playable,
     complete,
-    load:
-      data?.configured && !chosenReason && !progress && !writing
-        ? load
+    savedLoaded,
+    load: canRead ? load : undefined,
+    loadMore:
+      data?.syncSettings &&
+      canRead &&
+      savedLoaded &&
+      first?.limited &&
+      first.loaded !== undefined &&
+      first.loaded < first.total &&
+      chosen === shownProvider &&
+      first.canResume !== false
+        ? () => mutate({ path, action: 'more' })
         : undefined,
     sourceControl:
-      data?.providers?.length && chosen
+      data && chosen && (data.providers?.length || data.syncSettings)
         ? {
-            providers: data.providers,
+            providers: data.providers ?? [],
             chosen,
             writing,
-            canRefresh:
-              data.configured && !chosenReason && !progress && !writing,
+            canRefresh: canRead,
             reading: readPhase,
             refresh,
+            full: () => mutate({ path, action: 'full' }),
             select: (provider: PlaylistProvider) => {
               if (
                 provider === chosen ||
@@ -426,7 +487,11 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
               )
                 return
               attempted.current.add(JSON.stringify([path, provider]))
-              mutate({ path, provider })
+              mutate(
+                data.syncSettings
+                  ? { path, provider, action: 'select' }
+                  : { path, provider },
+              )
             },
           }
         : null,
@@ -502,8 +567,10 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
  */
 export function PublicPlaylistSourceSelect({
   control,
+  disabled,
 }: {
   control: NonNullable<ReturnType<typeof usePublicPlaylist>['sourceControl']>
+  disabled?: boolean
 }) {
   const reasonsId = useId()
   const reasons = control.providers.flatMap(
@@ -520,7 +587,7 @@ export function PublicPlaylistSourceSelect({
         aria-describedby={reasons.length ? reasonsId : undefined}
         aria-busy={control.writing || undefined}
         value={control.chosen}
-        disabled={control.writing}
+        disabled={control.writing || disabled}
         onChange={(event) => {
           const { success, data } = PlaylistProviderSchema.safeParse(
             event.target.value,
@@ -601,12 +668,365 @@ function notLoaded(data: SoundchartsPlaylist) {
   return `${tracks}Load tracks reads the playlist through ${providerLabel(data.selectedProvider ?? 'soundcharts')}, which can use its credits.`
 }
 
+function playlistTotal(data: SoundchartsPlaylist) {
+  return (
+    data.snapshot?.total ??
+    data.source.trackCount ??
+    data.placement?.reportedCount
+  )
+}
+
+function creditEstimate(
+  provider: PlaylistProvider | undefined,
+  tracks: number | null | undefined,
+) {
+  const pageSize = provider === 'social-fetch' ? 50 : 100
+  if (tracks == null) return `1 credit per ${pageSize} tracks`
+  return formatItemCount(Math.max(1, Math.ceil(tracks / pageSize)), {
+    one: 'credit',
+    other: 'credits',
+  })
+}
+
+function readCount(data: SoundchartsPlaylist, limit: number | null) {
+  const total = playlistTotal(data)
+  return limit === null ? total : Math.min(limit, total ?? limit)
+}
+
+function TrackLimitSelect({
+  data,
+  limit,
+  onChange,
+  disabled,
+  label,
+}: {
+  data: SoundchartsPlaylist
+  limit: number | null
+  onChange: (limit: number | null) => void
+  disabled?: boolean
+  label: string
+}) {
+  const total = playlistTotal(data)
+  const highest = Math.min(10_000, Math.max(100, limit ?? 0, total ?? 10_000))
+  return (
+    <Select
+      aria-label={label}
+      value={limit ?? 'all'}
+      disabled={disabled}
+      onChange={(event) => {
+        const parsed = PublicPlaylistLimitSchema.nullable().safeParse(
+          event.target.value === 'all' ? null : Number(event.target.value),
+        )
+        if (parsed.success) onChange(parsed.data)
+      }}
+    >
+      {Array.from({ length: Math.floor(highest / 100) }, (_, index) => {
+        const count = (index + 1) * 100
+        return (
+          <option key={count} value={count}>
+            First {formatCount(count)}
+          </option>
+        )
+      })}
+      <option value="all">All tracks</option>
+    </Select>
+  )
+}
+
+function PublicPlaylistLoad({
+  playlist,
+  data,
+  savedLimit,
+  onSettings,
+}: {
+  playlist: ReturnType<typeof usePublicPlaylist>
+  data: SoundchartsPlaylist
+  savedLimit: number | null
+  onSettings: () => void
+}) {
+  const [limit, setLimit] = useState(savedLimit)
+  const count = readCount(data, limit)
+  const provider = data.selectedProvider ?? 'soundcharts'
+  return (
+    <State
+      title="Tracks not loaded"
+      action={
+        <>
+          <div className="ds-actions dtl-wrap">
+            <TrackLimitSelect
+              label="Tracks to load"
+              data={data}
+              limit={limit}
+              onChange={setLimit}
+            />
+            <Button
+              disabled={!playlist.load}
+              onClick={() => playlist.load?.(limit)}
+            >
+              Load tracks
+            </Button>
+          </div>
+          <p className="ds-help">
+            {limit === null
+              ? 'Reads the entire playlist and shows the newest additions first.'
+              : 'Reads from the top of the playlist and shows the newest additions first. New tracks further down can be missed.'}
+          </p>
+          <Button size="sm" variant="link" onClick={onSettings}>
+            Sync settings
+          </Button>
+        </>
+      }
+    >
+      {providerLabel(provider)} · {provider === 'soundcharts' && 'about '}
+      {creditEstimate(provider, count)}
+      {count != null &&
+        ` for ${formatItemCount(count, { one: 'track', other: 'tracks' })}`}
+    </State>
+  )
+}
+
+export function PublicPlaylistSyncPanel({
+  playlist,
+  data,
+  settings,
+  importAction,
+  importBusy,
+  importStatus,
+}: {
+  playlist: ReturnType<typeof usePublicPlaylist>
+  data: SoundchartsPlaylist
+  settings: PublicPlaylistSyncSettings
+  importAction?: ReactNode
+  importBusy?: boolean
+  importStatus?: ReactNode
+}) {
+  const client = useQueryClient()
+  const { apiBaseUrl } = useConfig()
+  const savedKey = JSON.stringify(settings)
+  const [edit, setEdit] = useState<{
+    savedKey: string
+    settings: PublicPlaylistSyncSettings
+  } | null>(null)
+  const draft = edit?.savedKey === savedKey ? edit.settings : settings
+  const dirty = JSON.stringify(draft) !== savedKey
+  const control = playlist.sourceControl
+  const provider = data.selectedProvider ?? 'soundcharts'
+  const count = readCount(data, draft.limit)
+  const total = playlistTotal(data)
+  const snapshot = data.snapshot
+  const loaded = snapshot?.loaded ?? snapshot?.total
+  const settingsPath = `/api/v1/soundcharts/playlists/${encodeURIComponent(data.source.playlistId)}/sync-settings`
+  const save = useMutation({
+    ...detailNetwork,
+    mutationFn: (value: PublicPlaylistSyncSettings) =>
+      fetchApiData(apiBaseUrl, settingsPath, PublicPlaylistSyncSettingsSchema, {
+        method: 'PUT',
+        body: JSON.stringify(value),
+        signal: detailRequestSignal(),
+      }),
+    onSuccess: async (syncSettings) => {
+      const prefix = `/api/v1/soundcharts/playlists/${encodeURIComponent(data.source.playlistId)}/snapshot`
+      const match = {
+        predicate: ({ queryKey }: { queryKey: readonly unknown[] }) =>
+          queryKey.length === 3 &&
+          queryKey[0] === 'soundcharts' &&
+          queryKey[1] === apiBaseUrl &&
+          typeof queryKey[2] === 'string' &&
+          queryKey[2].split('?')[0] === prefix,
+      }
+      await client.cancelQueries(match)
+      client.setQueriesData<SoundchartsPlaylist>(match, (current) =>
+        current ? { ...current, syncSettings } : current,
+      )
+      await client.invalidateQueries(match)
+    },
+  })
+  const update = (value: Partial<PublicPlaylistSyncSettings>) => {
+    setEdit({ savedKey, settings: { ...draft, ...value } })
+    save.reset()
+  }
+  const busy = importBusy || save.isPending || Boolean(control?.reading)
+  const saveFeedback = mutationFeedback(save, {
+    pending: 'Saving settings…',
+    success: 'Settings saved',
+    error: 'Settings save failed',
+  })
+  return (
+    <Section
+      title="Sync"
+      className="dtl-playlist-contents"
+      aside={
+        <>
+          <Button
+            disabled={
+              !control?.canRefresh ||
+              busy ||
+              dirty ||
+              Boolean(snapshot?.pauseReason && settings.mode === 'new')
+            }
+            aria-label="Refresh"
+            onClick={() => control?.refresh()}
+          >
+            Refresh
+          </Button>
+          {importAction}
+        </>
+      }
+    >
+      {playlist.failure}
+      {playlist.status}
+      {importStatus}
+      <div className="ds-actions dtl-wrap">
+        {control && control.providers.length > 1 && (
+          <label className="ds-field">
+            <span className="ds-label">Source</span>
+            <PublicPlaylistSourceSelect
+              control={control}
+              disabled={importBusy || save.isPending || dirty}
+            />
+          </label>
+        )}
+        <label className="ds-field">
+          <span className="ds-label">Track limit</span>
+          <TrackLimitSelect
+            label="Track limit"
+            data={data}
+            limit={draft.limit}
+            disabled={busy}
+            onChange={(limit) => update({ limit })}
+          />
+        </label>
+      </div>
+      <div className="ds-actions dtl-wrap">
+        <label className="ds-field">
+          <span className="ds-label">Sync mode</span>
+          <Select
+            aria-label="Sync mode"
+            value={draft.mode}
+            disabled={busy}
+            onChange={(event) => {
+              if (event.target.value === 'new' || event.target.value === 'full')
+                update({ mode: event.target.value })
+            }}
+          >
+            <option value="new">New tracks only</option>
+            <option value="full">Full sync</option>
+          </Select>
+        </label>
+        <label className="ds-field">
+          <span className="ds-label">Schedule</span>
+          <Select
+            aria-label="Schedule"
+            value={draft.schedule}
+            disabled={busy}
+            onChange={(event) => {
+              const parsed = PlaylistSyncScheduleSchema.safeParse(
+                event.target.value,
+              )
+              if (parsed.success) update({ schedule: parsed.data })
+            }}
+          >
+            {PlaylistSyncScheduleSchema.options.map((schedule) => (
+              <option key={schedule} value={schedule}>
+                {youtubeScheduleLabels[schedule]}
+              </option>
+            ))}
+          </Select>
+        </label>
+      </div>
+      <p className="ds-help">
+        {draft.mode === 'new'
+          ? 'Stop when saved tracks match. Keeps older tracks and won’t detect removals or changes further down.'
+          : `Read all tracks, including moves and removals. About ${creditEstimate(provider, total)} per sync.`}
+      </p>
+      {draft.mode === 'new' && (
+        <p className="ds-help">
+          {count != null
+            ? `Check up to ${formatCount(count)} tracks per sync · ${provider === 'soundcharts' ? 'about' : 'up to'} `
+            : 'Check all tracks per sync · '}
+          {creditEstimate(provider, count)}. If there’s no match, pause for
+          review.
+        </p>
+      )}
+      {draft.schedule !== 'off' && (
+        <p className="ds-help">
+          Each scheduled check uses {providerLabel(provider)} credits.
+        </p>
+      )}
+      {dirty && (
+        <p className="ds-help">
+          Save settings before refreshing or changing source.
+        </p>
+      )}
+      <div className="ds-actions dtl-wrap">
+        <Button
+          disabled={busy || !dirty}
+          feedback={saveFeedback}
+          onClick={() => save.mutate(draft)}
+        >
+          Save settings
+        </Button>
+        <span className="sr-only" role="status">
+          {saveFeedback?.label}
+        </span>
+      </div>
+      {save.isError && (
+        <Notice tone="danger">
+          {errorMessage(save.error, 'Could not save sync settings.')}
+        </Notice>
+      )}
+      {snapshot && loaded != null ? (
+        <Facts
+          items={[
+            {
+              label: 'Tracks saved',
+              value: `${formatCount(loaded)} of ${formatCount(snapshot.total)}`,
+            },
+            { label: 'Last checked', value: formatDate(snapshot.observedAt) },
+          ]}
+        />
+      ) : (
+        <p className="ds-help">Load tracks before the first sync.</p>
+      )}
+      {snapshot?.pauseReason && (
+        <Notice tone="attention">{snapshot.pauseReason}</Notice>
+      )}
+      {!snapshot && importAction && (
+        <p className="ds-help">Load all tracks before importing.</p>
+      )}
+      {snapshot &&
+        (snapshot.limited || snapshot.pauseReason) &&
+        importAction && (
+          <p className="ds-help">
+            Import playlist requires the whole playlist. Complete a full refresh
+            before importing.
+          </p>
+        )}
+      {(snapshot?.limited || snapshot?.pauseReason) && (
+        <div className="ds-actions dtl-wrap">
+          <Button
+            disabled={busy || dirty || !control?.canRefresh}
+            onClick={() => control?.full()}
+          >
+            Full refresh
+          </Button>
+          <span className="ds-help">
+            Read all tracks · about {creditEstimate(provider, total)}.
+          </span>
+        </div>
+      )}
+    </Section>
+  )
+}
+
 export function PublicPlaylistTracks({
   playlist,
   name,
+  onSettings,
 }: {
   playlist: ReturnType<typeof usePublicPlaylist>
   name: string
+  onSettings: () => void
 }) {
   const detail = useDetailView()
   const mobile = usePhoneWidth()
@@ -616,11 +1036,21 @@ export function PublicPlaylistTracks({
   if (!snapshot)
     return playlist.loading ? (
       <Skeleton />
+    ) : data.syncSettings ? (
+      <PublicPlaylistLoad
+        key={String(data.syncSettings.limit)}
+        data={data}
+        playlist={playlist}
+        savedLimit={data.syncSettings.limit}
+        onSettings={onSettings}
+      />
     ) : (
       <State
         title="Tracks not loaded"
         action={
-          playlist.load && <Button onClick={playlist.load}>Load tracks</Button>
+          playlist.load && (
+            <Button onClick={() => playlist.load?.()}>Load tracks</Button>
+          )
         }
       >
         {playlist.load
@@ -631,9 +1061,69 @@ export function PublicPlaylistTracks({
       </State>
     )
   const id = data.source.playlistId
+  const loaded = snapshot.loaded ?? snapshot.total
+  const remaining = Math.max(0, snapshot.total - loaded)
+  const nextCount = Math.min(100, remaining)
   return (
     <Section title="Tracks" flush>
       <LibraryAdditionFailures mutationKey={publicPlaylistAdditionKey(id)} />
+      {data.syncSettings && (
+        <>
+          {snapshot.pauseReason && (
+            <Notice
+              tone="attention"
+              action={
+                <Button size="xs" onClick={onSettings}>
+                  Review full sync
+                </Button>
+              }
+            >
+              {snapshot.pauseReason}
+            </Notice>
+          )}
+          <div className="ds-actions dtl-wrap">
+            {snapshot.limited &&
+              snapshot.canResume !== false &&
+              remaining > 0 && (
+                <Button
+                  disabled={!playlist.loadMore}
+                  onClick={playlist.loadMore}
+                >
+                  Load next {formatCount(nextCount)}
+                </Button>
+              )}
+            {snapshot.limited &&
+              (snapshot.canResume === false || remaining === 0) &&
+              !snapshot.pauseReason && (
+                <Button onClick={onSettings}>Review full sync</Button>
+              )}
+            <Button
+              disabled={
+                !playlist.sourceControl?.canRefresh ||
+                Boolean(
+                  snapshot.pauseReason && data.syncSettings.mode === 'new',
+                )
+              }
+              onClick={() => playlist.sourceControl?.refresh()}
+            >
+              Sync now
+            </Button>
+            <Button size="sm" variant="link" onClick={onSettings}>
+              Sync settings
+            </Button>
+          </div>
+          {snapshot.limited && (
+            <p className="ds-help">
+              {formatCount(loaded)} of {formatCount(snapshot.total)} tracks
+              {snapshot.canResume !== false &&
+                remaining > 0 &&
+                ` · about ${creditEstimate(snapshot.provider ?? data.selectedProvider, nextCount)} for the next page.`}
+              {(snapshot.canResume === false || remaining === 0) &&
+                ' · A full refresh is needed to verify the whole playlist.'}
+            </p>
+          )}
+        </>
+      )}
       <Suspense fallback={<Skeleton />}>
         <SimilarTrackBrowser
           playlist={{
@@ -668,7 +1158,9 @@ export function PublicPlaylistTracks({
               label: 'View source',
               detail: {
                 kind: 'job',
-                id: snapshot.jobId,
+                id:
+                  ('playlistEntryKey' in item && item.sourceJobId) ||
+                  snapshot.jobId,
                 tab: 'data',
                 view: {
                   jobResponse:

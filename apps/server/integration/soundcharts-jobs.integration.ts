@@ -13,6 +13,8 @@ import {
 } from '@repo/schemas/soundcharts'
 import app from '@/app'
 import { processQueuedJobById } from '@/services/jobs'
+import { queueDuePublicPlaylistSyncs } from '@/services/soundcharts'
+import { readPublicSpotifyImportMarker } from '@/services/spotify-public-playlist-import'
 import { env } from '@/env'
 import * as schema from '@/schemas/db'
 import { persistSoundchartsSeed } from '@/services/soundcharts-catalogue'
@@ -148,6 +150,10 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
   }
   let partial = false
   let rateLimited = false
+  const appleId = randomUUID()
+  const appleOffsets: number[] = []
+  let appleTotal = 225
+  let mixed = false
   let waitForPlacement: (() => Promise<void>) | undefined
   const cataloguePaths: string[] = []
   fetchMock.mockImplementation(async (input) => {
@@ -167,6 +173,7 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
     if (url.pathname.includes('/playlist/current/')) {
       expect(url.searchParams.get('type')).toBe('curators_listeners')
       const sortBy = url.searchParams.get('sortBy')
+      expect(url.searchParams.get('limit')).toBe('100')
       expect(['subscriberCount', 'entryDate']).toContain(sortBy)
       expect(url.searchParams.get('sortOrder')).toBe(
         sortBy === 'entryDate' ? 'asc' : 'desc',
@@ -182,6 +189,41 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
           },
         ],
         page: { offset: 0, limit: 20, total: 1, next: null },
+      })
+    }
+    if (url.pathname.endsWith('/' + appleId + '/tracks/latest')) {
+      const offset = Number(url.searchParams.get('offset') ?? 0)
+      appleOffsets.push(offset)
+      const playlist = {
+        ...publicList,
+        ...metadata,
+        platform: 'apple-music',
+        identifier: 'pl.synthetic',
+        uuid: appleId,
+        latestTrackCount: appleTotal,
+      }
+      return Response.json({
+        related: { playlist, date: '2026-03-01T00:00:00Z' },
+        items: Array.from(
+          { length: Math.min(100, appleTotal - offset) },
+          (_, index) => ({
+            position: offset + index + 1,
+            song: { uuid: recording, name: 'Fixture recording' },
+            entryDate: new Date(
+              Date.UTC(
+                2025,
+                0,
+                appleTotal - offset - index + (mixed && index === 2 ? 5 : 0),
+              ),
+            ).toISOString(),
+          }),
+        ),
+        page: {
+          offset,
+          total: appleTotal,
+          limit: 100,
+          next: offset + 100 < appleTotal ? 'next' : null,
+        },
       })
     }
     if (url.pathname.endsWith('/' + publicList.uuid + '/tracks/latest')) {
@@ -201,7 +243,7 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
         items:
           offset === 0
             ? [
-                { position: 1, song },
+                { position: 1, song, entryDate: '2025-12-31T00:00:00Z' },
                 { position: 2, song: { name: 'Source text only' } },
               ]
             : [{ position: 3, song }],
@@ -232,7 +274,7 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
     (
       await request('/providers/soundcharts/budget', 'PATCH', {
         period: 'day',
-        limit: 14,
+        limit: 21,
       })
     ).status,
   ).toBe(200)
@@ -292,7 +334,7 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
       tx,
       [
         {
-          providerPlaylistId: randomUUID(),
+          providerPlaylistId: appleId,
           platform: 'apple-music',
           platformPlaylistId: 'pl.synthetic',
           storefront: 'AU',
@@ -333,6 +375,7 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
   if (!job) throw new Error('Fixture snapshot job missing')
   expect(job.status).toBe('succeeded')
   expect(full.snapshot?.seedPositions).toEqual([1, 3])
+  expect(full.snapshot?.entries[0]?.dateAdded).toBe('2025-12-31T00:00:00.000Z')
   expect(
     full.snapshot?.entries.map((entry) => entry.track?.id ?? null),
   ).toEqual([seed, null, seed])
@@ -472,6 +515,90 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
   )
   expect(recovery.job?.status).toBe('succeeded')
 
+  expect(applePlaylist.syncSettings).toEqual({
+    mode: 'new',
+    schedule: 'off',
+    limit: 100,
+  })
+  const appleRead = (action: string) =>
+    read(applePage + '?action=' + action, SoundchartsPlaylistSchema, 'POST')
+  expect(
+    (await request(applePage + '?action=load&limit=150', 'POST')).status,
+  ).toBe(422)
+  const preview = await appleRead('load&limit=100')
+  expect(preview.snapshot).toMatchObject({
+    complete: false,
+    limited: true,
+    loaded: 100,
+    total: 225,
+  })
+  expect((await appleRead('load&limit=100')).snapshot).toEqual(preview.snapshot)
+  expect(appleOffsets).toEqual([0])
+  const continued = await appleRead('more')
+  expect(continued.snapshot).toMatchObject({
+    complete: false,
+    loaded: 200,
+    total: 225,
+  })
+  expect(continued.snapshot?.entries[0]?.responseJobId).toBe(preview.job?.jobId)
+  expect(appleOffsets).toEqual([0, 100])
+  const future = Date.now() + 2 * 3600 * 1000
+  expect(await queueDuePublicPlaylistSyncs(future)).toBe(false)
+  const settings =
+    '/soundcharts/playlists/' + apple.playlistId + '/sync-settings'
+  expect(
+    (
+      await request(settings, 'PUT', {
+        mode: 'new',
+        schedule: '1h',
+        limit: 200,
+      })
+    ).status,
+  ).toBe(200)
+  expect(await queueDuePublicPlaylistSyncs(Date.now())).toBe(false)
+  appleTotal++
+  expect(await queueDuePublicPlaylistSyncs(future)).toBe(true)
+  const synced = await read(applePage, SoundchartsPlaylistSchema)
+  expect(synced.snapshot).toMatchObject({
+    complete: false,
+    loaded: 201,
+    total: 226,
+    canResume: false,
+  })
+  expect(appleOffsets).toEqual([0, 100, 0])
+  const retainedPage = await read(
+    applePage + '?version=' + synced.snapshot?.jobId + '&offset=100',
+    SoundchartsPlaylistSchema,
+  )
+  expect(retainedPage.snapshot?.entries[0]).toMatchObject({
+    position: 101,
+    responseJobId: preview.job?.jobId,
+  })
+  mixed = true
+  const paused = await appleRead('sync')
+  expect(paused.snapshot?.pauseReason).toMatch(/newest first/)
+  expect(paused.snapshot?.loaded).toBe(201)
+  expect(paused.snapshot?.entries[2]?.dateAdded).toEqual(
+    synced.snapshot?.entries[2]?.dateAdded,
+  )
+  expect(await queueDuePublicPlaylistSyncs(future)).toBe(false)
+  expect(appleOffsets).toEqual([0, 100, 0, 0])
+  mixed = false
+  expect((await appleRead('full')).snapshot).toMatchObject({
+    complete: true,
+    loaded: 226,
+  })
+  expect(appleOffsets).toEqual([0, 100, 0, 0, 0, 100, 200])
+  expect(
+    (
+      await request(settings, 'PUT', {
+        mode: 'full',
+        schedule: 'off',
+        limit: null,
+      })
+    ).status,
+  ).toBe(200)
+
   rateLimited = true
   const limited = await request(withSeed + '&refresh=true', 'POST')
   expect(limited.status).toBe(429)
@@ -546,6 +673,14 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
       meta: { creditsCharged: 1 },
     })
   })
+  const selected = await read(
+    withSeed + '&provider=social-fetch&action=select',
+    SoundchartsPlaylistSchema,
+    'POST',
+  )
+  expect(selected.selectedProvider).toBe('social-fetch')
+  expect(selected.job).toBeNull()
+  expect(calls).toEqual([])
   const loading = await read(
     withSeed + '&provider=social-fetch',
     SoundchartsPlaylistSchema,
@@ -695,4 +830,116 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
   expect(failed.snapshot).toEqual(loaded.snapshot)
   expect(failed.selectedProvider).toBe('social-fetch')
   expect(calls).toEqual(['first', '2', 'first', 'first', '2'])
+})
+
+it('continues a Groundsocial preview, detects additions in one request and preserves the old list on an unsafe check', async () => {
+  const identifier = 'k'.repeat(22)
+  const [found] = await fixture.transaction((tx) =>
+    observeSoundchartsPlaylists(
+      tx,
+      [
+        {
+          providerPlaylistId: randomUUID(),
+          platform: 'spotify',
+          platformPlaylistId: identifier,
+          name: 'Cursor fixture',
+          storefront: null,
+          curator: null,
+          artworkUrl: null,
+          sourceUrl: null,
+        },
+      ],
+      {
+        provider: 'soundcharts',
+        occurrenceKey: 'cursor-fixture',
+        operation: 'discover',
+      },
+    ),
+  )
+  if (!found) throw new Error('Missing cursor fixture')
+  expect(
+    (
+      await request('/providers/groundsocial/secrets', 'PATCH', {
+        values: { apiKey: 'fixture-key' },
+      })
+    ).status,
+  ).toBe(200)
+  const path = '/soundcharts/playlists/' + found.playlistId + '/snapshot'
+  const offsets: number[] = []
+  let total = 230
+  fetchMock.mockImplementation(async (input) => {
+    const url = new URL(input instanceof Request ? input.url : String(input))
+    expect(url.origin).toBe('https://api.groundsocial.dev')
+    const offset = Number(url.searchParams.get('after') ?? 0)
+    offsets.push(offset)
+    return Response.json({
+      playlist: { id: identifier, snapshot_id: 'fixture-' + total },
+      tracks: {
+        offset,
+        total,
+        items: Array.from(
+          { length: Math.min(100, total - offset) },
+          (_, i) => ({
+            added_at: new Date(
+              Date.UTC(2025, 0, total - offset - i),
+            ).toISOString(),
+            track: {
+              type: 'track',
+              id: 'g'.repeat(22),
+              name: 'Repeated recording',
+              artists: [{ name: 'Test artist' }],
+            },
+          }),
+        ),
+      },
+      next_cursor: offset + 100 < total ? String(offset + 100) : null,
+    })
+  })
+  const run = async (action: string, pages = 1) => {
+    const queued = await read(
+      path + '?action=' + action,
+      SoundchartsPlaylistSchema,
+      'POST',
+    )
+    if (!queued.job) throw new Error('Missing listing job')
+    for (let n = 0; n < pages; n++)
+      await processQueuedJobById(queued.job.jobId, 'groundsocial', {
+        canContinue: async () => true,
+        recordOutcome: async () => {},
+      })
+    const result = await read(path, SoundchartsPlaylistSchema)
+    expect(result.job?.status, result.job?.errorMessage ?? action).toBe(
+      'succeeded',
+    )
+    return result.snapshot
+  }
+  const first = await run('load&limit=100')
+  expect(first).toMatchObject({ loaded: 100, limited: true })
+  expect(await run('more')).toMatchObject({ loaded: 200, limited: true })
+  total++
+  const synced = await run('sync')
+  expect(synced).toMatchObject({ loaded: 201, total, canResume: false })
+  expect(offsets).toEqual([0, 100, 0])
+  const entriesPath = path + '/entries?offset=100&version='
+  const tail = await read(
+    entriesPath + synced?.jobId,
+    SoundchartsSnapshotEntriesSchema,
+  )
+  expect(tail.entries[0]?.responseJobId).toBe(first?.jobId)
+  total += 120
+  const paused = await run('sync')
+  expect(paused?.pauseReason).toMatch(/not reached/)
+  expect(paused?.entries[0]?.dateAdded).toBe(synced?.entries[0]?.dateAdded)
+  expect(
+    await read(entriesPath + synced?.jobId, SoundchartsSnapshotEntriesSchema),
+  ).toEqual(tail)
+  expect(
+    await readPublicSpotifyImportMarker(found.playlistId, 'groundsocial'),
+  ).toBeNull()
+  expect((await request(path + '?action=sync', 'POST')).status).toBe(422)
+  expect(await run('full', 4)).toMatchObject({ complete: true, loaded: total })
+  expect(offsets).toEqual([0, 100, 0, 0, 0, 100, 200, 300])
+  expect(
+    await readPublicSpotifyImportMarker(found.playlistId, 'groundsocial'),
+  ).toMatchObject({ total })
 })

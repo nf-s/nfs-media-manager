@@ -2,7 +2,10 @@ import {
   ProviderRequestError,
   type MediaPluginTestContext,
 } from '@repo/media-plugin-sdk'
-import { PublicSpotifyPlaylistSearchInputSchema } from '@repo/schemas/public-spotify-playlists'
+import {
+  GROUNDSOCIAL_PLAYLIST_SEARCH_LIMIT,
+  PublicSpotifyPlaylistSearchInputSchema,
+} from '@repo/schemas/public-spotify-playlists'
 import { z } from 'zod'
 import type { PublicProviderCapturePolicy } from '@/lib/provider-response-history'
 import { SpotifyIdSchema } from '@/lib/spotify-api'
@@ -17,7 +20,7 @@ import {
 } from './public-spotify'
 
 const SEARCH_PATH = '/v1/spotify/search'
-const SEARCH_LIMIT = 20
+const SOCIAL_FETCH_SEARCH_LIMIT = 20
 const PlaylistName = z.string().trim().min(1).max(500)
 
 export type PublicSpotifyPlaylistSearchResult = {
@@ -28,7 +31,9 @@ export type PublicSpotifyPlaylistSearchResult = {
 }
 
 const SocialFetchSearchResponse = z.object({
-  data: z.object({ playlists: z.array(z.unknown()).max(SEARCH_LIMIT) }),
+  data: z.object({
+    playlists: z.array(z.unknown()).max(SOCIAL_FETCH_SEARCH_LIMIT),
+  }),
 })
 const SocialFetchPlaylist = z.object({
   playlistId: SpotifyIdSchema,
@@ -38,7 +43,9 @@ const SocialFetchPlaylist = z.object({
 })
 
 const GroundsocialSearchResponse = z.object({
-  playlists: z.object({ items: z.array(z.unknown()).max(SEARCH_LIMIT) }),
+  playlists: z.object({
+    items: z.array(z.unknown()).max(GROUNDSOCIAL_PLAYLIST_SEARCH_LIMIT),
+  }),
 })
 const GroundsocialPlaylist = z.object({
   type: z.literal('playlist'),
@@ -121,7 +128,7 @@ function searchUrl(provider: SpotifyListingProvider, query: string) {
   } else {
     url.searchParams.set('q', query)
     url.searchParams.set('type', 'playlist')
-    url.searchParams.set('limit', String(SEARCH_LIMIT))
+    url.searchParams.set('limit', String(GROUNDSOCIAL_PLAYLIST_SEARCH_LIMIT))
   }
   return url
 }

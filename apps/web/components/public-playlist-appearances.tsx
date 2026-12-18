@@ -1,12 +1,11 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
-import { useQueries, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import {
   defaultSoundchartsPlacementSort,
   soundchartsPlatformLabels,
   SoundchartsPlacementPageSchema,
-  type SoundchartsPlacementSort,
   type SoundchartsPlatform,
 } from '@repo/schemas/soundcharts'
 import { Section } from '@repo/ui/components/ds/facts'
@@ -15,10 +14,8 @@ import { Toolbar } from '@repo/ui/components/ds/toolbar'
 import { Button } from '@repo/ui/components/ui/button'
 import { formatDate } from '@repo/ui/lib/format'
 import { itemAppearancesKey } from '@/utils/item-appearances'
-import { useConfig } from './providers'
 import {
   SoundchartsFetchStatus,
-  soundchartsReadOptions,
   useSoundchartsRead,
 } from './soundcharts-refresh'
 
@@ -37,163 +34,103 @@ function placementsPath(
   trackId: string,
   platform: SoundchartsPlatform,
   offset: number,
-  sort: SoundchartsPlacementSort = defaultSoundchartsPlacementSort,
 ) {
   const params = new URLSearchParams({
     platform,
     offset: String(offset),
-    ...sort,
+    ...defaultSoundchartsPlacementSort,
   })
   return `/api/v1/soundcharts/tracks/${encodeURIComponent(trackId)}/placements?${params}`
 }
 
-function usePlacementPages(
-  trackId: string,
-  platform: SoundchartsPlatform,
-  sort: SoundchartsPlacementSort,
-  offsets: number[],
-) {
-  const { apiBaseUrl } = useConfig()
-  const offset = offsets.at(-1) ?? 0
-  const previous = useQueries({
-    queries: offsets.slice(0, -1).map((previousOffset) => ({
-      ...soundchartsReadOptions(
-        apiBaseUrl,
-        placementsPath(trackId, platform, previousOffset, sort),
-        SoundchartsPlacementPageSchema,
-      ),
-      enabled: false,
-    })),
-  })
+/** Each platform starts only from its own button. */
+function PlacementLookup({
+  trackId,
+  platform,
+  onLookUp,
+}: {
+  trackId: string
+  platform: SoundchartsPlatform
+  onLookUp: () => void
+}) {
+  const [started, setStarted] = useState(false)
+  if (started) return <PlacementStatus trackId={trackId} platform={platform} />
+  return (
+    <Button
+      type="button"
+      onClick={() => {
+        setStarted(true)
+        onLookUp()
+      }}
+    >
+      Look up {soundchartsPlatformLabels[platform]} playlists
+    </Button>
+  )
+}
+
+function PlacementStatus({
+  trackId,
+  platform,
+}: {
+  trackId: string
+  platform: SoundchartsPlatform
+}) {
+  const client = useQueryClient()
+  const [offset, setOffset] = useState(0)
   const read = useSoundchartsRead({
-    path: placementsPath(trackId, platform, offset, sort),
+    path: placementsPath(trackId, platform, offset),
     schema: SoundchartsPlacementPageSchema,
   })
   const { data } = read.query
-  const pages = [...previous.map((page) => page.data), data]
-  const first = pages[0]
-  // Legacy offsets refer to a different provider ordering.
-  const visible = pages.filter(
-    (page) => page?.observedAt && page.legacyOrder === first?.legacyOrder,
-  )
-  const contiguous = visible.length === pages.length
-  const nextOffset = contiguous ? data?.nextOffset : null
-  const canContinue =
-    nextOffset != null &&
-    nextOffset > offset &&
-    !(data?.legacyOrder && data.configured)
-  return {
-    read,
-    platform,
-    rows: visible.flatMap((page) => page?.items ?? []),
-    complete: contiguous && nextOffset === null && !first?.legacyOrder,
-    legacy: first?.legacyOrder === true,
-    nextOffset: canContinue ? nextOffset : null,
-  }
-}
-
-const initialOffsets = { spotify: [0], 'apple-music': [0] }
-
-/**
- * DETAIL-14: reads the track's Soundcharts placements, which uses provider
- * credits, so it starts only from Look up. Stored placements are already
- * rows of the Appears in table; the table reads again when a refresh
- * stores new ones.
- */
-function PlacementLookup({ trackId }: { trackId: string }) {
-  const client = useQueryClient()
-  const [offsets, setOffsets] = useState(initialOffsets)
-  const sort = defaultSoundchartsPlacementSort
-  const spotify = usePlacementPages(trackId, 'spotify', sort, offsets.spotify)
-  const appleMusic = usePlacementPages(
-    trackId,
-    'apple-music',
-    sort,
-    offsets['apple-music'],
-  )
-  const pages = [spotify, appleMusic]
-  // The table already shows what was stored before Look up: read it again
-  // only when a refresh changes when the placements were checked.
-  // A platform whose read failed counts as empty, as before Look up.
-  const observed = pages.every(({ read }) => !read.query.isPending)
-    ? pages.map(({ read }) => read.query.data?.observedAt ?? '').join()
-    : null
-  const firstObserved = useRef<string | null>(null)
+  const nextOffset = data?.nextOffset
+  const label = soundchartsPlatformLabels[platform] + ' playlists'
+  // The table already includes stored placements. Refresh it when a read
+  // publishes new ones, including a continuation served from the cache.
+  const observed = data?.observedAt
   useEffect(() => {
-    if (observed === null) return
-    if (firstObserved.current === null) {
-      firstObserved.current = observed
-      return
-    }
-    if (observed !== firstObserved.current)
+    if (observed)
       void client.invalidateQueries({
         queryKey: itemAppearancesKey('track', trackId),
       })
-  }, [client, observed, trackId])
-  const legacy = pages.some((page) => page.legacy)
-  const settled = pages.every(
-    ({ read }) => read.query.isSuccess && !read.requesting && !read.failed,
-  )
-  const disabled = pages.every(
-    ({ read }) => read.query.isSuccess && !read.query.data.configured,
-  )
-  const checked = pages
-    .map(({ read }) => read.query.data?.observedAt)
-    .filter((value) => value != null)
-    .sort()
-    .at(-1)
-  function more(platform: SoundchartsPlatform, next: number) {
-    setOffsets((current) =>
-      current[platform].includes(next)
-        ? current
-        : { ...current, [platform]: [...current[platform], next] },
-    )
-  }
+  }, [client, observed, offset, trackId])
   return (
     <>
-      {pages.map(({ read, platform }) => (
-        <SoundchartsFetchStatus
-          key={platform}
-          read={read}
-          label={`${soundchartsPlatformLabels[platform]} playlists`}
-        />
-      ))}
-      {pages.some(({ read }) => read.query.isPending) && <Skeleton />}
-      {disabled ? (
-        <p className="ds-help">Soundcharts refreshes are unavailable.</p>
-      ) : legacy ? (
+      <SoundchartsFetchStatus read={read} label={label} />
+      {read.query.isPending && <Skeleton />}
+      {data && !data.configured ? (
         <p className="ds-help">
-          Saved placements may omit higher-ranked playlists.
+          {label} cannot be refreshed through Soundcharts.
+        </p>
+      ) : data?.legacyOrder ? (
+        <p className="ds-help">
+          Saved {label} may omit higher-ranked playlists.
         </p>
       ) : (
-        settled &&
-        checked && (
+        !read.requesting &&
+        !read.failed &&
+        observed && (
           <p className="ds-help">
-            Public playlists checked {formatDate(checked)}.
+            {label} checked {formatDate(observed)}.
           </p>
         )
       )}
-      {pages.map(
-        ({ platform, nextOffset }) =>
-          nextOffset !== null && (
-            <Button
-              key={platform}
-              variant="link"
-              size="sm"
-              onClick={() => more(platform, nextOffset)}
-            >
-              More {soundchartsPlatformLabels[platform]} playlists
-            </Button>
-          ),
-      )}
+      {nextOffset != null &&
+        nextOffset > offset &&
+        !(data?.legacyOrder && data.configured) &&
+        !read.requesting &&
+        !read.failed && (
+          <Button
+            variant="link"
+            size="sm"
+            onClick={() => setOffset(nextOffset)}
+          >
+            More {label}
+          </Button>
+        )}
     </>
   )
 }
 
-/**
- * Look up a track's public playlists; nothing is read from Soundcharts
- * before. `onLookUp` runs on the click.
- */
 export function PublicPlaylistLookup({
   trackId,
   onLookUp,
@@ -201,27 +138,21 @@ export function PublicPlaylistLookup({
   trackId: string
   onLookUp: () => void
 }) {
-  const [started, setStarted] = useState(false)
   return (
     <Section title="Public playlists">
-      {started ? (
-        <PlacementLookup key={trackId} trackId={trackId} />
-      ) : (
-        <>
-          <p className="ds-help">Looking up uses Soundcharts credits.</p>
-          <Toolbar>
-            <Button
-              type="button"
-              onClick={() => {
-                setStarted(true)
-                onLookUp()
-              }}
-            >
-              Look up public playlists
-            </Button>
-          </Toolbar>
-        </>
-      )}
+      <p className="ds-help">Looking up uses Soundcharts credits.</p>
+      <Toolbar key={trackId}>
+        <PlacementLookup
+          trackId={trackId}
+          platform="spotify"
+          onLookUp={onLookUp}
+        />
+        <PlacementLookup
+          trackId={trackId}
+          platform="apple-music"
+          onLookUp={onLookUp}
+        />
+      </Toolbar>
     </Section>
   )
 }

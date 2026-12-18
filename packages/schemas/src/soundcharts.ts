@@ -4,7 +4,7 @@ import {
   TidalSimilarJobSchema,
   TidalSimilarTrackSchema,
 } from './tidal'
-import { TrackListItemSchema } from './tracks'
+import { PlaylistSyncScheduleSchema, TrackListItemSchema } from './tracks'
 
 export const SOUNDCHARTS_PLACEMENTS_TASK = 'soundcharts-placements'
 export const SOUNDCHARTS_SNAPSHOT_TASK = 'soundcharts-playlist-snapshot'
@@ -27,6 +27,26 @@ export const soundchartsPlatformLabels: Record<SoundchartsPlatform, string> = {
 }
 
 export const SoundchartsIdSchema = z.string().trim().min(1).max(200)
+export const PublicPlaylistLimitSchema = z
+  .number()
+  .int()
+  .min(100)
+  .max(10_000)
+  .multipleOf(100)
+export const PublicPlaylistSyncSettingsSchema = z.object({
+  limit: PublicPlaylistLimitSchema.nullable(),
+  mode: z.enum(['new', 'full']),
+  schedule: PlaylistSyncScheduleSchema,
+})
+export type PublicPlaylistSyncSettings = z.infer<
+  typeof PublicPlaylistSyncSettingsSchema
+>
+export const PublicPlaylistReadSchema = z.object({
+  action: z.enum(['load', 'more', 'sync', 'full']),
+  limit: PublicPlaylistLimitSchema.nullable(),
+  version: SoundchartsIdSchema.optional(),
+})
+export type PublicPlaylistRead = z.infer<typeof PublicPlaylistReadSchema>
 const SoundchartsPlacementSortBySchema = z.enum([
   'subscriberCount',
   'position',
@@ -141,6 +161,7 @@ export const SoundchartsPlaylistEntrySchema = z.object({
   spotifyId: z.string().nullable().optional(),
   spotifyAlbumId: z.string().nullable().optional(),
   unavailableReason: z.string().nullable().optional(),
+  responseJobId: z.string().optional(),
   responseId: z.string().optional(),
   key: z.string(),
   position: z.number().int().positive(),
@@ -172,6 +193,7 @@ export const SoundchartsPlacementPageSchema = readState.extend({
   legacyOrder: z.literal(true).optional(),
 })
 export const SoundchartsPlaylistSchema = readState.extend({
+  syncSettings: PublicPlaylistSyncSettingsSchema.optional(),
   selectedProvider: PlaylistProviderSchema.optional(),
   joinRequired: z.boolean().optional(),
   providers: z
@@ -188,6 +210,9 @@ export const SoundchartsPlaylistSchema = readState.extend({
     .object({
       provider: PlaylistProviderSchema.optional(),
       complete: z.boolean().optional(),
+      limited: z.boolean().optional(),
+      canResume: z.boolean().optional(),
+      pauseReason: z.string().optional(),
       loaded: z.number().int().nonnegative().optional(),
       observedAt: z.string(),
       jobId: z.string(),

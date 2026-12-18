@@ -153,14 +153,8 @@ function measuredRelation(kind: AppearanceSubject, sortsByTracks: boolean) {
           (marker.details->'playlistMetadata'->>'subscriberCount')::bigint as subscriber_count,
           marker.observed_at
         from playlist p
-        cross join lateral (${latestPublicPlaylistSnapshot(sql`p.id`, publicPlaylistOnly)}) latest
-        left join lateral (
-          select o.details, o.observed_at from catalog_observation o
-          where o.target_kind = 'playlist' and o.target_id = p.id
-            and o.operation = 'playlist-contents' and o.relationship_role = 'playlist_snapshot'
-            and o.details->>'version' = latest.version
-          limit 1
-        ) marker on true
+        cross join lateral (${latestPublicPlaylistSnapshot(sql`p.id`, publicPlaylistOnly, undefined, true)}) latest
+        join catalog_observation marker on marker.id = latest.marker_id
         where d.entity = 'playlist' and not d.in_library and p.id = d.id
       ) snapshot on true
       ${

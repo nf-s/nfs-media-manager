@@ -3,6 +3,9 @@ import { z } from 'zod'
 import {
   SoundchartsIdSchema,
   PlaylistProviderSchema,
+  PublicPlaylistLimitSchema,
+  PublicPlaylistReadSchema,
+  PublicPlaylistSyncSettingsSchema,
   SoundchartsFetchQuerySchema,
   SoundchartsPlacementPageSchema,
   SoundchartsPlacementsQuerySchema,
@@ -20,6 +23,7 @@ import {
 } from '@/lib/openapi'
 import { generateJsonResponse } from '@/lib/response'
 import { authMiddleware, requireOwnerUser } from '@/middlewares/auth'
+import { savePublicPlaylistSyncSettings } from '@/services/public-playlist-source'
 import {
   fetchPublicPlaylist,
   fetchPublicPlaylistPlacements,
@@ -116,7 +120,7 @@ app.openapi(
     request: { params: playlist, query: SoundchartsSnapshotQuerySchema },
     responses: {
       200: {
-        description: 'Latest complete public playlist snapshot',
+        description: 'Saved public playlist tracks and sync settings',
         content: {
           'application/json': {
             schema: createResponseSchema(SoundchartsPlaylistSchema),
@@ -184,13 +188,21 @@ app.openapi(
         ...SoundchartsFetchQuerySchema.shape,
         provider: PlaylistProviderSchema.optional(),
         joinJobId: SoundchartsIdSchema.optional(),
+        action: PublicPlaylistReadSchema.shape.action
+          .or(z.literal('select'))
+          .optional(),
+        limit: z
+          .union([
+            z.literal('all'),
+            z.coerce.number().pipe(PublicPlaylistLimitSchema),
+          ])
+          .optional(),
       }),
     },
     responses: {
       ...fetchErrors,
       200: {
-        description:
-          'Latest complete public playlist snapshot and fetch status',
+        description: 'Saved public playlist tracks and fetch status',
         content: {
           'application/json': {
             schema: createResponseSchema(SoundchartsPlaylistSchema),
@@ -209,6 +221,47 @@ app.openapi(
         c.req.valid('query').refresh === 'true',
         c.req.valid('query').provider,
         c.req.valid('query').joinJobId,
+        c.req.valid('query').action,
+        c.req.valid('query').limit,
+      ),
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'put',
+    path: '/playlists/{playlistId}/sync-settings',
+    middleware: [auth],
+    request: {
+      params: playlist,
+      body: {
+        required: true,
+        content: {
+          'application/json': { schema: PublicPlaylistSyncSettingsSchema },
+        },
+      },
+    },
+    responses: {
+      ...fetchErrors,
+      409: jsonErrorResponse('Playlist source changed'),
+      200: {
+        description: 'Saved public playlist read settings',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(PublicPlaylistSyncSettingsSchema),
+          },
+        },
+      },
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await savePublicPlaylistSyncSettings(
+        c.req.valid('param').playlistId,
+        requireOwnerUser(c).id,
+        c.req.valid('json'),
       ),
       200,
     ),

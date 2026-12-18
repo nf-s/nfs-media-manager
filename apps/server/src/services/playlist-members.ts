@@ -28,18 +28,22 @@ export const publicPlaylistOnly = sql`p.kind = 'playlist'
   and p.catalog_provider is not null and p.source is null
   and not exists (select 1 from playlist_item member where member.playlist_id = p.id)`
 
-/** Use the same complete-generation order as the Soundcharts source snapshot. */
+/** Appearances can show observed entries from a published preview. Coverage
+ * and library operations still require a complete snapshot. */
 export function latestPublicPlaylistSnapshot(
   playlistId: string | SQL,
   eligible = sql`true`,
   choiceId?: string,
+  includePreview = false,
 ) {
   return sql`
     select details->>'version' as version, (details->>'total')::int as total
+      ${includePreview ? sql`, id as marker_id` : sql``}
     from catalog_observation
     where ${eligible} and target_kind = 'playlist' and target_id = ${playlistId}
       and provider in ('soundcharts','social-fetch','groundsocial') and operation = 'playlist-contents'
-      and relationship_role = 'playlist_snapshot' and details->'complete' = 'true'::jsonb
+      and ((relationship_role = 'playlist_snapshot' and details->'complete' = 'true'::jsonb)
+        ${includePreview ? sql`or relationship_role = 'playlist_preview'` : sql``})
     order by ${choiceId ? sql`(provider = coalesce((select preference.provider from catalog_observation preference where preference.id=${choiceId} and preference.details->'explicit' is distinct from 'false'::jsonb), ${DEFAULT_PUBLIC_SPOTIFY_PLAYLIST_PROVIDER})) desc,` : sql``} observed_at desc, job_id desc, id desc
     limit 1
   `

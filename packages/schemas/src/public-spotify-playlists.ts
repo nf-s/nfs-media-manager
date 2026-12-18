@@ -57,8 +57,11 @@ export const PublicSpotifyPlaylistSearchResultSchema = z.object({
   subscriberCount: z.number().int().nonnegative().nullish(),
   soundchartsPlaylistId: z.guid().optional(),
 })
+export const GROUNDSOCIAL_PLAYLIST_SEARCH_LIMIT = 50
 export const PublicSpotifyPlaylistSearchPageSchema = z.object({
-  playlists: z.array(PublicSpotifyPlaylistSearchResultSchema).max(20),
+  playlists: z
+    .array(PublicSpotifyPlaylistSearchResultSchema)
+    .max(GROUNDSOCIAL_PLAYLIST_SEARCH_LIMIT),
   nextOffset: offset.nullish(),
 })
 export const PublicSpotifyPlaylistSearchSchema =

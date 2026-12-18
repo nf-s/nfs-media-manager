@@ -56,6 +56,7 @@ export type PublicPlaylistBrowseItem = PlaylistBrowseItem & {
   occurrence?: SoundchartsPlaylistEntry
   occurrenceProvider?: PlaylistProvider
   sourceResponseId?: string
+  sourceJobId?: string
 }
 export type SimilarBrowseItem = Recommendation | PublicPlaylistBrowseItem
 type SimilarItem = SimilarBrowseItem

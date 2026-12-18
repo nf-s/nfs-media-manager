@@ -7,6 +7,7 @@ import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { playlist, playlistPendingAddition } from '@/schemas/db'
 import { createTaskJob } from './jobs'
+import { queueDuePublicPlaylistSyncs } from './soundcharts'
 import { storedImportTarget } from './spotify-playlists'
 import {
   isPublicSpotifyImportSnapshot,
@@ -84,9 +85,9 @@ export async function queueDueSpotifyPlaylistSyncs(
         ),
       ),
     )
-  if (!rows.length) return false
+  let queued = await queueDuePublicPlaylistSyncs(now)
+  if (!rows.length) return queued
   const jobs = await latestSpotifyJobs(SPOTIFY_PLAYLIST_IMPORT_TASK)
-  let queued = false
   for (const { row, lastPendingAt, addedBy } of rows) {
     const key = storedGroupKey(row)
     const target = storedImportTarget(row)

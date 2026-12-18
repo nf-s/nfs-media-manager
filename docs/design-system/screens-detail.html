@@ -780,7 +780,7 @@
         ) +
         section(
           'Public playlists',
-          `<p class="ds-muted" style="margin:0 0 8px">Looking up uses Soundcharts credits.</p>${btn('Look up public playlists', { size: 'md' })}`,
+          `<p class="ds-muted" style="margin:0 0 8px">Looking up uses Soundcharts credits.</p>${btn('Look up Spotify playlists', { size: 'md' })} ${btn('Look up Apple Music playlists', { size: 'md' })}`,
         )
       const albumAppearsInspector = albumInspector(1, albumAppears)
       const trackAppearsInspector = inspector({
@@ -1526,7 +1526,7 @@
                 '<b>The artist’s playlist figure</b> opens this tab. It counts playlists across both scopes, and the artist’s tab initially shows both scopes.',
                 '<b>Stored figures:</b> Subscribers (not on a film) and, on a track, Position, with Date added under Columns; the playlist’s stored tracks show in the count column. Each sorts, and a figure that was never stored is empty, not 0.',
                 '<b>An item in nothing</b> shows the empty state In no playlist or collection.',
-                '<b>A track’s Soundcharts lookup</b> runs only from Look up public playlists, and nothing is read before the click. Its help text says that it uses credits. The click also turns on Include outside library, so the playlists it finds show without another click.',
+                '<b>A track’s Soundcharts lookup</b> reads placements for the platform selected with Look up Spotify playlists or Look up Apple Music playlists. Its help text says that it uses credits. The click also turns on Include outside library, so the playlists it finds show without another click.',
                 '<b>A track’s Overview</b> keeps a short Albums section: the albums that hold the track, with View all appearances.',
               ]),
           },

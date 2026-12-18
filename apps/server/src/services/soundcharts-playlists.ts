@@ -105,6 +105,9 @@ function nativePlaylist(source: SoundchartsSource) {
 export async function resolvePlaylistIdentity(reader: Reader, address: string) {
   const identity = {
     id: playlist.id,
+    source: playlist.source,
+    syncSchedule: playlist.syncSchedule,
+    syncUserId: playlist.syncUserId,
     spotifyId: playlist.spotifyId,
     externalId: playlist.catalogExternalId,
     provider: playlist.catalogProvider,

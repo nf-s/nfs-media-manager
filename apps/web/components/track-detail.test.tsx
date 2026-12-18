@@ -282,7 +282,8 @@ test('Appears in lists playlists and collections and looks up public playlists o
     html,
     /<h3>Public playlists<\/h3>.*Looking up uses Soundcharts credits\./,
   )
-  assert.match(html, /<button[^>]*>Look up public playlists<\/button>/)
+  assert.match(html, /<button[^>]*>Look up Spotify playlists<\/button>/)
+  assert.match(html, /<button[^>]*>Look up Apple Music playlists<\/button>/)
   assert.doesNotMatch(html, /Checking Soundcharts/)
 })
 
@@ -1905,13 +1906,25 @@ test('shows the outside-library playlists a lookup finds without touching the fi
 
   const lookup = page.find(
     'BUTTON',
-    (node) => node.textContent === 'Look up public playlists',
+    (node) => node.textContent === 'Look up Spotify playlists',
   )
   assert.ok(lookup)
   await page.click(lookup)
   await page.until(() => /Outside list/.test(page.text()))
 
-  assert.ok(page.requests.some((url) => url.pathname.includes('/soundcharts/')))
+  const platforms = () =>
+    page.requests
+      .filter((url) => url.pathname.includes('/soundcharts/'))
+      .map((url) => url.searchParams.get('platform'))
+  assert.deepEqual(platforms(), ['spotify'])
+  const apple = page.find(
+    'BUTTON',
+    (node) => node.textContent === 'Look up Apple Music playlists',
+  )
+  assert.ok(apple)
+  await page.click(apple)
+  await page.until(() => platforms().includes('apple-music'))
+  assert.deepEqual(platforms(), ['spotify', 'apple-music'])
   assert.ok(scopeRequests().includes('all'))
   const row = page.find('TR', (node) =>
     node.textContent.includes('Outside list'),
@@ -2011,7 +2024,7 @@ test('opens sorted by most subscribers once outside rows show, and keeps a sort 
 
   const lookup = page.find(
     'BUTTON',
-    (node) => node.textContent === 'Look up public playlists',
+    (node) => node.textContent === 'Look up Spotify playlists',
   )
   assert.ok(lookup)
   await page.click(lookup)
