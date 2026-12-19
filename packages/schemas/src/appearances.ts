@@ -6,6 +6,7 @@ import {
 } from './common'
 import { LibraryScopeSchema } from './catalog'
 import { PlaylistSummarySchema } from './tracks'
+import { SoundchartsPlatformSchema } from './soundcharts'
 
 /** The kinds whose details have an Appears in tab. */
 export const AppearanceSubjectSchema = z.enum([
@@ -87,11 +88,22 @@ export const ItemAppearanceQuerySchema = PaginationQuerySchema.extend({
   /** As in Browse: `library` when absent, `outside`, or `all` for both. */
   libraryScope: LibraryScopeSchema.optional(),
   q: z.string().trim().max(200).optional(),
+  revealPlaylistId: z.string().min(1).max(500).optional(),
   sortBy: ItemAppearanceSortSchema.default('name'),
   direction: DirectionSchema.default('asc'),
   size: PaginationQuerySchema.shape.size.default(100),
 })
 export type ItemAppearanceQuery = z.infer<typeof ItemAppearanceQuerySchema>
+
+/** Progress of the item's saved public playlist lookup. */
+export const PlaylistLookupSchema = z.object({
+  platform: SoundchartsPlatformSchema,
+  observedAt: z.iso.datetime(),
+  total: z.number().int().nonnegative(),
+  nextOffset: z.number().int().nonnegative().nullable(),
+  legacyOrder: z.boolean().optional(),
+})
+export type PlaylistLookup = z.infer<typeof PlaylistLookupSchema>
 
 export const ItemAppearancePageSchema = PaginatedDataSchema(
   ItemAppearanceSchema,
@@ -101,5 +113,17 @@ export const ItemAppearancePageSchema = PaginatedDataSchema(
     library: z.number().int().nonnegative(),
     outside: z.number().int().nonnegative(),
   }),
+  /** First track page only, independent of the name search and library scope. */
+  playlistLookups: z.array(PlaylistLookupSchema).optional(),
+  activePlaylistLookups: z
+    .array(
+      z.object({
+        platform: SoundchartsPlatformSchema,
+        offset: z.number().int().nonnegative(),
+      }),
+    )
+    .optional(),
+  /** Index of the requested playlist in the first track page's sorted scope. */
+  revealIndex: z.number().int().nonnegative().nullable().optional(),
 })
 export type ItemAppearancePage = z.infer<typeof ItemAppearancePageSchema>

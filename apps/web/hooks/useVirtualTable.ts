@@ -1,6 +1,11 @@
 'use client'
 
-import { useQuery, useQueryClient, hashKey } from '@tanstack/react-query'
+import {
+  useQuery,
+  useQueryClient,
+  hashKey,
+  type QueryClient,
+} from '@tanstack/react-query'
 import {
   useCallback,
   useEffect,
@@ -124,7 +129,7 @@ type VirtualTableOptions<Page extends VirtualPageData> = Omit<
     fitDetail?: boolean
   }
 
-function useTableViewport(
+export function useTableViewport(
   identity: string,
   tableRows: number,
   tableHeader: number,
@@ -243,6 +248,30 @@ function useTableViewport(
   }
 }
 
+export function loadedTableSlots<Page extends VirtualPageData>(
+  client: QueryClient,
+  queryKey: readonly unknown[],
+  pageSize: number,
+  total: number,
+) {
+  const identity = hashKey(queryKey)
+  const loaded: { index: number; item: Page['items'][number] }[] = []
+  for (const [key, data] of client.getQueriesData<Page>({ queryKey })) {
+    const page = key.at(-1)
+    if (
+      typeof page !== 'number' ||
+      hashKey(key.slice(0, -1)) !== identity ||
+      !data
+    )
+      continue
+    data.items.forEach((item, offset) => {
+      const index = (page - 1) * pageSize + offset
+      if (index < total) loaded.push({ index, item })
+    })
+  }
+  return loaded.sort((a, b) => a.index - b.index)
+}
+
 /** Server-paged table backed by the same independent page queries as Browse. */
 export function useVirtualTable<Page extends VirtualPageData>({
   rowHeight = tableRowHeight,
@@ -286,23 +315,12 @@ export function useVirtualTable<Page extends VirtualPageData>({
     pageSize,
     identity,
     get loadedSlots() {
-      const loaded: { index: number; item: Page['items'][number] }[] = []
-      for (const [key, data] of client.getQueriesData<Page>({
-        queryKey: request.queryKey,
-      })) {
-        const page = key.at(-1)
-        if (
-          typeof page !== 'number' ||
-          hashKey(key.slice(0, -1)) !== identity ||
-          !data
-        )
-          continue
-        data.items.forEach((item, offset) => {
-          const index = (page - 1) * pageSize + offset
-          if (index < window.total) loaded.push({ index, item })
-        })
-      }
-      return loaded.sort((a, b) => a.index - b.index)
+      return loadedTableSlots<Page>(
+        client,
+        request.queryKey,
+        pageSize,
+        window.total,
+      )
     },
   }
 }

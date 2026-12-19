@@ -772,16 +772,13 @@
       const albumAppears = embedded(
         appearsToolbar + appearsTable([['Album tracks', 0]]),
       )
-      const trackAppears =
-        section(
-          'Playlists and collections',
+      const trackAppears = section(
+        'Playlists and collections',
+        `<div class="ds-section-head"><h3>Public playlists</h3><span class="ds-muted">Uses Soundcharts credits</span></div>
+        <div class="ds-actions dtl-wrap"><div>${btn('More Spotify playlists')}<p class="ds-help">100 of 140 · 9 Nov 2026 12:30</p></div><div>${btn('Look up Apple Music playlists')}</div></div>` +
           embedded(appearsToolbar + appearsTable([['Listed as', 1]], true)),
-          { flush: true },
-        ) +
-        section(
-          'Public playlists',
-          `<p class="ds-muted" style="margin:0 0 8px">Looking up uses Soundcharts credits.</p>${btn('Look up Spotify playlists', { size: 'md' })} ${btn('Look up Apple Music playlists', { size: 'md' })}`,
-        )
+        { flush: true },
+      )
       const albumAppearsInspector = albumInspector(1, albumAppears)
       const trackAppearsInspector = inspector({
         crumbs: ['Tracks', 'Harbour Lights'],
@@ -1526,7 +1523,7 @@
                 '<b>The artist’s playlist figure</b> opens this tab. It counts playlists across both scopes, and the artist’s tab initially shows both scopes.',
                 '<b>Stored figures:</b> Subscribers (not on a film) and, on a track, Position, with Date added under Columns; the playlist’s stored tracks show in the count column. Each sorts, and a figure that was never stored is empty, not 0.',
                 '<b>An item in nothing</b> shows the empty state In no playlist or collection.',
-                '<b>A track’s Soundcharts lookup</b> reads placements for the platform selected with Look up Spotify playlists or Look up Apple Music playlists. Its help text says that it uses credits. The click also turns on Include outside library, so the playlists it finds show without another click.',
+                '<b>Public playlists</b> shows the saved progress for each platform. Look up starts a new search, More reads the next missing results and Refresh starts again. Opening the tab uses stored data. Each action reads only the selected platform and reveals results in the same table.',
                 '<b>A track’s Overview</b> keeps a short Albums section: the albums that hold the track, with View all appearances.',
               ]),
           },

@@ -6,6 +6,7 @@ import pg from 'pg'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { JobPageSchema, JobSchema } from '@repo/schemas/job'
+import { ItemAppearancePageSchema } from '@repo/schemas/appearances'
 import {
   SoundchartsPlacementPageSchema,
   SoundchartsPlaylistSchema,
@@ -485,12 +486,23 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
     'POST',
   )
   await Promise.race([placementStarted.promise, refresh])
+  const duringRefresh = await read(
+    '/tracks/' + seed + '/appearances',
+    ItemAppearancePageSchema,
+  )
   const sharedRefresh = await read(
     editionRoute + '&refresh=true',
     SoundchartsPlacementPageSchema,
     'POST',
   ).finally(releasePlacement.resolve)
   const refreshed = await refresh
+  expect(duringRefresh.activePlaylistLookups).toEqual([
+    { platform: 'spotify', offset: 0 },
+  ])
+  expect(
+    (await read('/tracks/' + seed + '/appearances', ItemAppearancePageSchema))
+      .activePlaylistLookups,
+  ).toEqual([])
   expect(sharedRefresh.job?.status).toBe('running')
   expect(sharedRefresh.job?.jobId).toBe(refreshed.job?.jobId)
   expect(refreshed.job?.status).toBe('succeeded')

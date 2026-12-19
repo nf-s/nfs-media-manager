@@ -20,6 +20,7 @@ import {
 import { observeSoundchartsPlaylists } from '@/services/soundcharts-playlists'
 import { listItemAppearances } from '@/services/item-appearances'
 import { getArtist } from '@/services/creators'
+import { setCatalogMediaAlias } from '@/services/catalog-discoveries'
 
 const database = `item_appearances_${randomUUID().replaceAll('-', '')}`
 const connection = {
@@ -581,6 +582,214 @@ it('returns nothing for an item in no playlist or collection', async () => {
     pageCount: 0,
     scopeCounts: { library: 0, outside: 0 },
   })
+  expect(page.playlistLookups).toBeUndefined()
+})
+
+it('resumes playlist lookup progress from stored pages without asking a provider', async () => {
+  const track = await addTrack()
+  const recordingId = randomUUID()
+  const total = 125
+  const completedAt = new Date('2026-04-20T12:30:00Z')
+  const query = { libraryScope: 'library', q: 'No matching playlist' }
+  const lookups = async () =>
+    (await appearances('track', track.id, query)).playlistLookups
+
+  expect(await lookups()).toEqual([])
+
+  async function savePage(
+    offset: number,
+    count: number,
+    nextOffset: number | null,
+    observedAt: Date,
+  ) {
+    const raw = await evidence(observedAt)
+    await publishSoundchartsPlacements({
+      ...raw,
+      itemId: track.id,
+      recordingId,
+      lookupResponseId: raw.responseId,
+      platform: 'spotify',
+      offset,
+      total,
+      nextOffset,
+      placements: Array.from({ length: count }, (_, index) => ({
+        providerPlaylistId: randomUUID(),
+        platformPlaylistId: nativeId(),
+        title: `Invented playlist ${offset + index + 1}`,
+        curator: null,
+        artworkUrl: null,
+        sourceUrl: null,
+        territory: null,
+        reportedPosition: 1,
+        reportedTrackCount: 20,
+      })),
+    })
+  }
+  const spotify = {
+    platform: 'spotify',
+    observedAt: earlier.toISOString(),
+    total,
+    nextOffset: 20,
+  }
+
+  // An older 20-result starting page is still a valid starting point.
+  await savePage(0, 20, 20, earlier)
+  expect(await lookups()).toEqual([spotify])
+
+  await savePage(20, 100, 120, later)
+  expect(await lookups()).toEqual([{ ...spotify, nextOffset: 120 }])
+  await savePage(120, 5, null, later)
+  expect(await lookups()).toEqual([{ ...spotify, nextOffset: null }])
+
+  // The two platforms keep independent progress, including a saved zero.
+  await publishSoundchartsPlacements({
+    ...(await evidence(completedAt)),
+    itemId: `occurrence_${randomUUID()}`,
+    publicEntry: true,
+    recordingId,
+    platform: 'apple-music',
+    offset: 0,
+    total: 0,
+    nextOffset: null,
+    placements: [],
+  })
+  const apple = {
+    platform: 'apple-music',
+    observedAt: completedAt.toISOString(),
+    total: 0,
+    nextOffset: null,
+  }
+  expect(await lookups()).toEqual([{ ...spotify, nextOffset: null }, apple])
+  const secondPage = await appearances('track', track.id, { page: 2 })
+  expect(secondPage.playlistLookups).toBeUndefined()
+
+  const edition = await addTrack()
+  await fixture.insert(schema.providerReference).values({
+    id: randomUUID(),
+    mediaItemId: edition.id,
+    provider: 'soundcharts',
+    referenceType: 'track',
+    externalId: recordingId,
+  })
+  expect((await appearances('track', edition.id)).playlistLookups).toEqual([
+    { ...spotify, nextOffset: null },
+    apple,
+  ])
+  const shared = await appearances('track', edition.id, { libraryScope: 'all' })
+  expect(shared.totalCount).toBe(total)
+  expect(shared.items[0]?.position).toBe(1)
+
+  // A newer first page disconnects both older trailing pages.
+  await savePage(0, 20, 20, completedAt)
+  expect(await lookups()).toEqual([
+    { ...spotify, observedAt: completedAt.toISOString() },
+    apple,
+  ])
+})
+
+it('finds the position of a playlist beyond the loaded page using the selected sort and scope', async () => {
+  const track = await addTrack()
+  await addPlaylist('playlist', 'Z synthetic list', [track.id])
+  await addPlaylist('playlist', 'M synthetic list', [track.id])
+  const last = await addPlaylist('playlist', 'A synthetic list', [track.id])
+  const query = {
+    size: 1,
+    sortBy: 'name',
+    direction: 'desc',
+    revealPlaylistId: last,
+  }
+  const page = await appearances('track', track.id, query)
+  expect(page.items.map(({ name }) => name)).toEqual(['Z synthetic list'])
+  expect(page.revealIndex).toBe(2)
+  expect(
+    (await appearances('track', track.id, { ...query, direction: 'asc' }))
+      .revealIndex,
+  ).toBe(0)
+  expect(
+    (await appearances('track', track.id, { ...query, q: 'Z synthetic' }))
+      .revealIndex,
+  ).toBeNull()
+  expect(
+    (
+      await appearances('track', track.id, {
+        ...query,
+        revealPlaylistId: 'missing-playlist',
+      })
+    ).revealIndex,
+  ).toBeNull()
+  expect(
+    (await appearances('track', track.id, { ...query, page: 2 })).revealIndex,
+  ).toBeUndefined()
+})
+
+it('keeps legacy lookup order and alias history, and prefers current order', async () => {
+  const track = await addTrack()
+  const survivor = await addTrack()
+  const raw = await evidence(earlier)
+  await publishSoundchartsPlacements({
+    ...raw,
+    itemId: track.id,
+    recordingId: null,
+    platform: 'spotify',
+    offset: 0,
+    total: 40,
+    nextOffset: 20,
+    placements: [],
+  })
+  await fixture.execute(sql`
+    update catalog_observation set details = details - 'placementSort'
+    where job_id = ${raw.jobId} and operation = 'soundcharts-placement-page'`)
+  await fixture.transaction((tx) =>
+    setCatalogMediaAlias(tx, track.id, survivor.id),
+  )
+  expect((await appearances('track', survivor.id)).playlistLookups).toEqual([
+    {
+      platform: 'spotify',
+      observedAt: earlier.toISOString(),
+      total: 40,
+      nextOffset: 20,
+      legacyOrder: true,
+    },
+  ])
+  await publishSoundchartsPlacements({
+    ...(await evidence(later)),
+    itemId: survivor.id,
+    recordingId: null,
+    platform: 'spotify',
+    offset: 0,
+    total: 0,
+    nextOffset: null,
+    sort: { sortBy: 'position', sortOrder: 'asc' },
+    placements: [],
+  })
+  expect((await appearances('track', track.id)).playlistLookups).toEqual([
+    {
+      platform: 'spotify',
+      observedAt: earlier.toISOString(),
+      total: 40,
+      nextOffset: 20,
+      legacyOrder: true,
+    },
+  ])
+  // Current subscriber order wins even over a newer legacy-order marker.
+  await publishSoundchartsPlacements({
+    ...(await evidence(new Date(earlier.getTime() - 1_000))),
+    itemId: survivor.id,
+    recordingId: null,
+    platform: 'spotify',
+    offset: 0,
+    total: 0,
+    nextOffset: null,
+    placements: [],
+  })
+  expect((await appearances('track', track.id)).playlistLookups).toEqual([
+    {
+      platform: 'spotify',
+      observedAt: new Date(earlier.getTime() - 1_000).toISOString(),
+      total: 0,
+      nextOffset: null,
+    },
+  ])
 })
 
 it('shows a newly observed track from a limited read in Appears in', async () => {

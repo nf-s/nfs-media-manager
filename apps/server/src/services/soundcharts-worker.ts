@@ -1,4 +1,4 @@
-import { and, eq, gte, lt, or, sql } from 'drizzle-orm'
+import { and, eq, gte, lt, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import {
   isProviderItemAmbiguousError,
@@ -48,6 +48,7 @@ import {
   publishSoundchartsSnapshot,
 } from './soundcharts-catalogue'
 import { soundchartsMetadata } from './soundcharts-playlists'
+import { placementJobIdentity } from './soundcharts-placement-pages'
 import { listingRequested } from './public-playlist-source'
 import {
   checkPlaylistSync,
@@ -70,17 +71,11 @@ const PlacementSubjectSchema = PlacementsOptionsSchema.extend({
 export function soundchartsPlacementJobSubject(input: Record<string, unknown>) {
   const { itemId, platform, offset, recordingId, ...sort } =
     PlacementSubjectSchema.parse(input)
-  const sameItem = sql`${scrapeJob.options}->>'itemId' = ${itemId}`
   return and(
     sql`${scrapeJob.options}->>'platform' = ${platform}`,
     sql`${scrapeJob.options}->>'offset' = ${String(offset)}`,
     sql`${scrapeJob.options}->>'placementSort' = ${soundchartsPlacementSortKey(sort)}`,
-    recordingId
-      ? or(
-          sql`${scrapeJob.options}->>'recordingId' = ${recordingId}`,
-          and(sql`${scrapeJob.options}->>'recordingId' is null`, sameItem),
-        )
-      : sameItem,
+    placementJobIdentity(itemId, recordingId),
   )
 }
 

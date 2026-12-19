@@ -34,7 +34,7 @@ function readError(error: unknown, fallback: string) {
 }
 
 function isRunning(job: ReadState['job']) {
-  return job?.status === 'running'
+  return job?.status === 'queued' || job?.status === 'running'
 }
 
 function hasFailed(job: ReadState['job']) {
@@ -62,26 +62,27 @@ export function soundchartsReadOptions<T>(
 }
 
 export function useSoundchartsRead<T extends ReadState>({
-  enabled = true,
   path,
   schema,
+  resume = false,
+  onLoaded,
 }: {
   path: string
   schema: z.ZodType<T>
-  enabled?: boolean
+  resume?: boolean
+  onLoaded?: (data: T) => void
 }) {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
-  const query = useQuery({
-    ...soundchartsReadOptions(apiBaseUrl, path, schema),
-    enabled,
-    refetchInterval: ({ state }) =>
-      state.status === 'success' && isRunning(state.data?.job ?? null)
-        ? 3000
-        : false,
-  })
-  const { isPending, error, mutate, variables } = useMutation({
+  const {
+    isPending,
+    error,
+    mutate,
+    variables,
+    data: submitted,
+  } = useMutation({
     ...detailNetwork,
+    retry: false,
     mutationFn: ({ path, explicit }: { path: string; explicit: boolean }) => {
       const url = explicit
         ? `${path}${path.includes('?') ? '&' : '?'}refresh=true`
@@ -96,41 +97,44 @@ export function useSoundchartsRead<T extends ReadState>({
       await client.cancelQueries({ queryKey: key, exact: true })
       client.setQueryData<T>(key, (current) =>
         current?.job?.jobId === result.job?.jobId &&
-        current?.job?.finishedAt &&
+        current?.job?.status === 'succeeded' &&
         isRunning(result.job)
           ? current
           : result,
       )
+      // This callback runs even when the tab closed during the POST.
+      if (!isRunning(result.job) && !hasFailed(result.job)) onLoaded?.(result)
     },
   })
-  const attempted = useRef(new Set<string>())
-  const { data } = query
+  // Page metadata comes from the appearances read. Only a click can start
+  // a provider request. Keep polling the submitted offset as the list updates.
+  const resumeJob = resume && !variables
+  const query = useQuery({
+    ...soundchartsReadOptions(apiBaseUrl, variables?.path ?? path, schema),
+    staleTime: 0,
+    enabled: ({ state }) => resumeJob || isRunning(state.data?.job ?? null),
+    refetchInterval: ({ state }) =>
+      state.status === 'success' && isRunning(state.data?.job ?? null)
+        ? 3000
+        : false,
+  })
+  const job = query.data?.job ?? null
+  const watching = useRef(false)
   useEffect(() => {
-    if (
-      !enabled ||
-      !data?.configured ||
-      (!data.stale && data.job?.status !== 'queued') ||
-      !query.isSuccess ||
-      attempted.current.has(path) ||
-      isRunning(data.job) ||
-      hasFailed(data.job)
-    )
-      return
-    attempted.current.add(path)
-    mutate({ path, explicit: false })
-  }, [data, enabled, query.isSuccess, path, mutate])
-
-  const currentRequest = variables?.path === path
-  const submitError = currentRequest ? error : null
+    if (isRunning(job) || (resumeJob && query.isFetching))
+      watching.current = true
+    else if (watching.current && query.data) {
+      watching.current = false
+      if (!hasFailed(job)) onLoaded?.(query.data)
+    }
+  }, [job, query.data, query.isFetching, resumeJob, onLoaded])
   return {
     query,
-    requesting: (currentRequest && isPending) || isRunning(data?.job ?? null),
-    failed: Boolean(submitError) || hasFailed(data?.job ?? null),
-    submitError,
-    retry: () => {
-      attempted.current.add(path)
-      mutate({ path, explicit: true })
-    },
+    requesting: isPending || isRunning(job) || (resumeJob && query.isFetching),
+    failed: Boolean(error) || ((!!submitted || resumeJob) && hasFailed(job)),
+    submitError: error,
+    request: (explicit: boolean) => mutate({ path, explicit }),
+    retry: () => mutate({ path: variables?.path ?? path, explicit: true }),
   }
 }
 
@@ -182,7 +186,7 @@ export function SoundchartsFetchStatus({
       <Notice
         tone="attention"
         action={
-          query.data?.configured && (
+          (submitError || query.data?.configured) && (
             <Button size="xs" onClick={retry}>
               Retry
             </Button>

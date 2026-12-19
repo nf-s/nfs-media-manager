@@ -10,10 +10,6 @@ import {
   type PlaylistOverlapPage,
   type PlaylistOverlapQuery,
 } from '@repo/schemas/playlist-overlap'
-import {
-  defaultSoundchartsPlacementSort,
-  soundchartsPlacementSortKey,
-} from '@repo/schemas/soundcharts'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { validIsrc } from '@/lib/isrc'
@@ -35,18 +31,13 @@ import {
   soundchartsTaskFailure,
 } from './soundcharts-worker'
 import { similarJobColumns, summarizeSimilarJob } from './tidal-similar'
+import {
+  connectedPlacementPages,
+  readPlacementPageMarkers,
+  type SavedPlacementPages,
+} from './soundcharts-placement-pages'
 
 type Track = PlaylistOverlapPage['tracks'][number]
-const MarkerSchema = z.object({
-  id: z.string(),
-  recording: z.string().nullable(),
-  version: z.string(),
-  offset: z.number().int().nonnegative(),
-  next: z.number().int().nonnegative().nullable(),
-  checked: z.coerce.date(),
-  legacy: z.boolean(),
-})
-type Marker = z.infer<typeof MarkerSchema>
 type Seed = Awaited<ReturnType<typeof getSoundchartsSeed>>
 type Page = { subject: string; version: string; track: number }
 type Lookup = {
@@ -57,68 +48,28 @@ type Lookup = {
   version?: string
 }
 
-const placementOrder = soundchartsPlacementSortKey(
-  defaultSoundchartsPlacementSort,
-)
-
 /** The newest page at each offset, including saved empty pages. Like Appears in,
  * prefer a recording's identity to a particular release of that recording. */
 async function savedPages(seeds: Seed[]) {
-  const pages = new Map<string, Map<number, Marker>>()
+  const pages = new Map<string, SavedPlacementPages>()
   if (!seeds.length) return pages
-  const result = await db.execute(sql`
-    select subject_id as id, details->>'recordingId' as recording,
-      details->>'version' as version, page as "offset",
-      (details->>'nextOffset')::int as next, observed_at as checked,
-      details->>'placementSort' is null as legacy
-    from catalog_observation
-    where subject_kind in ('track','playlist-entry') and provider = 'soundcharts'
-      and operation = 'soundcharts-placement-page' and details->>'platform' = 'spotify'
-      and (details->>'placementSort' = ${placementOrder} or details->>'placementSort' is null)
-      and (subject_id = any(${sql.param(seeds.map((seed) => seed.itemId))}::text[])
-        or details->>'recordingId' = any(${sql.param(seeds.flatMap((seed) => seed.recordingId ?? []))}::text[]))
-    order by legacy, observed_at desc, job_id desc, catalog_observation.id desc`)
-  for (const marker of MarkerSchema.array().parse(result.rows)) {
+  const markers = await readPlacementPageMarkers(
+    sql`
+    subject_kind in ('track','playlist-entry')
+    and (subject_id = any(${sql.param(seeds.map((seed) => seed.itemId))}::text[])
+      or details->>'recordingId' = any(${sql.param(seeds.flatMap((seed) => seed.recordingId ?? []))}::text[]))`,
+    'spotify',
+  )
+  for (const marker of markers) {
     const keys = ['track:' + marker.id]
     if (marker.recording) keys.push('recording:' + marker.recording)
     for (const key of keys) {
-      const saved = pages.get(key) ?? new Map<number, Marker>()
+      const saved: SavedPlacementPages = pages.get(key) ?? new Map()
       if (!saved.has(marker.offset)) saved.set(marker.offset, marker)
       pages.set(key, saved)
     }
   }
   return pages
-}
-
-/** Stop at the first gap. After a first-page refresh, older trailing pages
- * cannot fill the gap or contribute evidence to the new list. */
-function coverage(
-  saved: Map<number, Marker> | undefined,
-  track: number,
-  pages: Page[],
-) {
-  const first = saved?.get(0)
-  if (!first) return { state: 'missing', offset: 0 } as const
-  let page: Marker | undefined = first
-  let offset: number | null = 0
-  while (
-    page &&
-    page.checked >= first.checked &&
-    page.legacy === first.legacy
-  ) {
-    pages.push({ subject: page.id, version: page.version, track })
-    offset = page.next
-    if (offset === null) break
-    if (offset <= page.offset) return { state: 'stale', offset: null } as const
-    page = saved?.get(offset)
-  }
-  // A legacy page used a different ordering. Only a deliberate refresh
-  // can restart that sequence. Age alone never requires a provider read.
-  if (first.legacy && offset !== null)
-    return { state: 'stale', offset: null } as const
-  return offset === null
-    ? ({ state: 'read', offset } as const)
-    : ({ state: 'partial', offset } as const)
 }
 
 async function planOverlap(
@@ -191,7 +142,15 @@ async function planOverlap(
     for (const identity of keys) if (identity) seen.add(identity)
     const history = stored.get(key)
     const first = history?.get(0)
-    const { state, offset } = coverage(history, tracks.length, pages)
+    const coverage = connectedPlacementPages(history)
+    const { state } = coverage
+    const offset = state === 'stale' ? null : coverage.offset
+    for (const page of coverage.pages)
+      pages.push({
+        subject: page.id,
+        version: page.version,
+        track: tracks.length,
+      })
     const eligible = seed.recordingId || seed.spotifyId || seed.isrc
     tracks.push({
       ...track,

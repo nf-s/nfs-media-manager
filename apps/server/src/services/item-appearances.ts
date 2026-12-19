@@ -35,6 +35,10 @@ import {
   latestPublicPlaylistSnapshot,
   publicPlaylistOnly,
 } from './playlist-members'
+import {
+  readPlaylistLookups,
+  type SharedPlacementPage,
+} from './soundcharts-placement-pages'
 
 const typeOrder = sql`array_position(array['playlist', 'smart', 'collection', 'series'], appearance_type)`
 const sortColumns = {
@@ -54,18 +58,25 @@ const savedEntryDate = sql`(saved.item->>'entryDate')`
 const savedSubscribers = sql`(saved.item->'playlist'->>'latestSubscriberCount')`
 const olderPlacement = sql`not (o.details ? 'subscriberCount' and o.details ? 'enteredAt')`
 const placementResponse = sql`coalesce(o.response_id, o.details->>'responseId')`
+function placementSubject(shared: boolean) {
+  const direct = sql`o.subject_kind = 'track' and o.subject_id in (select address from item_tracks)`
+  return shared
+    ? sql`((${direct}) or o.id in (select id from shared_placements))`
+    : direct
+}
+
 /**
  * The saved Soundcharts pages of the item's placements stored before their
  * subscribers and entry date were copied into them, each read once: a page
  * holds every placement one lookup found.
  */
-const savedPages = sql`saved_pages as materialized (
+const savedPages = (shared: boolean) => sql`saved_pages as materialized (
   select r.id, case when pg_input_is_valid(${savedText}, 'jsonb')
     then (${savedText}::jsonb)->'items' end as items
   from provider_response r
   where r.provider = 'soundcharts' and r.body_state = 'captured' and r.id in (
     select ${placementResponse} from catalog_observation o
-    where o.subject_kind = 'track' and o.subject_id in (select address from item_tracks)
+    where ${placementSubject(shared)}
       and o.provider = 'soundcharts' and o.operation = 'soundcharts-placement'
       and o.relationship_role = 'playlist_placement' and ${olderPlacement}
   )
@@ -104,10 +115,14 @@ const savedPlacement = sql`left join lateral (
  * tracks are counted here only to sort by them; otherwise its page row
  * reads them from its summary. Nothing here asks a provider.
  */
-function measuredRelation(kind: AppearanceSubject, sortsByTracks: boolean) {
+function measuredRelation(
+  kind: AppearanceSubject,
+  sortsByTracks: boolean,
+  shared: boolean,
+) {
   const placements = kind !== 'film'
   return sql`
-    ${placements ? sql`${savedPages},` : sql``}
+    ${placements ? sql`${savedPages(shared)},` : sql``}
     measured as (
       select d.*,
         -- The newer of the snapshot's metadata and the source, as the playlist page reads it.
@@ -171,8 +186,7 @@ function measuredRelation(kind: AppearanceSubject, sortsByTracks: boolean) {
           where d.entity = 'playlist' ${kind === 'track' ? sql`` : sql`and not d.in_library`}
             and o.target_kind = 'playlist' and o.target_id = d.id
             and o.provider = 'soundcharts' and o.operation = 'soundcharts-placement'
-            and o.relationship_role = 'playlist_placement' and o.subject_kind = 'track'
-            and o.subject_id in (select address from item_tracks)
+            and o.relationship_role = 'playlist_placement' and ${placementSubject(shared)}
           order by o.observed_at desc, o.id desc
           limit 1
         ) o
@@ -199,6 +213,7 @@ const AppearanceRowsSchema = z.array(
     position_at: z.string().nullable(),
     library_count: z.coerce.number().int(),
     outside_count: z.coerce.number().int(),
+    reveal_index: z.number().int().nonnegative().nullable().optional(),
   }),
 )
 
@@ -206,14 +221,36 @@ async function readAppearanceRows(
   kind: AppearanceSubject,
   id: string,
   query: ItemAppearanceQuery,
+  shared: SharedPlacementPage[],
 ) {
   const direction = query.direction === 'asc' ? sql`asc` : sql`desc`
   const scope = query.libraryScope ?? 'library'
+  const reveal = kind === 'track' && query.page === 1 && query.revealPlaylistId
+  const order = sql`${sortColumns[query.sortBy]} ${direction} nulls last, lower(name), entity, id`
   const { rows } = await db.execute(sql`
-    with ${appearanceMemberships(kind, id)}, grouped as (
+    with ${appearanceMemberships(kind, id)},
+    ${
+      shared.length
+        ? sql`
+    shared_placements as materialized (
+      select o.id, o.target_id
+      from jsonb_to_recordset(${JSON.stringify(shared)}::jsonb) as chosen(subject text, version text)
+      join catalog_observation o on o.subject_id = chosen.subject
+        and o.subject_kind in ('track', 'playlist-entry') and o.details->>'version' = chosen.version
+      where o.provider = 'soundcharts' and o.operation = 'soundcharts-placement'
+        and o.target_kind = 'playlist' and o.relationship_role = 'playlist_placement'
+    ), combined as (
+      select * from memberships
+      union all
+      select 'playlist', p.id, ${id}::text, null from shared_placements o
+      join playlist p on p.id = o.target_id where ${publicPlaylistOnly}
+    ),`
+        : sql``
+    }
+    grouped as (
       select entity, id, count(distinct track_id)::int as item_track_count,
         count(distinct album_id)::int as item_album_count
-      from memberships group by entity, id
+      from ${shared.length ? sql`combined` : sql`memberships`} group by entity, id
     ), described as (
       select g.*,
         coalesce(p.name, lp.name, series.name) as name,
@@ -242,7 +279,7 @@ async function readAppearanceRows(
       where coalesce(p.name, lp.name, series.name) is not null
         and ${visibleAppearance}
         ${query.q ? sql`and coalesce(p.name, lp.name, series.name) ilike ${`%${query.q.replace(/[\\%_]/g, '\\$&')}%`}` : sql``}
-    ), ${measuredRelation(kind, query.sortBy === 'playlistTracks')}, counted as (
+    ), ${measuredRelation(kind, query.sortBy === 'playlistTracks', shared.length > 0)}, counted as (
       select *, count(*) filter (where in_library) over () as library_count,
         count(*) filter (where not in_library) over () as outside_count
       from measured
@@ -250,13 +287,24 @@ async function readAppearanceRows(
       select * from counted
       ${scope === 'all' ? sql`` : sql`where in_library = ${scope === 'library'}`}
     )
+    ${
+      reveal
+        ? sql`, ranked as (
+      select *, (row_number() over (order by ${order}) - 1)::int as row_index
+      from scoped
+    ), revealed as (
+      select *, min(row_index) filter (where entity = 'playlist' and id = ${reveal}) over () as reveal_index
+      from ranked
+    )`
+        : sql``
+    }
     select entity, id, appearance_type, series_id, in_library, item_track_count,
       item_album_count, playlist_track_count, subscriber_count, position,
       ${isoTimestamp(sql`entered_at`)} as entered_at,
       ${isoTimestamp(sql`position_at`)} as position_at,
-      library_count, outside_count
-    from scoped
-    order by ${sortColumns[query.sortBy]} ${direction} nulls last, lower(name), entity, id
+      library_count, outside_count ${reveal ? sql`, reveal_index` : sql``}
+    from ${reveal ? sql`revealed` : sql`scoped`}
+    order by ${reveal ? sql`row_index` : order}
     limit ${query.size} offset ${(query.page - 1) * query.size}
   `)
   return AppearanceRowsSchema.parse(rows)
@@ -411,7 +459,14 @@ export async function listItemAppearances(
   query: ItemAppearanceQuery,
 ): Promise<ItemAppearancePage> {
   const id = await resolveSubject(kind, requestedId)
-  const rows = await readAppearanceRows(kind, id, query)
+  // A recording's saved results can have been looked up on another edition.
+  // Share only those exact provider pages, never its library memberships.
+  const progress =
+    kind === 'track'
+      ? await readPlaylistLookups(id, query.page === 1)
+      : undefined
+  const shared = progress?.shared ?? []
+  const rows = await readAppearanceRows(kind, id, query, shared)
   const idsOf = (entity: ItemAppearance['entity']) =>
     rows.flatMap((row) => (row.entity === entity ? [row.id] : []))
   const [playlists, libraryPlaylists, collections, series] = await Promise.all([
@@ -458,7 +513,7 @@ export async function listItemAppearances(
   const [first] = rows
   const scopeCounts = first
     ? { library: first.library_count, outside: first.outside_count }
-    : await countScopes(kind, id, query)
+    : await countScopes(kind, id, query, shared)
   const scope = query.libraryScope ?? 'library'
   const totalCount =
     scope === 'all'
@@ -471,6 +526,16 @@ export async function listItemAppearances(
     pageCount: Math.ceil(totalCount / query.size),
     items,
     scopeCounts,
+    ...(progress &&
+      query.page === 1 && {
+        playlistLookups: progress.lookups,
+        activePlaylistLookups: progress.active,
+      }),
+    ...(kind === 'track' &&
+      query.page === 1 &&
+      query.revealPlaylistId && {
+        revealIndex: first?.reveal_index ?? null,
+      }),
   })
 }
 
@@ -479,13 +544,20 @@ async function countScopes(
   kind: AppearanceSubject,
   id: string,
   query: ItemAppearanceQuery,
+  shared: SharedPlacementPage[],
 ) {
-  const [first] = await readAppearanceRows(kind, id, {
-    ...query,
-    libraryScope: 'all',
-    page: 1,
-    size: 1,
-  })
+  const [first] = await readAppearanceRows(
+    kind,
+    id,
+    {
+      ...query,
+      revealPlaylistId: undefined,
+      libraryScope: 'all',
+      page: 1,
+      size: 1,
+    },
+    shared,
+  )
   return {
     library: first?.library_count ?? 0,
     outside: first?.outside_count ?? 0,

@@ -278,10 +278,7 @@ test('Appears in lists playlists and collections and looks up public playlists o
     /Match this track to Spotify to add it to a Spotify playlist/,
   )
   assert.match(html, /<table class="ds-table" aria-label="Appears in"/)
-  assert.match(
-    html,
-    /<h3>Public playlists<\/h3>.*Looking up uses Soundcharts credits\./,
-  )
+  assert.match(html, /<h3>Public playlists<\/h3>.*Uses Soundcharts credits/)
   assert.match(html, /<button[^>]*>Look up Spotify playlists<\/button>/)
   assert.match(html, /<button[^>]*>Look up Apple Music playlists<\/button>/)
   assert.doesNotMatch(html, /Checking Soundcharts/)
@@ -1870,6 +1867,47 @@ function appearancesPage(items: ItemAppearance[], outside = 0) {
   })
 }
 
+test('a saved empty result is complete and cannot trigger another lookup on open', async (t) => {
+  const page = await mountAppearances(t, (url) => {
+    if (!url.pathname.endsWith('/appearances')) return undefined
+    return {
+      ...appearancesPage([]),
+      playlistLookups: [
+        {
+          platform: 'spotify',
+          total: 0,
+          nextOffset: null,
+          observedAt: placementPage.observedAt,
+        },
+      ],
+    }
+  })
+  await page.until(() => page.text().includes('Refresh Spotify playlists'))
+  assert.match(page.text(), /Refresh Spotify playlists/)
+  assert.match(page.text(), /0 playlists/)
+  assert.match(page.text(), /Look up Apple Music playlists/)
+  assert.ok(
+    !page.requests.some((url) => url.pathname.includes('/soundcharts/')),
+  )
+  const refresh = page.find(
+    'BUTTON',
+    (node) => node.textContent === 'Refresh Spotify playlists',
+  )
+  assert.ok(refresh)
+  await page.click(refresh)
+  const calls = page.requests.filter((url) =>
+    url.pathname.includes('/soundcharts/'),
+  )
+  assert.deepEqual(
+    calls.map((url) => [
+      url.searchParams.get('platform'),
+      url.searchParams.get('offset'),
+      url.searchParams.get('refresh'),
+    ]),
+    [['spotify', '0', 'true']],
+  )
+})
+
 test('shows the outside-library playlists a lookup finds without touching the filter', async (t) => {
   const library = appearance({ id: 'library-list', name: 'Library list' })
   const outside = appearance({
@@ -2019,7 +2057,7 @@ test('opens sorted by most subscribers once outside rows show, and keeps a sort 
         (url) =>
           `${url.searchParams.get('libraryScope')}:${url.searchParams.get('sortBy')}:${url.searchParams.get('direction')}`,
       )
-  await page.until(() => sorts().length > 0)
+  await page.until(() => /Library list/.test(page.text()))
   assert.deepEqual(new Set(sorts()), new Set(['library:name:asc']))
 
   const lookup = page.find(

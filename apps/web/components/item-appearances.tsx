@@ -2,13 +2,15 @@
 
 import {
   Fragment,
+  useCallback,
   useDeferredValue,
   useLayoutEffect,
+  useRef,
   useState,
   type ReactNode,
 } from 'react'
 import Link from 'next/link'
-import { useInfiniteQuery } from '@tanstack/react-query'
+import { hashKey, useQueryClient } from '@tanstack/react-query'
 import { Folder } from 'lucide-react'
 import {
   ItemAppearancePageSchema,
@@ -19,6 +21,7 @@ import {
   type ItemAppearanceSort,
 } from '@repo/schemas/appearances'
 import type { LibraryPlaylistLibrary } from '@repo/schemas/library-playlists'
+import type { SoundchartsPlacementPage } from '@repo/schemas/soundcharts'
 import { seriesCollectionId } from '@repo/schemas/musicbrainz-series-directory'
 import type { AlbumCollectionMembership } from '@repo/schemas/musicbrainz-series-directory'
 import { Notice, Skeleton, State } from '@repo/ui/components/ds/feedback'
@@ -37,9 +40,14 @@ import {
   formatDateTime,
   formatItemCount,
 } from '@repo/ui/lib/format'
-import { useEvidenceTableRows } from '@/hooks/useVirtualTable'
+import {
+  loadedTableSlots,
+  tableHeaderHeight,
+  useEvidenceTableRows,
+  useTableViewport,
+} from '@/hooks/useVirtualTable'
+import { useVirtualPages } from '@/hooks/useVirtualBrowse'
 import { fetchApiData } from '@/utils/api'
-import { fitDetailList } from '@/utils/detail-list-space'
 import { itemAppearancesKey } from '@/utils/item-appearances'
 import { playlistLibraryViews } from '@/utils/library-playlists'
 import type { LibraryScopeState } from '@/utils/library-scope'
@@ -70,6 +78,7 @@ import {
   SecondaryTableScroll,
   SecondaryTableSearch,
   SecondaryTableToolbar,
+  SecondaryVirtualRows,
   useTableColumns,
   type TableColumn,
 } from './secondary-table'
@@ -381,64 +390,150 @@ export function ItemAppearances({
   const library = subjectLibraries[subject]
   const tree = usePlaylistFolders(library)
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set())
-  const [scroller, setScroller] = useState<HTMLDivElement | null>(null)
-  useLayoutEffect(() => {
-    if (scroller) return fitDetailList(scroller)
-  }, [scroller])
-  useLayoutEffect(() => {
-    if (scroller) scroller.scrollTop = 0
-  }, [scroller, id, q, scope.scope, sortBy, direction])
+  const client = useQueryClient()
+  const scroller = useRef<HTMLDivElement | null>(null)
+  const reveal = useRef<string | undefined>(undefined)
+  const initialScope = useRef(true)
   const columns = appearanceColumns(subject)
   const table = useTableColumns(`item-appearances-${subject}`, columns)
   const shown = columns.filter((column) => table.visible(column.key))
   const layout = table.layout(shown.map((column) => column.key))
   const filters = { libraryScope: scope.scope, q, sortBy, direction }
-  const query = useInfiniteQuery({
-    queryKey: [...itemAppearancesKey(subject, id), filters],
-    initialPageParam: 1,
-    retry: false,
-    queryFn: ({ pageParam, signal }) =>
-      fetchApiData(
-        apiBaseUrl,
-        `/api/v1/${subjectPaths[subject]}/${encodeURIComponent(id)}/appearances?${new URLSearchParams(
-          { ...filters, page: String(pageParam), size: String(PAGE_SIZE) },
-        )}`,
-        ItemAppearancePageSchema,
-        { signal },
-      ),
-    getNextPageParam: (page: ItemAppearancePage) =>
-      page.page < page.pageCount ? page.page + 1 : undefined,
-  })
-  const counts = query.data?.pages[0]?.scopeCounts
-  const totalCount = query.data?.pages[0]?.totalCount
-  const rows = query.data?.pages.flatMap((page) => page.items) ?? []
-  const playlistRows = rows.flatMap(
-    (
-      row,
-    ): {
+  const media = subject === 'album' || subject === 'film' ? subject : null
+  const evidenceRows = useEvidenceTableRows(
+    media !== null && table.visible('name'),
+  )
+  const queryKey = [...itemAppearancesKey(subject, id), filters]
+  const viewport = useTableViewport(
+    hashKey(queryKey),
+    evidenceRows.rowHeight,
+    tableHeaderHeight,
+    undefined,
+    true,
+  )
+  const cachedTotal =
+    client.getQueryData<ItemAppearancePage>([...queryKey, 1])?.totalCount ?? 0
+  // Render known folder members once in their branch. A member that
+  // moved into a folder must not also occupy space in a virtual spacer.
+  const playlistRows = loadedTableSlots<ItemAppearancePage>(
+    client,
+    queryKey,
+    PAGE_SIZE,
+    cachedTotal,
+  ).flatMap(
+    ({
+      item: row,
+      index,
+    }): {
       playlistId: string
       origin: 'library' | 'imported'
       row: ItemAppearance
+      index: number
     }[] => {
       if (row.entity === 'library-playlist')
-        return [{ playlistId: row.id, origin: 'library', row }]
+        return [{ playlistId: row.id, origin: 'library', row, index }]
       return row.entity === 'playlist' && row.inLibrary
-        ? [{ playlistId: row.id, origin: 'imported', row }]
+        ? [{ playlistId: row.id, origin: 'imported', row, index }]
         : []
     },
   )
   const { groups, totals } = playlistHierarchyGroups(tree.data, playlistRows)
   const nested = new Set(
     [...groups].flatMap(([parent, entries]) =>
-      parent ? entries.map(({ row }) => row) : [],
+      parent ? entries.map(({ index }) => index) : [],
     ),
   )
+
+  function branchSize(parent: string | null): number {
+    let count = 0
+    for (const folder of tree.data?.folders ?? []) {
+      if (folder.parentId !== parent || !totals.has(folder.id)) continue
+      count++
+      if (!collapsed.has(folder.id)) {
+        count += (groups.get(folder.id)?.length ?? 0) + branchSize(folder.id)
+      }
+    }
+    return count
+  }
+  const branchRows = branchSize(null)
+  const moved = [...nested].sort((a, b) => a - b)
+  // Only the table's root rows are virtual. Translate both edges of its
+  // viewport back to their original API positions after folding a branch.
+  function sourceTop(top: number) {
+    let position = top - branchRows * viewport.rowHeight
+    if (position < 0) return 0
+    for (const index of moved) {
+      if (index * viewport.rowHeight > position) break
+      position += viewport.rowHeight
+    }
+    return position
+  }
+  const start = sourceTop(viewport.scrollTop)
+  const end = sourceTop(viewport.scrollTop + viewport.viewportHeight)
+  const pages = useVirtualPages<ItemAppearancePage>({
+    ...viewport,
+    scrollTop: start,
+    viewportHeight: Math.max(viewport.rowHeight, end - start),
+    queryKey,
+    pageSize: PAGE_SIZE,
+    loadPage: (page, size, signal) =>
+      fetchApiData(
+        apiBaseUrl,
+        `/api/v1/${subjectPaths[subject]}/${encodeURIComponent(id)}/appearances?${new URLSearchParams(
+          {
+            ...filters,
+            page: String(page),
+            size: String(size),
+            ...(page === 1 &&
+              reveal.current && { revealPlaylistId: reveal.current }),
+          },
+        )}`,
+        ItemAppearancePageSchema,
+        { signal },
+      ),
+  })
+  const query = { ...viewport, ...pages }
+  const attachTable = useCallback(
+    (element: HTMLDivElement | null) => {
+      scroller.current = element
+      query.scroller(element)
+    },
+    [query.scroller],
+  )
+  const counts = query.firstPage?.scopeCounts
+  const totalCount = query.firstPage?.totalCount
+  const lookups = query.firstPage?.playlistLookups
+  const active = query.firstPage?.activePlaylistLookups
+  useLayoutEffect(() => {
+    if (!initialScope.current || !counts || query.isFetching) return
+    initialScope.current = false
+    if ((counts.outside && lookups?.length) || active?.length) showOutside()
+  }, [counts, lookups, active, query.isFetching])
+  // The provider's offset isn't a row number in a sorted table containing
+  // both platforms, library playlists and collections.
+  useLayoutEffect(() => {
+    const index = query.firstPage?.revealIndex
+    const element = scroller.current
+    if (!reveal.current || !element || query.isFetching || index === undefined)
+      return
+    reveal.current = undefined
+    if (index === null && !totalCount) return
+    const row =
+      index == null
+        ? 0
+        : branchRows + index - moved.filter((i) => i < index).length
+    element.scrollTop = Math.max(0, row - 1) * query.rowHeight
+    element.scrollIntoView?.({ block: 'nearest' })
+  }, [
+    query.firstPage,
+    query.isFetching,
+    query.rowHeight,
+    totalCount,
+    branchRows,
+    moved,
+  ])
   // Album and film memberships carry their evidence; tracks and artists
   // reach theirs through the album.
-  const media = subject === 'album' || subject === 'film' ? subject : null
-  const evidenceRows = useEvidenceTableRows(
-    media !== null && table.visible('name'),
-  )
   const evidence = useCollectionMemberships(
     media ?? 'album',
     id,
@@ -465,12 +560,25 @@ export function ItemAppearances({
       current.scope === 'library' ? { ...current, scope: 'all' } : current,
     )
   }
+  function loaded(page: SoundchartsPlacementPage) {
+    const first = page.items.find(
+      (item) => !q || item.name.toLowerCase().includes(q.toLowerCase()),
+    )
+    reveal.current = first?.playlistId ?? page.items[0]?.playlistId
+    void client.invalidateQueries({ queryKey: itemAppearancesKey(subject, id) })
+  }
   const lookup = subject === 'track' && (
-    <PublicPlaylistLookup key="lookup" trackId={id} onLookUp={showOutside} />
+    <PublicPlaylistLookup
+      key="lookup"
+      trackId={id}
+      onLookUp={showOutside}
+      saved={lookups}
+      active={active}
+      ready={!!query.firstPage && !query.isFetching}
+      onLoaded={loaded}
+    />
   )
   const sorting = { sortBy, direction, onSort: sort }
-  const retry = () =>
-    query.isFetchNextPageError ? query.fetchNextPage() : query.refetch()
   function renderRow(row: ItemAppearance, depth: number) {
     return (
       <TableRow key={`${row.entity}:${row.id}`} depth={depth}>
@@ -586,12 +694,13 @@ export function ItemAppearances({
   if (!q && counts && counts.library + counts.outside === 0)
     return (
       <>
-        <State title="In no playlist or collection" />
         {lookup}
+        <State title="In no playlist or collection" />
       </>
     )
   return (
     <>
+      {lookup}
       <SecondaryTableToolbar
         search={
           <SecondaryTableSearch
@@ -603,7 +712,10 @@ export function ItemAppearances({
         }
         libraryScope={{
           value: scope,
-          onChange: setScope,
+          onChange: (next) => {
+            initialScope.current = false
+            setScope(next)
+          },
           showDiscovery: false,
         }}
         count={
@@ -617,7 +729,7 @@ export function ItemAppearances({
         <Notice
           tone="danger"
           action={
-            <ReadButton size="xs" read={retry}>
+            <ReadButton size="xs" read={query.retry}>
               Retry
             </ReadButton>
           }
@@ -638,19 +750,8 @@ export function ItemAppearances({
         </Notice>
       )}
       <SecondaryTableScroll
-        ref={setScroller}
-        onScroll={(event) => {
-          const element = event.currentTarget
-          const bottom =
-            element.scrollTop + element.clientHeight >= element.scrollHeight - 1
-          if (
-            bottom &&
-            query.hasNextPage &&
-            !query.isFetching &&
-            !query.isError
-          )
-            void query.fetchNextPage({ cancelRefetch: false })
-        }}
+        ref={attachTable}
+        onScroll={query.onScroll}
         className="dtl-entries"
         role="region"
         aria-label="Appears in"
@@ -711,26 +812,26 @@ export function ItemAppearances({
               </TableState>
             )}
             {branches(null, 0)}
-            {rows.map((row) => !nested.has(row) && renderRow(row, 0))}
-            {(query.isPending || query.hasNextPage) && (
-              <TableState colSpan={table.count}>
-                {query.isPending ? (
-                  <span role="status">Loading appearances…</span>
-                ) : (
-                  <ReadButton
-                    size="xs"
-                    disabled={query.isFetching}
-                    read={() => query.fetchNextPage({ cancelRefetch: false })}
-                  >
-                    Load more appearances
-                  </ReadButton>
-                )}
-              </TableState>
-            )}
+            <SecondaryVirtualRows
+              window={{
+                ...query,
+                padTop:
+                  query.padTop -
+                  moved.filter((index) => index < query.start).length *
+                    query.rowHeight,
+                padBottom:
+                  query.padBottom -
+                  moved.filter((index) => index >= query.end).length *
+                    query.rowHeight,
+              }}
+              colSpan={table.count}
+              renderRow={(row: ItemAppearance, index) =>
+                !nested.has(index) && renderRow(row, 0)
+              }
+            />
           </TableBody>
         </table>
       </SecondaryTableScroll>
-      {lookup}
     </>
   )
 }

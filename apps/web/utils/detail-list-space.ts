@@ -120,7 +120,10 @@ export function fitDetailList(element: HTMLElement) {
       top = 0
     }
     const atEnd = frame.scrollTop + frame.clientHeight >= frame.scrollHeight - 2
-    const reached = Math.abs(top) <= 2 || (atEnd && top > 0)
+    // A fast gesture can carry the drawer past the table while its next
+    // rows load. Keep those rows scrollable even after the header passes
+    // the sticky tabs. Otherwise neither scroll area can move down.
+    const reached = top <= 2 || atEnd
     element.toggleAttribute('data-panel-scroll', !reached)
     lastTop = top
     lastReached = reached
