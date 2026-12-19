@@ -1,7 +1,7 @@
 import '@hono/zod-openapi'
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
-import { and, eq, isNotNull, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
@@ -1293,6 +1293,101 @@ it('keeps the ordered recording fallback for rejected native tracks and aliases 
       where: eq(schema.libraryTrack.mediaItemId, rejected),
     }),
   ).toMatchObject({ spotifyAlbumId: null })
+})
+
+it('keeps neighbouring recordings batched around a single queue exception', async () => {
+  const credit = {
+    name: 'Shared singer',
+    spotifyId: 'splitArtist'.padEnd(22, '0'),
+  }
+  const items = Array.from(
+    { length: 50 },
+    (_, index): PlaybackCatalogInput['items'][number] => ({
+      kind: 'track',
+      spotifyId: 'splitTrack' + String(index).padStart(12, '0'),
+      title: 'Split recording ' + index,
+      album: { title: 'Shared album', spotifyId: 'splitAlbum'.padEnd(22, '0') },
+      artists: [credit],
+    }),
+  )
+  const middle = items[24]
+  if (!middle) throw new Error('Missing queue exception.')
+  const initial = await observePlaybackCatalog({
+    operation: 'playback-queue',
+    items,
+  })
+  const repeat = async (batch: PlaybackCatalogInput['items']) => {
+    statements = 0
+    try {
+      const result = await observePlaybackCatalog({
+        operation: 'playback-queue',
+        items: batch,
+      })
+      expect(statements).toBeLessThan(175)
+      expect(result.items.map((row) => row.spotifyId)).toEqual(
+        batch.map((row) => row.spotifyId),
+      )
+      return result
+    } finally {
+      statements = undefined
+    }
+  }
+
+  const url = 'splitLegacy'.padEnd(22, '0')
+  const owner = await seedParentAlbum('split-url-owner', url)
+  const legacy = items.map((item) =>
+    item === middle
+      ? { ...middle, album: { title: 'Legacy', spotifyId: url } }
+      : item,
+  )
+  const claimed = await repeat(legacy)
+  expect(claimed.items[24]?.album).toEqual({ id: owner, inLibrary: true })
+  expect(claimed.items.slice(23, 26)).toEqual(
+    (
+      await observePlaybackCatalog({
+        operation: 'playback-recovery',
+        items: legacy.slice(23, 26),
+      })
+    ).items,
+  )
+
+  const standalone = await repeat(
+    items.map((item) =>
+      item === middle
+        ? { kind: 'album', title: 'Legacy', spotifyId: url, artists: [] }
+        : item,
+    ),
+  )
+  expect(standalone.items[24]?.item).toEqual(claimed.items[24]?.album)
+  expect(standalone.items.slice(25)).toEqual(initial.items.slice(25))
+
+  const rejected = await seedParentTrack('split-rejected')
+  await fixture.insert(schema.providerReference).values({
+    id: 'split-rejection',
+    mediaItemId: rejected,
+    provider: 'spotify',
+    referenceType: 'spotify_track',
+    externalId: middle.spotifyId,
+    metadata: { rejected: true },
+  })
+  const updated = items.map((item) => ({ ...item, durationSec: 193 }))
+  expect(await repeat(updated)).toEqual(initial)
+  expect(await repeat(updated)).toEqual(initial)
+  const saved = await fixture
+    .select({ id: schema.libraryTrack.mediaItemId })
+    .from(schema.libraryTrack)
+    .where(
+      and(
+        eq(schema.libraryTrack.durationSec, 193),
+        inArray(
+          schema.libraryTrack.spotifyTrackId,
+          items.map((item) => item.spotifyId),
+        ),
+      ),
+    )
+  expect(new Set(saved.map((row) => row.id))).toEqual(
+    new Set(initial.items.map((row) => row.item.id)),
+  )
 })
 
 it('saves a full playback queue and an overlapping observation with one lock acquisition each', async () => {

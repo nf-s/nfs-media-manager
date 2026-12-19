@@ -29,16 +29,13 @@ const playbackWriters = {
   'playback-recovery': 'playback-recovery',
 } satisfies Record<PlaybackCatalogInput['operation'], CatalogLockWriter>
 
-async function observeQueue(
-  tx: Parameters<typeof observeCatalogMedia>[0],
-  entries: { track?: ReturnType<typeof spotifyTrackAndAlbumObservations> }[],
-) {
-  const tracks = entries.flatMap(({ track }) => (track ? [track] : []))
-  if (
-    tracks.length !== entries.length ||
-    tracks.some(({ album }) => album && !album.media.externalId)
-  )
-    return
+type Transaction = Parameters<typeof observeCatalogMedia>[0]
+type Track = ReturnType<typeof spotifyTrackAndAlbumObservations>
+type SavedTrack = Awaited<ReturnType<typeof observeSpotifyTrackAndAlbum>>
+type QueueAlbums = NonNullable<Awaited<ReturnType<typeof observeQueueAlbums>>>
+
+async function observeQueueAlbums(tx: Transaction, tracks: Track[]) {
+  if (tracks.some(({ album }) => album && !album.media.externalId)) return
   const parents = tracks.flatMap(({ album }) => (album ? [album] : []))
   // Playback resolves native identities only. A new reference can change
   // an ambiguous or URL-based match for a later row, so keep those ordered.
@@ -66,29 +63,92 @@ async function observeQueue(
   )
     return
   await observeResolvedCatalogBatch(tx, batch)
-  const albums = new Map(batch.map(({ media, id }) => [media.externalId, id]))
+  return new Map(batch.map(({ media, id }) => [media.externalId, id]))
+}
+
+async function observeTrack(
+  tx: Transaction,
+  track: Track,
+  savedAlbum?: string,
+) {
+  const result = await observeSpotifyTrackAndAlbum(tx, track, savedAlbum)
+  const { externalId, spotifyAlbumId } = track.recording.media
+  // An exact device track can supply a missing native parent reference.
+  if (spotifyAlbumId)
+    await tx
+      .update(libraryTrack)
+      .set({ spotifyAlbumId })
+      .where(
+        and(
+          eq(libraryTrack.mediaItemId, result.trackId),
+          eq(libraryTrack.spotifyTrackId, externalId),
+          isNull(libraryTrack.spotifyAlbumId),
+        ),
+      )
+  return result
+}
+
+async function observeQueue(
+  tx: Transaction,
+  tracks: Track[],
+  saved: Map<string, SavedTrack>,
+  savedAlbums?: QueueAlbums,
+): Promise<void> {
+  const [first] = tracks
+  if (!first) return
+  if (tracks.length === 1) {
+    saved.set(
+      first.recording.media.externalId,
+      await observeTrack(
+        tx,
+        first,
+        savedAlbums?.get(first.album?.media.externalId),
+      ),
+    )
+    return
+  }
+  const albums = savedAlbums ?? (await observeQueueAlbums(tx, tracks))
+  if (albums && (await observeQueueRecordings(tx, tracks, albums, saved)))
+    return
+
+  // Like playlist imports, resolve the second half after the first writes.
+  // A recording fallback must reuse the parents already written for this range.
+  const middle = Math.floor(tracks.length / 2)
+  await observeQueue(tx, tracks.slice(0, middle), saved, albums)
+  await observeQueue(tx, tracks.slice(middle), saved, albums)
+}
+
+async function observeQueueRecordings(
+  tx: Transaction,
+  tracks: Track[],
+  albums: QueueAlbums,
+  saved: Map<string, SavedTrack>,
+) {
   const recordings = tracks.map(({ recording, album }) => ({
     origin: recording.origin,
     media: { ...recording.media, albumId: albums.get(album?.media.externalId) },
   }))
   const ids = await tryObserveQueueRecordings(tx, recordings)
-  if (ids) {
-    const links = recordings.flatMap(
-      ({ media: { externalId, spotifyAlbumId } }) => {
-        const id = ids.get(externalId)
-        return id && spotifyAlbumId
-          ? [{ id, track: externalId, album: spotifyAlbumId }]
-          : []
-      },
-    )
-    if (links.length)
-      await tx.execute(sql`
+  if (!ids) return false
+  const links = []
+  for (const { media } of recordings) {
+    const trackId = ids.get(media.externalId)
+    if (!trackId) throw new Error('Missing saved queue recording.')
+    saved.set(media.externalId, { trackId, albumId: media.albumId })
+    if (media.spotifyAlbumId)
+      links.push({
+        id: trackId,
+        track: media.externalId,
+        album: media.spotifyAlbumId,
+      })
+  }
+  if (links.length)
+    await tx.execute(sql`
         update library_track t set spotify_album_id = p.album
         from jsonb_to_recordset(${JSON.stringify(links)}::jsonb) p(id text, track text, album text)
         where t.media_item_id = p.id and t.spotify_track_id = p.track and t.spotify_album_id is null
       `)
-  }
-  return { albums, ids }
+  return true
 }
 
 /** Store the public catalog item only. No player commands or listening events. */
@@ -152,10 +212,7 @@ export async function observePlaybackCatalog(
       writer:
         source === 'server' ? 'server-playback' : playbackWriters[operation],
     })
-    // Browser queues sort albums first. Save those in order before resolving
-    // the track batch, since a track may name one of the same releases.
-    const firstTrack = entries.findIndex(({ track }) => track)
-    let queue: Awaited<ReturnType<typeof observeQueue>>
+    const queue = new Map<string, SavedTrack>()
     const identities = []
     for (const [
       index,
@@ -184,29 +241,17 @@ export async function observePlaybackCatalog(
         continue
       }
 
-      if (
-        operation === 'playback-queue' &&
-        index === firstTrack &&
-        index + 1 < entries.length
-      )
-        queue = await observeQueue(tx, entries.slice(index))
-      const savedId = queue?.ids?.get(spotifyId)
-      const savedAlbum = queue?.albums.get(item.album?.spotifyId)
-      const { trackId, albumId } = savedId
-        ? { trackId: savedId, albumId: savedAlbum }
-        : await observeSpotifyTrackAndAlbum(tx, track, savedAlbum)
-      // An exact device track can supply a missing native parent reference.
-      if (!savedId && item.album?.spotifyId)
-        await tx
-          .update(libraryTrack)
-          .set({ spotifyAlbumId: item.album.spotifyId })
-          .where(
-            and(
-              eq(libraryTrack.mediaItemId, trackId),
-              eq(libraryTrack.spotifyTrackId, spotifyId),
-              isNull(libraryTrack.spotifyAlbumId),
-            ),
-          )
+      if (operation === 'playback-queue' && !queue.has(spotifyId)) {
+        // Standalone albums must be saved in place before the next track run.
+        const tracks = []
+        for (const entry of entries.slice(index)) {
+          if (!entry.track) break
+          tracks.push(entry.track)
+        }
+        await observeQueue(tx, tracks, queue)
+      }
+      const { trackId, albumId } =
+        queue.get(spotifyId) ?? (await observeTrack(tx, track))
       identities.push({
         kind,
         spotifyId,
