@@ -259,6 +259,11 @@ it.each(cases)(
   'applies folder chip modes, paging and count in $library',
   async ({ library, expected, extraTitle, extraId }) => {
     const folderId = `${library}-root`
+    const { readPlaylistFolderEvidence } =
+      await import('@/services/playlist-folder-members')
+    const evidence = await readPlaylistFolderEvidence(library, folderId)
+    expect(evidence.itemCount).toBe(expected.length)
+    expect(evidence.entryCount).toBe(library === 'tracks' ? 7 : expected.length)
     expect(await browse(library, [folder(folderId, 'required')])).toEqual({
       ids: expected,
       count: expected.length,
@@ -309,6 +314,18 @@ it('combines descendant membership, follows a saved folder reference, and respec
 it('counts playlist occurrences separately from distinct folder items', async () => {
   const { readPlaylistFolderEvidence } =
     await import('@/services/playlist-folder-members')
+  expect(await readPlaylistFolderEvidence('albums', 'tracks-root')).toEqual({
+    itemCount: 0,
+    entryCount: 0,
+    playlists: [],
+  })
+  expect(
+    await readPlaylistFolderEvidence('tracks', 'tracks-cycle'),
+  ).toMatchObject({
+    itemCount: 0,
+    entryCount: 0,
+    playlists: [{ playlistId: 'tracks-smart-cycle', itemCount: 0 }],
+  })
   const evidence = await readPlaylistFolderEvidence('tracks', 'tracks-root')
   expect(evidence.itemCount).toBe(5)
   expect(evidence.entryCount).toBe(7)
@@ -340,6 +357,44 @@ it('counts playlist occurrences separately from distinct folder items', async ()
       })
     ).count,
   ).toBe(4)
+})
+
+it('keeps origins separate and recounts saved occurrences after an alias edit', async () => {
+  const { readPlaylistFolderEvidence } =
+    await import('@/services/playlist-folder-members')
+  await pool.query(`
+    insert into playlist_folder (id, library, name) values ('aliases', 'tracks', 'Aliases');
+    insert into library_playlist (id, library, type, name) values ('shared', 'tracks', 'playlist', 'Local');
+    insert into playlist (id, name, kind, catalog_provider, added_to_library)
+      values ('shared', 'Imported', 'playlist', 'soundcharts', true);
+    insert into playlist_folder_member (library, folder_id, playlist_id, origin)
+      values ('tracks', 'aliases', 'shared', 'library'), ('tracks', 'aliases', 'shared', 'imported');
+    insert into catalog_media_alias (alias_id, media_item_id) values ('old-track', 'track-3');
+    insert into catalog_observation (id, target_kind, target_id, provider, operation,
+      subject_kind, subject_id, relationship_role, position, details) values
+      ('shared-list', 'playlist', 'shared', 'soundcharts', 'playlist-contents',
+        null, null, 'playlist_snapshot', null, '{"version":"shared","complete":true,"total":2}'),
+      ('shared-first', 'playlist-entry', 'shared-1', 'soundcharts', 'playlist-contents',
+        'playlist', 'shared', 'playlist_entry', 1, '{"version":"shared","trackId":"old-track"}'),
+      ('shared-second', 'playlist-entry', 'shared-2', 'soundcharts', 'playlist-contents',
+        'playlist', 'shared', 'playlist_entry', 2, '{"version":"shared","trackId":"track-3"}');
+  `)
+  for (const count of [1, 2]) {
+    if (count === 2)
+      await pool.query(
+        `update catalog_media_alias set media_item_id = 'track-5' where alias_id = 'old-track'`,
+      )
+    expect(await readPlaylistFolderEvidence('tracks', 'aliases')).toMatchObject(
+      {
+        itemCount: count,
+        entryCount: 2,
+        playlists: [
+          { origin: 'imported', itemCount: count },
+          { origin: 'library', itemCount: 0 },
+        ],
+      },
+    )
+  }
 })
 
 it('returns rank selections from folder results across media and subscription Browse', async () => {

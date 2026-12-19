@@ -154,16 +154,21 @@ export async function readPlaylistFolderEvidence(
   folderId: string,
 ) {
   const membership = await folderMembership(library, folderId, [])
+  // Aggregate the occurrences once. Only the whole-folder grouping has a
+  // null origin, even for an empty folder. Compare IDs bytewise while
+  // keeping the display order below in the library's normal collation.
   const { rows } = await db.execute(sql`${membership}, playlist_counts as (
-    select playlist_id, origin, count(distinct id)::int as count
-    from folder_items group by playlist_id, origin
+    select playlist_id collate "C" as playlist_id, origin collate "C" as origin,
+      count(distinct id collate "C")::int as count, count(*)::int as entries
+    from folder_items
+    group by grouping sets ((playlist_id collate "C", origin collate "C"), ())
   )
-  select (select count(distinct id)::int from folder_items) as "itemCount",
-    (select count(*)::int from folder_items) as "entryCount",
+  select totals.count as "itemCount", totals.entries as "entryCount",
     coalesce((select jsonb_agg(jsonb_build_object(
       'playlistId', p.id, 'origin', p.origin, 'name', p.name, 'type', p.type,
       'itemCount', coalesce(c.count, 0)) order by lower(p.name), p.name, p.id, p.origin)
       from folder_playlists p left join playlist_counts c on c.playlist_id = p.id
-        and c.origin = p.origin), '[]'::jsonb) as playlists`)
+        and c.origin = p.origin), '[]'::jsonb) as playlists
+  from playlist_counts totals where totals.origin is null`)
   return PlaylistFolderEvidenceSchema.parse(rows[0])
 }
