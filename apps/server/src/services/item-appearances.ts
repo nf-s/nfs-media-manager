@@ -36,7 +36,9 @@ import {
   publicPlaylistOnly,
 } from './playlist-members'
 import {
-  readPlaylistLookups,
+  PlacementStateSchema,
+  playlistLookupProgress,
+  trackPlacementState,
   type SharedPlacementPage,
 } from './soundcharts-placement-pages'
 
@@ -428,25 +430,34 @@ function libraryTrackCount(
   return null
 }
 
-const SubjectRowsSchema = z.array(z.object({ id: z.string() }))
-
 /** The item's current ID, or 404 when it is not an item of that kind. */
-async function resolveSubject(kind: AppearanceSubject, requestedId: string) {
-  if (kind === 'artist') return requireCreator(requestedId, 'artist')
+async function resolveSubject(
+  kind: AppearanceSubject,
+  requestedId: string,
+  firstPage: boolean,
+) {
+  if (kind === 'artist')
+    return {
+      id: await requireCreator(requestedId, 'artist'),
+      progress: undefined,
+    }
   const known =
     kind === 'track'
       ? sql`join library_track lt on lt.media_item_id = m.id`
       : sql``
-  const { rows } = await db.execute(sql`
+  const current = sql`
     select m.id from media_item m ${known}
     where m.media_type = ${kind} and m.id = coalesce(
       (select media_item_id from catalog_media_alias where alias_id = ${requestedId}),
       ${requestedId}::text
-    )`)
-  const [subject] = SubjectRowsSchema.parse(rows)
+    )`
+  const { rows } = await db.execute(
+    kind === 'track' ? trackPlacementState(current, firstPage) : current,
+  )
+  const [subject] = PlacementStateSchema.array().parse(rows)
   if (!subject)
     throw new ServerError({ statusCode: 404, message: notFound[kind] })
-  return subject.id
+  return { id: subject.id, progress: playlistLookupProgress(subject) }
 }
 
 /**
@@ -458,13 +469,13 @@ export async function listItemAppearances(
   requestedId: string,
   query: ItemAppearanceQuery,
 ): Promise<ItemAppearancePage> {
-  const id = await resolveSubject(kind, requestedId)
   // A recording's saved results can have been looked up on another edition.
   // Share only those exact provider pages, never its library memberships.
-  const progress =
-    kind === 'track'
-      ? await readPlaylistLookups(id, query.page === 1)
-      : undefined
+  const { id, progress } = await resolveSubject(
+    kind,
+    requestedId,
+    query.page === 1,
+  )
   const shared = progress?.shared ?? []
   const rows = await readAppearanceRows(kind, id, query, shared)
   const idsOf = (entity: ItemAppearance['entity']) =>

@@ -1,4 +1,4 @@
-import { sql } from 'drizzle-orm'
+import { sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import type { SoundchartsPlatform } from '@repo/schemas/soundcharts'
 import { db } from '@/lib/db'
@@ -112,13 +112,13 @@ export async function readSoundchartsRecordingId(
 }
 
 /** Resolve aliases and conflicting references once for the whole playlist. */
-async function recordingIds(reader: Reader, ids: readonly string[]) {
-  const result = await reader.execute(sql`
+export function soundchartsRecordingIds(ids: SQL) {
+  return sql`
     with addresses as (
-      select id, id as address from unnest(${sql.param(ids)}::text[]) id
+      select id, id as address from unnest(${ids}) id
       union all
       select media_item_id, alias_id from catalog_media_alias
-      where media_item_id = any(${sql.param(ids)}::text[])
+      where media_item_id = any(${ids})
     ), recordings as (
       select addresses.id, external_id,
         bool_and(coalesce(${titleArtistReference}, false)) as by_title
@@ -129,7 +129,13 @@ async function recordingIds(reader: Reader, ids: readonly string[]) {
     select id, coalesce(min(external_id) filter (where not by_title), min(external_id)) as recording
     from recordings group by id
     having count(*) filter (where not by_title) = 1 or count(*) = 1
-  `)
+  `
+}
+
+async function recordingIds(reader: Reader, ids: readonly string[]) {
+  const result = await reader.execute(
+    soundchartsRecordingIds(sql`${sql.param(ids)}::text[]`),
+  )
   const rows = z
     .array(z.object({ id: z.string(), recording: z.string() }))
     .parse(result.rows)

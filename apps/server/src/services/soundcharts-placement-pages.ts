@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, or, sql, type SQL } from 'drizzle-orm'
+import { and, or, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import type { PlaylistLookup } from '@repo/schemas/appearances'
 import {
@@ -11,7 +11,7 @@ import {
 } from '@repo/schemas/soundcharts'
 import { db } from '@/lib/db'
 import { scrapeJob } from '@/schemas/db'
-import { readSoundchartsRecordingId } from './soundcharts-recordings'
+import { soundchartsRecordingIds } from './soundcharts-recordings'
 
 const MarkerSchema = z.object({
   id: z.string(),
@@ -37,11 +37,8 @@ const placementOrder = soundchartsPlacementSortKey(
 )
 
 /** Marker order matches getSoundchartsPlacements, including saved empty pages. */
-export async function readPlacementPageMarkers(
-  identity: SQL,
-  platform?: SoundchartsPlatform,
-) {
-  const result = await db.execute(sql`
+function placementPageMarkers(identity: SQL, platform?: SoundchartsPlatform) {
+  return sql`
     select subject_id as id, details->>'recordingId' as recording,
       details->>'platform' as platform, details->>'version' as version,
       page as "offset", (details->>'nextOffset')::int as next,
@@ -52,7 +49,14 @@ export async function readPlacementPageMarkers(
       and details->>'platform' ${platform ? sql`= ${platform}` : sql`in ('spotify', 'apple-music')`}
       and (details->>'placementSort' = ${placementOrder} or details->>'placementSort' is null)
       and ${identity}
-    order by legacy, observed_at desc, job_id desc, catalog_observation.id desc`)
+    order by legacy, observed_at desc, job_id desc, catalog_observation.id desc`
+}
+
+export async function readPlacementPageMarkers(
+  identity: SQL,
+  platform: SoundchartsPlatform,
+) {
+  const result = await db.execute(placementPageMarkers(identity, platform))
   return MarkerSchema.array().parse(result.rows)
 }
 
@@ -87,49 +91,62 @@ export function connectedPlacementPages(
 export type SharedPlacementPage = { subject: string; version: string }
 
 export function placementJobIdentity(
-  itemId: string,
-  recordingId: string | null,
+  itemId: string | SQL,
+  recordingId: string | SQL | null,
 ) {
   const sameItem = sql`${scrapeJob.options}->>'itemId' = ${itemId}`
   return recordingId
     ? or(
         sql`${scrapeJob.options}->>'recordingId' = ${recordingId}`,
-        and(sql`${scrapeJob.options}->>'recordingId' is null`, sameItem),
+        and(
+          sql`(${scrapeJob.options}->>'recordingId' is null or ${recordingId}::text is null)`,
+          sameItem,
+        ),
       )
     : sameItem
 }
 
-async function activeLookups(itemId: string, recordingId: string | null) {
-  const jobs = await db
-    .select({ options: scrapeJob.options })
-    .from(scrapeJob)
-    .where(
-      and(
-        eq(scrapeJob.provider, 'soundcharts'),
-        inArray(scrapeJob.status, ['queued', 'running']),
-        sql`${scrapeJob.options}->>'task' = ${SOUNDCHARTS_PLACEMENTS_TASK}`,
-        sql`${scrapeJob.options}->>'placementSort' = ${placementOrder}`,
-        placementJobIdentity(itemId, recordingId),
-      ),
-    )
-    .orderBy(desc(scrapeJob.createdAt))
-  return jobs.map(({ options }) => {
-    const { platform, offset } = SoundchartsPlacementsQuerySchema.parse(options)
-    return { platform, offset }
-  })
+/** Include state in the same bounded read that resolves the canonical track.
+ * A library without placements needs no additional database requests. */
+export function trackPlacementState(subject: SQL, firstPage: boolean) {
+  const recording = sql`matched.recording`
+  const markers = placementPageMarkers(sql`(
+    (${recording} is not null and details->>'recordingId' = ${recording})
+    or (${recording} is null and media_item_id = track.id)
+  )`)
+  const jobs = sql`select jsonb_build_object('offset', options->'offset', 'platform', options->'platform')
+    from ${scrapeJob} where provider = 'soundcharts' and status in ('queued', 'running')
+      and options->>'task' = ${SOUNDCHARTS_PLACEMENTS_TASK}
+      and options->>'placementSort' = ${placementOrder}
+      and ${placementJobIdentity(sql`track.id`, recording)}
+    order by created_at desc`
+  return sql`with track as (${subject})
+    select track.id, array(select row_to_json(marker) from (${markers}) marker) as markers
+      ${firstPage ? sql`, array(${jobs}) as active` : sql``}
+    from track left join lateral (
+      select lower(recording) as recording from (
+        ${soundchartsRecordingIds(sql`array[track.id]::text[]`)}
+      ) reference where recording ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    ) matched on true`
 }
 
-/** The same recording/merged address that the placement endpoint reads. */
-export async function readPlaylistLookups(itemId: string, firstPage: boolean) {
-  const recordingId = await readSoundchartsRecordingId(db, itemId)
-  const [markers, active] = await Promise.all([
-    readPlacementPageMarkers(
-      recordingId
-        ? sql`details->>'recordingId' = ${recordingId}`
-        : sql`media_item_id = ${itemId}`,
-    ),
-    firstPage ? activeLookups(itemId, recordingId) : [],
-  ])
+export const PlacementStateSchema = z.object({
+  id: z.string(),
+  markers: MarkerSchema.array().optional(),
+  active: SoundchartsPlacementsQuerySchema.pick({
+    platform: true,
+    offset: true,
+  })
+    .array()
+    .default([]),
+})
+
+export function playlistLookupProgress({
+  id: itemId,
+  markers,
+  active,
+}: z.infer<typeof PlacementStateSchema>) {
+  if (!markers) return
   const byPlatform = new Map<SoundchartsPlatform, SavedPlacementPages>()
   for (const marker of markers) {
     const saved = byPlatform.get(marker.platform) ?? new Map<number, Marker>()
