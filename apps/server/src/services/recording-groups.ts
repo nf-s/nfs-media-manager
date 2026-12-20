@@ -553,6 +553,15 @@ const RecordingOrderReadSchema = z.object({
 const cleanOrder = sql`not exists (select 1 from recording_browse_order_dirty)`
 // Bump when the unfiltered membership or order changes, including tie-breaks.
 const orderBuilder = sql`current_user || ':v4'`
+// Embedded views cannot catch a missing relation inside the outer Browse
+// statement. Check access when discovering the views, and freshness at use.
+export const canReadRecordingOrder = sql`not exists (
+  select 1 from (values ('recording_browse_order_state'), ('recording_browse_order_dirty'),
+    ('recording_browse_order'), ('recording_browse_order_member')) required(relation)
+  where has_table_privilege(to_regclass(relation), 'SELECT') is not true
+)`
+export const currentRecordingOrder = sql`select total_count from recording_browse_order_state
+  where singleton and builder = ${orderBuilder} and ${cleanOrder}`
 const staleOrder = sql`(recording_browse_order_state.total_count is null
   or recording_browse_order_state.builder <> ${orderBuilder}
   or not (${cleanOrder}))`
@@ -570,10 +579,8 @@ export async function readRecordingBrowseOrder(rows?: SQL, count?: SQL) {
     : sql`'[]'::jsonb`
   try {
     const result = await db.execute(sql`
-      with current_order as (
-        select total_count from recording_browse_order_state
-        where singleton and builder = ${orderBuilder} and ${cleanOrder}
-      ) select (select total_count from current_order) as total_count,
+      with current_order as (${currentRecordingOrder})
+      select (select total_count from current_order) as total_count,
         case when (select total_count from current_order) is not null
           then ${count ? sql`(${count})` : sql`null::int`} end as filtered_count,
         not exists (

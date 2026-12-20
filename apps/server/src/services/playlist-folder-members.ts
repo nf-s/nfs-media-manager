@@ -13,11 +13,16 @@ import { entryItem, listedEntry } from './library-playlist-entries'
 import { parseLibraryPlaylistView } from './library-playlist-selection'
 import { listedImportedPlaylist } from './playlist-directory'
 import { publicPlaylistBrowseMembers } from './public-playlist-browse'
+import { canReadRecordingOrder } from './recording-groups'
 import { querySubscriptionPlaylistViewItems } from './subscription-library'
 import { importedPlaylistBrowseMembers } from './tracks'
 
 const SmartRowsSchema = z.array(
-  z.object({ id: z.string(), view: LibraryPlaylistViewSchema }),
+  z.object({
+    id: z.string(),
+    view: LibraryPlaylistViewSchema,
+    readableOrder: z.boolean(),
+  }),
 )
 
 /** Read descendant folders within a single library, including the folder itself. */
@@ -56,9 +61,10 @@ async function smartFolderItems(
   path: readonly string[],
 ) {
   const { rows } = await db.execute(sql`${tree}
-    select p.id, p.view ${libraryAssignments(library)} where p.type = 'smart'`)
+    select p.id, p.view, ${library === 'tracks' ? canReadRecordingOrder : sql`false`} as "readableOrder"
+    ${libraryAssignments(library)} where p.type = 'smart'`)
   const branches: SQL[] = []
-  for (const { id, view } of SmartRowsSchema.parse(rows)) {
+  for (const { id, view, readableOrder } of SmartRowsSchema.parse(rows)) {
     const parsed = parseLibraryPlaylistView(library, view)
     let members: SQL
     switch (parsed.library) {
@@ -74,6 +80,7 @@ async function smartFolderItems(
           'track',
           parsed.query,
           path,
+          readableOrder,
         )
         break
       case 'films':

@@ -122,6 +122,7 @@ import {
   verifiedTrackNumberIds,
 } from './track-facts'
 import {
+  currentRecordingOrder,
   readRecordingBrowseOrder,
   recordingBrowseOrderRows,
   recordingCount,
@@ -1534,13 +1535,24 @@ function groupedTrackBrowse(
     )
   }
   const listeningSort = listening?.sort
-  function shownItems() {
+  function shownItems(readableOrder = false) {
     const limit = query.limitResults
-    if (limit === undefined)
-      return sql`${grouped} select g.id from recording_stats g
-        ${groupListening} ${groupPredicate}`
-    return sql`${grouped} select g.id ${groupRows(limit)}
-      order by ${ordering(rowSort)} limit ${limit}`
+    const items =
+      limit === undefined
+        ? sql`select g.id from recording_stats g ${groupListening} ${groupPredicate}`
+        : sql`select g.id ${groupRows(limit)}
+            order by ${ordering(rowSort)} limit ${limit}`
+    if (!readableOrder || !useStoredScope) return sql`${grouped} ${items}`
+
+    // A folder embeds this view in a larger statement. Check freshness in
+    // that same snapshot and keep the listening test and result cap live.
+    // Keep the published scan separate so a broad presence rule doesn't
+    // look up each played recording again through the primary key.
+    return sql`with current_order as (${currentRecordingOrder})
+      select id from (${storedMemberships}, recording_stats as (select * from ${storedGroups} g offset 0)
+        ${items}) published where (select total_count from current_order) is not null
+      union all
+      select id from (${grouped} ${items}) live where (select total_count from current_order) is null`
   }
 
   return {
@@ -2885,11 +2897,12 @@ export async function queryBrowsePlaylistViewItems(
   mediaType: MediaType,
   query: BrowseQuery,
   folderPath: readonly string[],
+  readableOrder = false,
 ): Promise<SQL> {
   const ratings = ratingsRequest(mediaType, query)
   if (ratings) return ratingsBrowseMembership(ratings, folderPath)
   const browse = await browseQueries(mediaType, query, { folderPath })
-  return sql`select shown_items.id from (${browse.shownItems()}) shown_items`
+  return sql`select shown_items.id from (${browse.shownItems(readableOrder)}) shown_items`
 }
 
 /** The IDs at arbitrary positions of a browse query's order, in one read. */
