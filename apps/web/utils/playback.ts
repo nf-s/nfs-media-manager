@@ -160,6 +160,8 @@ export type PlaybackSession = {
   index: number
   /** Last index queued ahead of the Spotify playback context, if any remain. */
   queuedThrough?: number
+  /** Position in sent of a Sonos addition awaiting confirmation. */
+  pendingRoomIndex?: number
   /** The track the device was on when another item's start was requested. */
   replacedUri?: string | null
   /**

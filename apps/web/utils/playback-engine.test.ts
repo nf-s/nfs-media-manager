@@ -3398,6 +3398,65 @@ test('a skip waits for a queue change on its way to the Sonos room', async () =>
   setup.engine.dispose()
 })
 
+for (const paused of [false, true]) {
+  test(
+    paused
+      ? 'a later pause cancels a Next waiting on an unconfirmed room addition'
+      : 'Next during a failed Sonos insertion plays the requested song and keeps its source',
+    async () => {
+      const sonos = fakeSonos()
+      const setup = await sourceOnRoom(sonos)
+      const load = sonos.api.load
+      let rejectLoad: (error: Error) => void = () => undefined
+      sonos.api.load = async () =>
+        new Promise<void>((_, reject) => {
+          rejectLoad = reject
+        })
+      try {
+        setup.engine.enqueue(track)
+        await advance(3_000)
+        setup.engine.next()
+        assert.equal(setup.engine.getState().current, track)
+        assert.equal(setup.engine.saved()?.current?.uri, sourceTrack(0).uri)
+        const loaded = sonos.loads.length
+        if (paused) setup.engine.toggle()
+        sonos.api.load = load
+        rejectLoad(new TypeError('Response unavailable'))
+        await settle()
+        if (paused) {
+          assert.deepEqual(sonos.commands, [`${kitchen.id} pause`])
+          assert.equal(sonos.loads.length, loaded)
+          assert.equal(setup.engine.getState().snapshot?.paused, true)
+          sonos.room.state = roomState(sourceTrack(0).uri, {
+            state: 'paused',
+            positionMs: 6000,
+            hasNext: true,
+          })
+          await advance(32_000)
+          assert.equal(setup.engine.getState().queue[0]?.item.uri, track.uri)
+          assert.equal(setup.engine.getState().current?.uri, sourceTrack(0).uri)
+          assert.equal(sonos.loads.length, loaded)
+          return
+        }
+        assert.deepEqual(sonos.commands, [])
+        assert.equal(
+          sonos.loads.filter(
+            (entry) => entry === `${kitchen.id} replace ${track.uri} play`,
+          ).length,
+          1,
+        )
+        assert.equal(setup.engine.getState().current, track)
+        assert.equal(
+          setup.engine.getState().upcoming[0]?.item.uri,
+          sourceTrack(1).uri,
+        )
+      } finally {
+        setup.engine.dispose()
+      }
+    },
+  )
+}
+
 test('a Sonos room that moves on by itself is followed without another start', async () => {
   const sonos = fakeSonos()
   const setup = await sourceOnRoom(sonos)
@@ -3849,10 +3908,127 @@ test('a restricted device match begun before demotion cannot replace shared cont
   setup.engine.dispose()
 })
 
+test('lost Sonos replies do not put two songs into the room queue twice', async () => {
+  const sonos = fakeSonos()
+  const setup = await sourceOnRoom(sonos)
+  const load = sonos.api.load
+  const accepted: string[] = []
+  const loseReply = new Set([sourceTrack(11).uri, sourceTrack(12).uri])
+  sonos.api.load = async (group, input) => {
+    await load(group, input)
+    accepted.push(...input.uris)
+    if (input.uris.some((uri) => loseReply.delete(uri)))
+      throw new TypeError('Response unavailable')
+  }
+  try {
+    setup.page.visible = false
+    for (const index of [1, 2, 11, 12]) {
+      sonos.room.state = roomState(sourceTrack(index).uri, { hasNext: true })
+      await advance(32_000)
+      assert.equal(setup.engine.getState().current?.uri, sourceTrack(index).uri)
+      if (index === 1)
+        assert.match(
+          setup.engine.getState().failure?.message ?? '',
+          /Sonos.*Track 11/,
+        )
+    }
+    assert.deepEqual(
+      accepted,
+      Array.from({ length: 12 }, (_, index) => sourceTrack(index + 11).uri),
+    )
+    assert.equal(
+      setup.engine.getState().upcoming[0]?.item.uri,
+      sourceTrack(13).uri,
+    )
+    assert.equal(setup.engine.getState().failure, null)
+    assert.deepEqual(sonos.commands, [])
+  } finally {
+    setup.engine.dispose()
+  }
+})
+
+test('a missing Sonos append stays due until Next, without sending later songs past it', async () => {
+  const sonos = fakeSonos()
+  const setup = await sourceOnRoom(sonos)
+  try {
+    const loaded = sonos.loads.length
+    sonos.loadFailures.push(new TypeError('Offline'))
+    sonos.room.state = roomState(sourceTrack(1).uri, { hasNext: true })
+    await advance(32_000)
+    sonos.room.state = roomState(sourceTrack(10).uri, { hasNext: false })
+    await advance(32_000)
+    assert.equal(sonos.loads.length, loaded + 1)
+    assert.equal(
+      setup.engine.getState().upcoming[0]?.item.uri,
+      sourceTrack(11).uri,
+    )
+    setup.engine.next()
+    await settle()
+    assert.deepEqual(sonos.commands, [])
+    assert.equal(
+      sonos.loads[loaded + 1],
+      `${kitchen.id} replace ${sourceTrack(11).uri} play`,
+    )
+    assert.equal(setup.engine.getState().current?.uri, sourceTrack(11).uri)
+  } finally {
+    setup.engine.dispose()
+  }
+})
+
+test('a missing addition stays first in line when the Sonos queue runs out', async () => {
+  const sonos = fakeSonos()
+  const setup = await sourceOnRoom(sonos)
+  try {
+    sonos.loadFailures.push(new TypeError('Offline'))
+    sonos.room.state = roomState(sourceTrack(1).uri, { hasNext: true })
+    await advance(16_000)
+    sonos.room.state = roomState(sourceTrack(10).uri, { positionMs: 198_000 })
+    await advance(16_000)
+    sonos.room.state = roomState(sourceTrack(0).uri, { state: 'idle' })
+    await advance(16_000)
+    assert.equal(setup.engine.getState().current?.uri, sourceTrack(11).uri)
+    assert.deepEqual(
+      sonos.loads.filter((load) => load.includes(' replace ')).slice(1),
+      [`${kitchen.id} replace ${sourceTrack(11).uri} play`],
+    )
+  } finally {
+    setup.engine.dispose()
+  }
+})
+
+test('Sonos follows a manual insertion with a lost reply once and then returns to the source', async () => {
+  const sonos = fakeSonos()
+  const setup = await sourceOnRoom(sonos)
+  try {
+    const loaded = sonos.loads.length
+    sonos.loadFailures.push(new TypeError('Response unavailable'))
+    setup.engine.enqueue(track)
+    await advance(32_000)
+    assert.deepEqual(sonos.loads.slice(loaded), [
+      `${kitchen.id} next ${track.uri} play`,
+    ])
+    sonos.room.state = roomState(track.uri, { hasNext: true })
+    await advance(16_000)
+    assert.equal(setup.engine.getState().current?.uri, track.uri)
+    assert.deepEqual(setup.engine.getState().queue, [])
+    assert.equal(
+      setup.engine.getState().upcoming[0]?.item.uri,
+      sourceTrack(1).uri,
+    )
+    assert.equal(sonos.loads.length, loaded + 1)
+  } finally {
+    setup.engine.dispose()
+  }
+})
+
 test('a change Sonos refuses is reported and the room keeps playing what it has', async () => {
   const sonos = fakeSonos()
   const setup = await sourceOnRoom(sonos)
-  sonos.loadFailures.push(new Error('refused'))
+  const load = sonos.api.load
+  sonos.api.load = async (group, input) => {
+    await load(group, input)
+    throw { statusCode: 403, message: 'Playback lease expired' }
+  }
   setup.engine.enqueue(track)
   await advance(3_000)
   assert.ok(setup.engine.getState().failure)
@@ -3860,6 +4036,9 @@ test('a change Sonos refuses is reported and the room keeps playing what it has'
   await advance(6_000)
   // It is not sent again at once.
   assert.equal(sonos.loads.length, attempts)
+  sonos.api.load = load
+  await advance(16_000)
+  assert.equal(sonos.loads.length, attempts + 1)
   assert.equal(setup.engine.getState().current?.uri, sourceTrack(0).uri)
   setup.engine.dispose()
 })
@@ -4977,6 +5156,70 @@ async function reopen(
   await advance(1_000)
   return again
 }
+
+test('reopening before an unconfirmed Sonos addition does not send it again or skip over it', async () => {
+  const sessions = fakeSessions()
+  const sonos = fakeSonos()
+  await roomSessionLeftPlaying(sessions, sonos)
+  sonos.loadFailures.push(new TypeError('Response unavailable'))
+  sonos.room.state = roomState(sourceTrack(1).uri, { hasNext: true })
+  const first = await reopen(sessions, sonos)
+  first.sync.close()
+  first.close()
+  sessions.record.state = transferred(sessions.record.state)
+  const loaded = sonos.loads.length
+  assert.equal(
+    sonos.loads.at(-1),
+    `${kitchen.id} append ${sourceTrack(11).uri} play`,
+  )
+  clock += 10 * 60_000
+  sonos.room.state = roomState(sourceTrack(4).uri, { hasNext: true })
+  const again = await reopen(sessions, sonos)
+  try {
+    await advance(32_000)
+    assert.equal(sonos.loads.length, loaded)
+    assert.match(
+      again.sync.getState().failure?.message ?? '',
+      /Sonos.*Track 11/,
+    )
+    clock += 20 * 60_000
+    sonos.room.state = roomState(sourceTrack(11).uri)
+    await advance(16_000)
+    assert.equal(again.sync.getState().failure, null)
+    assert.equal(again.sync.getState().current?.uri, sourceTrack(11).uri)
+    assert.equal(
+      sonos.loads[loaded],
+      `${kitchen.id} append ${sourceTrack(12).uri} play`,
+    )
+    assert.deepEqual(sonos.commands, [])
+  } finally {
+    again.close()
+  }
+})
+
+test('reopening a finished room queue keeps an unconfirmed song due', async () => {
+  const sessions = fakeSessions()
+  const sonos = fakeSonos()
+  await roomSessionLeftPlaying(sessions, sonos)
+  sonos.loadFailures.push(new TypeError('Offline'))
+  sonos.room.state = roomState(sourceTrack(1).uri, { hasNext: true })
+  const first = await reopen(sessions, sonos)
+  first.sync.close()
+  first.close()
+  clock += 60 * 60_000
+  sonos.room.state = roomState(sourceTrack(0).uri, { state: 'paused' })
+  const again = await reopen(sessions, sonos)
+  try {
+    assert.equal(again.sync.getState().rejoin?.status, 'ended')
+    assert.equal(
+      again.sync.getState().upcoming[0]?.item.uri,
+      sourceTrack(11).uri,
+    )
+    assert.deepEqual(sonos.commands, [])
+  } finally {
+    again.close()
+  }
+})
 
 test('a Sonos room that played on with every page closed is rejoined where it is', async () => {
   const sessions = fakeSessions()

@@ -20,6 +20,16 @@ const ServerFailureSchema = z.object({
   statusCode: z.number(),
   message: z.string().min(1),
 })
+
+/** The API rejected the request before sending it to the room. A 422 can
+ * also mean the server lost its connection to Sonos after dispatch. */
+export function roomLoadRejected(error: unknown) {
+  const failure = ServerFailureSchema.safeParse(error)
+  return (
+    failure.success && [401, 403, 409, 429].includes(failure.data.statusCode)
+  )
+}
+
 const sdkMessages: Record<string, string> = {
   initialization_error:
     'This browser cannot play Spotify audio. Choose another device.',

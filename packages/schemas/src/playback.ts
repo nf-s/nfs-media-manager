@@ -344,6 +344,8 @@ export const SavedPlaybackSchema = z.object({
       pendingSent: z.array(PlayableItemSchema).min(1).max(200).optional(),
       /** The native queue's last index in pendingSent. */
       pendingQueuedThrough: z.number().int().nonnegative().optional(),
+      /** Position in sent of a Sonos addition awaiting confirmation. */
+      pendingRoomIndex: z.number().int().nonnegative().max(199).optional(),
     })
     .nullable(),
   /** What the device was playing at the save, with its position then. */

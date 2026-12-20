@@ -29,6 +29,7 @@ import {
 } from './playback'
 import {
   playbackFailure,
+  roomLoadRejected,
   SdkFailure,
   type PlaybackFailure,
 } from './playback-failure'
@@ -638,6 +639,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
   let roomRun = 0
   let roomPolls = 0
   let roomRetryAt = 0
+  let roomAdditionFailure: PlaybackFailure | null = null
   /** Sonos commands sent and not yet answered. */
   let sonosPending = 0
   /** Changes with each Sonos command sent or answered; a report read across one may predate it. */
@@ -885,7 +887,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
     missing += 1
   }
 
-  function fail(error: unknown) {
+  function fail(error: unknown, failure = playbackFailure(error)) {
     const sdkReasons: Record<string, PlaybackEvent['reason']> = {
       initialization_error: 'initialization-error',
       authentication_error: 'authentication-error',
@@ -904,7 +906,6 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
           : 'command-failed',
       ...(error instanceof PlaybackApiError && { status: error.status }),
     })
-    const failure = playbackFailure(error)
     if (failure.status === 'expired') {
       if (!connectRun) detach()
       stop()
@@ -1834,6 +1835,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
       target.kind !== 'room' ||
       !active ||
       active.item.kind !== 'track' ||
+      active.pendingRoomIndex !== undefined ||
       roomBusy > 0 ||
       now() < roomRetryAt ||
       rejoining === run
@@ -1844,45 +1846,97 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
     const head = plan[0]
     const agrees = tail.every((item, at) => plan[at]?.uri === item.uri)
     let mode: 'append' | 'next' = 'append'
-    const added: PlayableItem[] = []
+    let added: PlayableItem | undefined
     if (agrees) {
       const following = plan[tail.length]
       const queued = active.sent
         .slice(active.index)
         .some((item) => item.uri === following?.uri)
-      if (following && !queued && tail.length < ROOM_AHEAD)
-        added.push(following)
+      if (following && !queued && tail.length < ROOM_AHEAD) added = following
     } else if (head && tail[0]?.uri !== head.uri) {
       mode = 'next'
-      added.push(head)
+      added = head
     }
-    if (!added.length) return
+    if (!added) return
     const generation = roomRun
     const sent = [...active.sent]
-    if (mode === 'append') sent.push(...added)
-    else sent.splice(active.index + 1, 0, ...added)
-    // The queue is recorded before Sonos confirms, so a group that moves on
-    // meanwhile is still followed.
-    session = { ...active, sent }
+    // Record the possible addition before sending. Sonos may play it even
+    // when the phone sleeps before the reply arrives.
+    const index = mode === 'append' ? active.sent.length : active.index + 1
+    sent.splice(index, 0, added)
+    session = { ...active, sent, pendingRoomIndex: index }
     roomSend(target.room, {
       mode,
-      uris: added.map((item) => item.uri),
+      uris: [added.uri],
       play: latest ? !latest.paused : true,
     }).then(
       () => {
-        if (generation === roomRun) maintainRoom()
+        if (generation !== roomRun || disposed) return
+        if (session?.sent === sent)
+          session = { ...session, pendingRoomIndex: undefined }
+        maintainRoom()
       },
       (error: unknown) => {
-        if (generation !== roomRun || disposed) return
-        roomRetryAt = now() + ROOM_RETRY_MS
-        if (session)
+        if (
+          generation !== roomRun ||
+          disposed ||
+          session?.sent !== sent ||
+          session.pendingRoomIndex !== index
+        )
+          return
+        // An unanswered write may have succeeded. Don't send it twice or
+        // append past a track that may be missing from the room.
+        if (session.index < index && roomLoadRejected(error)) {
+          roomRetryAt = now() + ROOM_RETRY_MS
           session = {
             ...session,
-            sent: session.sent.filter((item) => !added.includes(item)),
+            sent: active.sent,
+            pendingRoomIndex: undefined,
           }
-        fail(error)
+          fail(error)
+          return
+        }
+        roomAdditionFailure = unconfirmedRoomAddition(added)
+        fail(error, roomAdditionFailure)
       },
     )
+  }
+
+  function unconfirmedRoomAddition(item: PlayableItem): PlaybackFailure {
+    return {
+      status: 'error',
+      message: `Sonos hasn’t confirmed adding “${item.title}”. The player will wait before adding more songs.`,
+    }
+  }
+
+  /** Only confirmed additions can count as played in a gap between reads. */
+  function confirmedRoomQueue(active: PlaybackSession): PlaybackSession {
+    const index = active.pendingRoomIndex
+    if (index === undefined) return active
+    return {
+      ...active,
+      pendingRoomIndex: undefined,
+      sent: active.sent.filter((_, at) => at !== index),
+    }
+  }
+
+  /** An earlier track cannot tell us whether an append reached the room. */
+  function reconcileRoomAddition(snapshot: PlaybackSnapshot | null) {
+    const active = session
+    const index = active?.pendingRoomIndex
+    if (!active || index === undefined || !snapshot?.trackUri) return
+    const reached = active.sent.findIndex(
+      (item, at) => at >= active.index && item.uri === snapshot.trackUri,
+    )
+    if (reached < index) return
+    // An insert that never arrived must not count as a played queue item.
+    session =
+      reached === index
+        ? { ...active, pendingRoomIndex: undefined }
+        : confirmedRoomQueue(active)
+    if (roomAdditionFailure && state.failure === roomAdditionFailure)
+      set({ failure: null })
+    roomAdditionFailure = null
   }
 
   function sendRemote(command: () => Promise<void>) {
@@ -2690,11 +2744,43 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
     const sonos = options.sonos
     if (!sonos || !holdsSonosLease()) return Promise.resolve()
     const lease = sonosLease
+    const generation = roomRun
+    const paused = latest?.paused
+    const waiting =
+      after &&
+      command.action === 'next' &&
+      session &&
+      session.pendingRoomIndex === session.index + 1
+        ? session.sent[session.index + 1]
+        : undefined
     sonosPending += 1
     sonosEpoch += 1
     const send = () => {
-      if (holdsSonosLease(lease)) return sonos.command(groupId, command)
-      return Promise.resolve()
+      if (!holdsSonosLease(lease) || generation !== roomRun)
+        return Promise.resolve()
+      if (waiting) {
+        if (!session || !latest || roomExpected?.uri !== waiting.uri)
+          return Promise.resolve()
+        const confirmed =
+          session.pendingRoomIndex !== session.index + 1 &&
+          session.sent[session.index + 1] === waiting
+        if (
+          (latest.paused && (!paused || !confirmed)) ||
+          now() >= roomExpected.until
+        ) {
+          roomExpected = null
+          set({ current: session.item, snapshot: latest })
+          return Promise.resolve()
+        }
+        // A skip after an unsuccessful insert could play the old successor.
+        // Use the same explicit start as Next after a lost reply.
+        if (!confirmed) {
+          startNext()
+          return Promise.resolve()
+        }
+        expectRoomTrack(waiting, 0, latest.paused)
+      }
+      return sonos.command(groupId, command)
     }
     const sent = after ? after.then(send) : send()
     const answered = () => {
@@ -2730,29 +2816,32 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
     item: PlayableItem,
     positionMs: number,
     paused: boolean,
+    preview = false,
   ) {
     const at = now()
     roomExpected = { uri: item.uri, until: at + ROOM_EXPECT_MS }
-    observe(
-      roomTrack({
-        trackUri: item.uri,
-        linkedFromUri: null,
-        trackName: '',
-        artists: '',
-        albumName: '',
-        albumUri: null,
-        artistLinks: [],
-        artworkUrl: null,
-        durationMs: 0,
-        positionMs,
-        paused,
-        contextUri: null,
-        hasNext: null,
-        trackNumber: null,
-        discNumber: null,
-        at,
-      }),
-    )
+    const expected = roomTrack({
+      trackUri: item.uri,
+      linkedFromUri: null,
+      trackName: '',
+      artists: '',
+      albumName: '',
+      albumUri: null,
+      artistLinks: [],
+      artworkUrl: null,
+      durationMs: 0,
+      positionMs,
+      paused,
+      contextUri: null,
+      hasNext: null,
+      trackNumber: null,
+      discNumber: null,
+      at,
+    })
+    // While Next waits for an insert, show the selection without taking it
+    // out of the queue. A pause can still cancel the skip.
+    if (preview) set({ current: item, snapshot: expected })
+    else observe(expected)
   }
 
   /** Reads Spotify's details of a track a Sonos group plays, once. */
@@ -3118,6 +3207,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
     }
     missing = 0
     const shown = roomTrack(snapshot)
+    reconcileRoomAddition(shown)
     observe(shown, target)
     heardRoom(shown)
     maintainRoom()
@@ -3765,7 +3855,9 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
       savedAt: at,
       queue: state.queue,
       sequence,
-      current: state.current,
+      // Next can preview an insertion that has not reached the room yet.
+      current:
+        active?.pendingRoomIndex !== undefined ? active.item : state.current,
       currentFromSource,
       session: active
         ? {
@@ -3773,6 +3865,10 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
             albumKey: active.albumKey,
             sent,
             index,
+            ...(active.pendingRoomIndex !== undefined &&
+              active.pendingRoomIndex > active.index && {
+                pendingRoomIndex: active.pendingRoomIndex - from,
+              }),
             anchorUri: active.anchorUri,
             ...(active.verifiedRecordingUri
               ? { verifiedRecordingUri: active.verifiedRecordingUri }
@@ -4021,6 +4117,13 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
       heard = after.trackUri
       heardFor = session?.sent[session.index]?.uri ?? null
       set({ active: true, snapshot: latest, starting: false })
+      if (room && check?.announce && active.pendingRoomIndex !== undefined) {
+        const addition = active.sent[active.pendingRoomIndex]
+        if (addition) {
+          roomAdditionFailure = unconfirmedRoomAddition(addition)
+          set({ failure: roomAdditionFailure })
+        }
+      }
       report('rejoined')
       findSonos()
       maintainRoom()
@@ -4067,8 +4170,9 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
       !pending
     ) {
       // The device played all it was given, so the queue goes on after it.
-      if (room) heardToEnd(active)
-      pass(active, active.sent.length)
+      const finished = room ? confirmedRoomQueue(active) : active
+      if (room) heardToEnd(finished)
+      pass(finished, finished.sent.length)
       currentFromSource = false
       set({ current: null, snapshot: null, starting: false })
       report('ended')
@@ -4174,6 +4278,13 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
           albumKey: storedSession.albumKey,
           sent: storedSession.sent,
           index: storedSession.index,
+          pendingRoomIndex:
+            restoringRoom &&
+            storedSession.pendingRoomIndex !== undefined &&
+            storedSession.pendingRoomIndex > storedSession.index &&
+            storedSession.pendingRoomIndex < storedSession.sent.length
+              ? storedSession.pendingRoomIndex
+              : undefined,
           anchorUri: storedSession.anchorUri,
           verifiedRecordingUri: storedSession.verifiedRecordingUri,
           queuedThrough: remainingQueuedThrough(
@@ -4270,6 +4381,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
         if (reported?.volume !== undefined) set({ volume: reported.volume })
         const snapshot = reported ? roomSnapshot(reported, now()) : null
         found = snapshot ? roomTrack(snapshot) : null
+        reconcileRoomAddition(found)
         idle = reported?.state === 'idle'
       } else {
         const remote = await api.state()
@@ -4793,7 +4905,13 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
           ? session.sent[session.index + 1]
           : undefined
       const due = state.queue[0]?.item ?? source?.upcoming[0]?.item
-      const inStep = queued !== undefined && queued.uri === due?.uri
+      const pendingNext =
+        session?.pendingRoomIndex !== undefined &&
+        session.pendingRoomIndex === session.index + 1
+      const inStep =
+        queued !== undefined &&
+        queued.uri === due?.uri &&
+        (!pendingNext || roomBusy > 0)
       const skip = (group: string, after?: Promise<unknown>) => {
         skippedAt = now()
         set({ failure: null })
@@ -4822,7 +4940,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
         // A queue change on its way to the group goes first, so the track
         // is there to skip to.
         skip(groupId(target), roomBusy > 0 ? roomWork : undefined)
-        if (inStep && queued) expectRoomTrack(queued, 0, paused)
+        if (inStep && queued) expectRoomTrack(queued, 0, paused, pendingNext)
         return
       }
       const skipNative =
