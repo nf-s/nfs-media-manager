@@ -1,6 +1,13 @@
 'use client'
 
-import { Fragment, useId, useState, type ReactNode } from 'react'
+import {
+  Fragment,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import Link from 'next/link'
 import { Folder, FolderPlus, ListMusic, Plus } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -154,15 +161,10 @@ export function playlistFolderHref(library: Library, id: string) {
   return `${libraryBrowsePaths[library]}?${params}`
 }
 
-export function usePlaylistFolderEvidence(
-  library: Library,
-  id: string,
-  enabled = true,
-) {
+export function usePlaylistFolderEvidence(library: Library, id: string) {
   const { apiBaseUrl } = useConfig()
   return useQuery({
     queryKey: [...libraryPlaylistsKey, 'folder-evidence', library, id],
-    enabled,
     queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
@@ -173,29 +175,52 @@ export function usePlaylistFolderEvidence(
     staleTime: 30000,
   })
 }
-export function PlaylistFolderCount({
-  library,
-  folderId,
-}: {
+
+type FolderCountProps = {
   library: Library
   folderId: string
-}) {
+}
+
+function FolderCountLabel({ library, folderId }: FolderCountProps) {
   const evidence = usePlaylistFolderEvidence(library, folderId)
+  if (evidence.data) return libraryItemCount(library, evidence.data.itemCount)
+  return evidence.isError ? 'Browse' : '…'
+}
+
+export function PlaylistFolderCount({ library, folderId }: FolderCountProps) {
+  // The directory renders extra rows for scrolling. Search also keeps
+  // collapsed branches mounted. Unmount the reader outside the viewport
+  // so an in-flight refresh can't overwrite a later invalidation.
+  const link = useRef<HTMLAnchorElement>(null)
+  const [visible, setVisible] = useState(false)
+  useEffect(() => {
+    const element = link.current
+    if (!element || typeof IntersectionObserver !== 'function') {
+      setVisible(true)
+      return
+    }
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) setVisible(entry.isIntersecting)
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
   const tree = usePlaylistFolders(library)
   const label = `Browse ${libraryPlaylistNouns[library].other} in ${playlistFolderPath(tree.data, folderId)}`
   return (
     <Button size="xs" asChild>
       <Link
+        ref={link}
         prefetch={false}
         title={label}
         aria-label={label}
         href={playlistFolderHref(library, folderId)}
       >
-        {evidence.data
-          ? libraryItemCount(library, evidence.data.itemCount)
-          : evidence.isError
-            ? 'Browse'
-            : '…'}
+        {visible ? (
+          <FolderCountLabel library={library} folderId={folderId} />
+        ) : (
+          '…'
+        )}
       </Link>
     </Button>
   )

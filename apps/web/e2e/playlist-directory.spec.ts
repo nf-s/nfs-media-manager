@@ -43,6 +43,56 @@ test('playlist rows appear while the exact count is still loading', async ({
   }
 })
 
+test('folder counts wait for their links to scroll into view', async ({
+  page,
+}) => {
+  const folders = Array.from({ length: 48 }, (_, index) => ({
+    id: 'folder' + index,
+    name: 'Folder ' + String(index).padStart(2, '0'),
+    library: 'tracks',
+    parentId: null,
+    updatedAt: '2026-10-01T00:00:00.000Z',
+  }))
+  const reads = new Set<string>()
+  await page.route('**/api/v1/library-playlists/folders?*', (route) =>
+    route.fulfill({
+      json: { statusCode: 200, message: 'OK', data: { folders, members: [] } },
+    }),
+  )
+  await page.route(
+    '**/api/v1/library-playlists/folders/evidence?*',
+    (route) => {
+      const id = new URL(route.request().url()).searchParams.get('folderId')
+      if (id) reads.add(id)
+      return route.fulfill({
+        json: {
+          statusCode: 200,
+          message: 'OK',
+          data: { itemCount: 0, entryCount: 0, playlists: [] },
+        },
+      })
+    },
+  )
+  await page.goto(
+    '/playlists?mediaType=track&view=grid&sortBy=name&direction=asc',
+  )
+  const links = page.getByRole('link', { name: /^Browse tracks in Folder / })
+  await expect(links.first()).toHaveText('0 tracks')
+  // The last mounted link is in the extra rows kept for scrolling.
+  const heading = page
+    .locator('[data-directory-folder]')
+    .filter({ has: links })
+    .last()
+  await expect(heading).not.toBeInViewport()
+  const id = await heading.getAttribute('data-directory-folder')
+  if (!id) throw new Error('Missing folder heading')
+  expect(reads.has(id)).toBe(false)
+  const target = page.locator(`[data-directory-folder="${id}"]`)
+  await target.scrollIntoViewIfNeeded()
+  await expect(target.getByRole('link')).toHaveText('0 tracks')
+  expect(reads.has(id)).toBe(true)
+})
+
 test('Albums playlist headers and Filters share a query that survives reload', async ({
   page,
 }) => {
