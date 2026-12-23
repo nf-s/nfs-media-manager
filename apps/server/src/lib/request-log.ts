@@ -38,6 +38,8 @@ type RequestPhase =
   | 'accessCheck'
   | 'deviceChanges'
   | 'catalogWriteLock'
+  | 'catalogLookupLock'
+  | 'catalogAlbumRead'
   | 'ids'
   | 'hydrate'
   | 'trackDetailHydrate'
@@ -249,6 +251,7 @@ const methods = new Set([
 ])
 
 const catalogRoutes = new Set([
+  '/api/v1/catalog/:kind/:id/add',
   '/api/v1/catalog/spotify-album-reference',
   '/api/v1/playback/catalog',
 ])

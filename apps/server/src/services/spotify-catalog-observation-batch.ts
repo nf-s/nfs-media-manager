@@ -1,5 +1,5 @@
 import { lockLibraryTrackWrites } from '@/services/library-write-coordination'
-import { eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import type { db } from '@/lib/db'
 import {
   artist,
@@ -50,6 +50,7 @@ type ResolvedObservation = Observation & {
   writeReference?: boolean
 }
 type BatchSource = 'search' | 'playlist-import' | 'saved-albums'
+type ObservationSource = BatchSource | 'playback-queue' | 'album-add'
 const provisionalParent = sql<boolean>`${libraryTrack.albumMediaItemId} is not null
   and ${libraryTrack.spotifyAlbumId} is null and ${libraryTrack.albumLinkStrategy} is null`
 
@@ -133,7 +134,7 @@ async function resolveUnimportedRecordings(
 async function resolveObservations(
   tx: Transaction,
   entries: SpotifyCatalogEntry[],
-  source: BatchSource | 'playback-queue',
+  source: ObservationSource,
   preserveNativeRecording: boolean,
 ) {
   const trackIds = [
@@ -157,10 +158,18 @@ async function resolveObservations(
         .where(inArray(libraryTrack.spotifyTrackId, trackIds))
     : []
   if (source === 'playlist-import' && tracks.length !== trackIds.length) return
-  // Playback uses native evidence only. Check even projected track IDs for
-  // rejected references before trusting the projection, like existingMedia.
+  // An admitted track needs only its evidence. Leave missing, repeated or
+  // unowned recordings to the ordered writer, including any Core resolution.
+  if (
+    source === 'album-add' &&
+    (trackIds.length !== entries.length ||
+      tracks.length !== trackIds.length ||
+      tracks.some((track) => !track.inLibrary))
+  )
+    return
+  // Check projected track IDs for rejected references, like existingMedia.
   const nativeMatches =
-    source === 'playback-queue'
+    source === 'playback-queue' || source === 'album-add'
       ? await resolveCatalogReferences(
           tx,
           entries.map(({ recording }) => recording.media),
@@ -299,10 +308,11 @@ async function resolveObservations(
 async function resolveCredits(
   tx: Transaction,
   observations: ResolvedObservation[],
-  playback: boolean,
+  source: ObservationSource,
 ) {
+  const ordered = source === 'playback-queue' || source === 'album-add'
   const names = new Map<string, string>()
-  for (const { media } of observations) {
+  for (const [index, { media }] of observations.entries()) {
     // The first occurrence supplying a native identity names a new artist.
     // Within that occurrence the last spelling of the same ID wins.
     const entryNames = new Map(
@@ -310,13 +320,31 @@ async function resolveCredits(
         externalId ? [[externalId, name]] : [],
       ),
     )
+    // Artist ownership depends on the supplied IDs and names. Combining
+    // different credits can hide a sole owner of the first track's ID.
+    if (source === 'album-add' && index > 0 && entryNames.size !== names.size)
+      return
     for (const [id, name] of entryNames) {
-      if (playback && names.has(id) && names.get(id) !== name) return
+      if (source === 'album-add' && index > 0 && !names.has(id)) return
+      if (ordered && names.has(id) && names.get(id) !== name) return
       if (!names.has(id)) names.set(id, name)
     }
   }
   // A provisional credit can merge during an ordered save and affect later rows.
-  if (playback && names.size) {
+  if (ordered && names.size) {
+    // Leave artist creation and Core matching in occurrence order. The
+    // album projection normally already stored the supplied native artists.
+    if (
+      source === 'album-add' &&
+      (await tx.$count(
+        artist,
+        and(
+          eq(artist.catalogProvider, 'spotify'),
+          inArray(artist.catalogExternalId, [...names.keys()]),
+        ),
+      )) !== names.size
+    )
+      return
     const sources = observations.flatMap(
       ({ id, media }) =>
         media.credits?.map(({ role, name }, position) =>
@@ -337,7 +365,7 @@ async function resolveCredits(
     'spotify',
     names,
     observed,
-    !playback,
+    source !== 'playback-queue',
   )
   if (!native) return
 
@@ -498,10 +526,23 @@ export async function tryObserveQueueRecordings(
     return ids
 }
 
+export function tryObserveAdmittedAlbumRecordings(
+  tx: Transaction,
+  recordings: Observation[],
+) {
+  return tryObserveBatch(
+    tx,
+    recordings.map((recording) => ({ recording })),
+    'album-add',
+    new Map(),
+    false,
+  )
+}
+
 async function tryObserveBatch(
   tx: Transaction,
   entries: SpotifyCatalogEntry[],
-  source: BatchSource | 'playback-queue',
+  source: ObservationSource,
   ids: Map<string, string>,
   preserveNativeRecording: boolean,
   pendingSpotifyCredits?: SpotifyRecordingCredit[],
@@ -522,11 +563,7 @@ async function tryObserveBatch(
     preserveNativeRecording,
   )
   if (!observations) return false
-  const resolvedCredits = await resolveCredits(
-    tx,
-    observations,
-    source === 'playback-queue',
-  )
+  const resolvedCredits = await resolveCredits(tx, observations, source)
   if (!resolvedCredits) return false
   const { credits, matches } = resolvedCredits
 

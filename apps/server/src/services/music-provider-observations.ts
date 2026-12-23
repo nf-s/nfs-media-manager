@@ -16,6 +16,7 @@ import {
   observeCatalogOccurrence,
   type CatalogOrigin,
 } from './catalog-discoveries'
+import { tryObserveAdmittedAlbumRecordings } from './spotify-catalog-observation-batch'
 import { recordSpotifyCatalogCodes } from './spotify-catalog-codes'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
@@ -86,14 +87,12 @@ async function observeArtist(
   return inserted.length ? id : currentArtistId(tx, id)
 }
 
-/** Observations are addressable through the same album, track and artist pages as members. */
-export async function observeMusicDiscovery(
-  tx: Transaction,
+function discoveryOrigin(
   node: MusicDiscovery,
   source: CatalogOrigin,
   parent?: Parent,
-): Promise<string> {
-  const origin: CatalogOrigin = {
+): CatalogOrigin {
+  return {
     ...source,
     occurrenceKey: JSON.stringify([
       source.occurrenceKey,
@@ -113,6 +112,19 @@ export async function observeMusicDiscovery(
       ...(node.url ? { url: node.url } : {}),
     },
   }
+}
+
+/** Observations are addressable through the same album, track and artist pages as members. */
+export async function observeMusicDiscovery(
+  tx: Transaction,
+  node: MusicDiscovery,
+  source: CatalogOrigin,
+  {
+    parent,
+    admittedAlbum = false,
+  }: { parent?: Parent; admittedAlbum?: boolean } = {},
+): Promise<string> {
+  const origin = discoveryOrigin(node, source, parent)
   let id: string
   if (node.kind === 'artist') {
     id = await observeArtist(tx, node, origin)
@@ -203,12 +215,40 @@ export async function observeMusicDiscovery(
           ),
         )
   }
-  for (const child of node.children ?? [])
-    await observeMusicDiscovery(tx, child, origin, {
-      kind: node.kind,
-      id,
-      title: node.title,
-    })
+  const subject = { kind: node.kind, id, title: node.title }
+  const children = node.children ?? []
+  if (
+    admittedAlbum &&
+    node.kind === 'album' &&
+    node.provider === 'spotify' &&
+    children.length > 1 &&
+    children.every(
+      (child) =>
+        child.kind === 'track' &&
+        child.provider === 'spotify' &&
+        child.externalId &&
+        !child.children?.length &&
+        child.credits?.every((credit) => credit.externalId),
+    ) &&
+    (await tryObserveAdmittedAlbumRecordings(
+      tx,
+      children.map((child) => ({
+        media: {
+          kind: 'track',
+          provider: 'spotify',
+          referenceType: child.referenceType,
+          externalId: child.externalId,
+          title: child.title,
+          credits: child.credits,
+          playable: false,
+        },
+        origin: discoveryOrigin(child, origin, subject),
+      })),
+    ))
+  )
+    return id
+  for (const child of children)
+    await observeMusicDiscovery(tx, child, origin, { parent: subject })
   return id
 }
 

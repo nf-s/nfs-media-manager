@@ -17,6 +17,7 @@ import { db, providerLookupDb } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { spotifyReleaseObservation } from '@/lib/music-provider-discoveries'
 import { createStableId } from '@/lib/media-utils'
+import { measureRequestPhase } from '@/lib/request-log'
 import {
   ProviderResponseStorageError,
   createProviderResponseRecorder,
@@ -585,8 +586,10 @@ async function withLookupLock<T>(
   return providerLookupDb.transaction(async (tx) => {
     await tx.execute(sql`set local lock_timeout = '5s'`)
     try {
-      await tx.execute(
-        sql`select pg_advisory_xact_lock(hashtextextended(${'spotify-open:' + path}, 0))`,
+      await measureRequestPhase('catalogLookupLock', async () =>
+        tx.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended(${'spotify-open:' + path}, 0))`,
+        ),
       )
     } catch (error) {
       const timeout = z.object({ code: z.literal('55P03') })
@@ -861,6 +864,7 @@ async function storeExactAlbum(
   mediaItemId: string,
   { data, snapshotId, observedAt }: SpotifyAlbumDetails,
   { payload, normalized }: ReturnType<typeof normalizeSpotifyAlbum>,
+  { admittedAlbum = false } = {},
 ) {
   await confirmObservedAlbumRecordings(tx, mediaItemId, normalized.tracks)
   await applyProviderResultInTransaction(
@@ -886,6 +890,7 @@ async function storeExactAlbum(
       snapshotId,
       observedAt,
     },
+    { admittedAlbum },
   )
 }
 
@@ -1145,9 +1150,9 @@ export async function addStoredSpotifyAlbum(
         )
     })
     if (cached) return cached
-    const { details, data } = await readCompleteSpotifyAlbum(
-      mediaItemId,
-      releaseId,
+    const { details, data } = await measureRequestPhase(
+      'catalogAlbumRead',
+      () => readCompleteSpotifyAlbum(mediaItemId, releaseId),
     )
     const albumResult = normalizeSpotifyAlbum(data)
     await lockInteractiveCatalogWrites(tx, {
@@ -1166,7 +1171,9 @@ export async function addStoredSpotifyAlbum(
       if (!result.created) await admitAlbumTrackMembers(tx, mediaItemId)
       return result
     }
-    await storeExactAlbum(tx, mediaItemId, details, albumResult)
+    await storeExactAlbum(tx, mediaItemId, details, albumResult, {
+      admittedAlbum: true,
+    })
     return result
   })
   await wakeAlbumAdmissionMetadata(

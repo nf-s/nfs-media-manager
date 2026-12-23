@@ -675,6 +675,224 @@ it('opens an exact recorded parent once, then adds its complete track list', asy
   ).toBe(1)
 }, 30_000)
 
+function mockAlbumTracks(
+  release: string,
+  ids: string[],
+  billing: (typeof credits)[] = [],
+) {
+  const items = ids.map((id, index) => ({
+    id,
+    name: `Recording ${index + 1}`,
+    artists: billing[index] ?? credits,
+    disc_number: 1,
+    track_number: index + 1,
+    duration_ms: 90000,
+  }))
+  request.mockClear()
+  request.mockImplementation(async (input) => {
+    const url = new URL(String(input))
+    if (url.hostname === 'accounts.spotify.com')
+      return Response.json(spotifyTokenFixture)
+    expect(url.pathname).toBe(`/v1/albums/${release}`)
+    return Response.json({
+      id: release,
+      name: 'Cold album',
+      artists: credits,
+      total_tracks: items.length,
+      tracks: { items, total: items.length, offset: 0, next: null },
+    })
+  })
+}
+
+it('adds a cold Spotify album with bounded work and retains each recording and credit observation', async () => {
+  await fixture.delete(schema.providerRequestState)
+  const release = 'coldalbum'.padEnd(22, '0')
+  const albumId = await seedParentAlbum('cold-album', release, false)
+  const ids = Array.from({ length: 16 }, (_, index) =>
+    `coldtrack${index}`.padStart(22, '0'),
+  )
+  mockAlbumTracks(release, ids)
+  const { default: app } = await import('@/app')
+  const [origin] = env.TRUSTED_ORIGINS
+  if (!origin) throw new Error('The fixture requires a trusted origin.')
+  const send = async () => {
+    const input = new Request(
+      `http://localhost:4000/api/v1/catalog/media/${albumId}/add`,
+      {
+        method: 'POST',
+        headers: { cookie: 'session=fixture', origin },
+      },
+    )
+    return logApiRequest(input, () => app.fetch(input))
+  }
+  const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+  try {
+    await fixture.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+      const blocked = await send()
+      expect(blocked.status).toBe(503)
+      expect(await blocked.json()).toMatchObject({
+        data: { reason: 'catalog-write-busy' },
+      })
+    })
+    expect(request).not.toHaveBeenCalled()
+    expect(info.mock.calls.map(([line]) => JSON.parse(line))).toContainEqual(
+      expect.objectContaining({
+        route: '/api/v1/catalog/:kind/:id/add',
+        status: 503,
+        catalogFailure: 'lock-timeout',
+      }),
+    )
+    info.mockClear()
+    const saved = await send()
+    expect(saved.status).toBe(200)
+    expect(await saved.json()).toMatchObject({
+      data: { mediaItemId: albumId, created: true },
+    })
+    const event = info.mock.calls
+      .map(([line]) => JSON.parse(line))
+      .find((row) => row.event === 'api.request')
+    expect(event).toMatchObject({
+      route: '/api/v1/catalog/:kind/:id/add',
+      phases: {
+        accessCheck: expect.any(Object),
+        catalogLookupLock: { drizzleStatementCount: 1 },
+        catalogAlbumRead: { durationMs: expect.any(Number) },
+        catalogWriteLock: { drizzleStatementCount: 2 },
+      },
+    })
+    expect(event.drizzleStatementCount).toBeLessThan(150)
+    expect(JSON.stringify(event)).not.toContain(albumId)
+    expect(JSON.stringify(event)).not.toContain(release)
+    for (const reply of await Promise.all([send(), send()])) {
+      expect(reply.status).toBe(200)
+      expect(await reply.json()).toMatchObject({
+        data: { mediaItemId: albumId, created: false },
+      })
+    }
+  } finally {
+    info.mockRestore()
+  }
+  expect(spotifyApiPaths()).toEqual([`/v1/albums/${release}`])
+  const [snapshot] = await directSpotifyResponses(albumId)
+  if (!snapshot) throw new Error('Missing album evidence')
+  const observations = await fixture
+    .select()
+    .from(schema.catalogObservation)
+    .where(
+      and(
+        eq(schema.catalogObservation.snapshotId, snapshot.id),
+        eq(schema.catalogObservation.operation, 'provider-result'),
+      ),
+    )
+  expect(observations).toHaveLength(2 + ids.length * 2)
+  const positions = await fixture
+    .select()
+    .from(schema.track)
+    .where(eq(schema.track.albumMediaItemId, albumId))
+    .orderBy(schema.track.position)
+  expect(positions.map((row) => row.externalId)).toEqual(ids)
+  for (const { position, trackMediaItemId } of positions) {
+    expect(observations).toContainEqual(
+      expect.objectContaining({
+        subjectId: albumId,
+        targetId: trackMediaItemId,
+        position,
+        relationshipRole: 'track_on_edition',
+        details: expect.objectContaining({ disc: 1, nativePosition: position }),
+      }),
+    )
+    expect(observations).toContainEqual(
+      expect.objectContaining({
+        subjectId: trackMediaItemId,
+        targetKind: 'artist',
+        relationshipRole: 'artist',
+        position: 1,
+      }),
+    )
+  }
+})
+
+it('respects a rejected native recording when saving Spotify album evidence', async () => {
+  await fixture.delete(schema.providerRequestState)
+  const release = 'blockedalbum'.padEnd(22, '0')
+  const albumId = await seedParentAlbum('blocked-album', release, false)
+  const rejected = 'blockedtrack'.padEnd(22, '0')
+  const accepted = 'acceptedtrack'.padEnd(22, '0')
+  const blockedId = await seedParentTrack('blocked-recording', {
+    spotifyTrackId: rejected,
+  })
+  await fixture.insert(schema.providerReference).values({
+    id: 'album-rejection',
+    mediaItemId: blockedId,
+    provider: 'spotify',
+    referenceType: 'spotify_track',
+    externalId: rejected,
+    metadata: { rejected: true },
+  })
+  mockAlbumTracks(release, [rejected, accepted])
+  await expect(addCatalogItem(albumId, ownerId)).resolves.toEqual({
+    mediaItemId: albumId,
+    created: true,
+  })
+  const rows = await fixture
+    .select()
+    .from(schema.catalogObservation)
+    .where(
+      and(
+        eq(schema.catalogObservation.subjectId, albumId),
+        eq(schema.catalogObservation.operation, 'provider-result'),
+        eq(schema.catalogObservation.targetKind, 'track'),
+      ),
+    )
+    .orderBy(schema.catalogObservation.position)
+  expect(rows.map((row) => row.position)).toEqual([1, 2])
+  expect(rows[0]?.targetId).not.toBe(blockedId)
+  expect(rows[1]?.targetId).not.toBe(rows[0]?.targetId)
+})
+
+it('preserves per-track artist resolution when two names share one Spotify identity', async () => {
+  await fixture.delete(schema.providerRequestState)
+  const release = 'mixedbill'.padEnd(22, '0')
+  const albumId = await seedParentAlbum('mixed-billing', release, false)
+  const native = 'sharedbilling'.padEnd(22, '0')
+  const first = { id: native, name: 'First performer' }
+  const second = {
+    id: 'otherbilling'.padEnd(22, '0'),
+    name: 'Second performer',
+  }
+  for (const [index, { name }] of [first, second].entries()) {
+    const id = 'billing-artist-' + index
+    const trackId = await seedParentTrack('billing-track-' + index, {
+      spotifyTrackId: ('billing' + index).padEnd(22, '0'),
+    })
+    await fixture.insert(schema.artist).values({ id, name })
+    await fixture
+      .insert(schema.mediaCredit)
+      .values({ mediaItemId: trackId, artistId: id, role: 'artist' })
+    await fixture
+      .update(schema.mediaItem)
+      .set({ metadata: { spotifyArtistCredits: [{ id: native, name }] } })
+      .where(eq(schema.mediaItem.id, trackId))
+  }
+  mockAlbumTracks(
+    release,
+    ['firstbilling'.padEnd(22, '0'), 'secondbilling'.padEnd(22, '0')],
+    [[first], [second]],
+  )
+  await expect(addCatalogItem(albumId, ownerId)).resolves.toEqual({
+    mediaItemId: albumId,
+    created: true,
+  })
+  const artist = await fixture.query.artist.findFirst({
+    where: and(
+      eq(schema.artist.catalogProvider, 'spotify'),
+      eq(schema.artist.catalogExternalId, native),
+    ),
+  })
+  expect(artist?.mergedIntoId).toBe('billing-artist-0')
+})
+
 it('saves an album with a verified full track list without reloading Spotify', async () => {
   await fixture.delete(schema.providerRequestState)
   const releaseId = 'fullcachedrelease'.padEnd(22, '0')
