@@ -1,6 +1,11 @@
 'use client'
 
-import { useQueries, useQueryClient } from '@tanstack/react-query'
+import {
+  useQueries,
+  useQueryClient,
+  type QueryClient,
+} from '@tanstack/react-query'
+import type { LibraryPlaylistLibrary } from '@repo/schemas/library-playlists'
 import type {
   PlaylistFolder,
   PlaylistFolderTree,
@@ -16,11 +21,13 @@ import {
   requestBrowsePage,
 } from '@/hooks/useVirtualBrowse'
 import { cardGrid, type BrowseView } from '@/utils/media-grid'
+import { prefetchMissingQuery } from '@/utils/query-cache'
 import {
   browsePageSize,
   browseWindow,
   virtualPageOptions,
 } from '@/utils/virtual-browse'
+import { playlistFolderOptions } from './playlist-folders'
 
 export type PlaylistDirectoryScope = {
   apiBaseUrl: string
@@ -125,12 +132,27 @@ function directoryGroups(
   return groups
 }
 
+export function playlistDirectoryKey(
+  { filters, sortBy, direction }: PlaylistDirectoryScope,
+  includeSources?: boolean,
+) {
+  return [
+    'playlists',
+    'browse',
+    filters,
+    sortBy,
+    direction,
+    ...(includeSources === undefined ? [] : [includeSources]),
+  ]
+}
+
 export function playlistDirectoryPage(
   scope: PlaylistDirectoryScope,
   page: number,
   size: number,
   signal: AbortSignal,
   extra?: Record<string, string>,
+  priority?: RequestPriority,
 ) {
   return requestBrowsePage(
     scope.apiBaseUrl,
@@ -144,11 +166,56 @@ export function playlistDirectoryPage(
       size: String(size),
     }),
     PlaylistBrowsePageSchema,
-    { signal },
+    { signal, priority },
   )
 }
 
 type Page = Awaited<ReturnType<typeof playlistDirectoryPage>>
+
+/** Warm the default directory and at most one folder in display order. */
+export async function prefetchPlaylistDirectory(
+  client: QueryClient,
+  apiBaseUrl: string,
+  library: LibraryPlaylistLibrary,
+) {
+  const folders = playlistFolderOptions(apiBaseUrl, library, 'low')
+  await prefetchMissingQuery(client, folders)
+  const tree = client.getQueryData(folders.queryKey)
+  if (!tree) return
+  const scope: PlaylistDirectoryScope = {
+    apiBaseUrl,
+    filters: { q: '', library },
+    sortBy: 'name',
+    direction: 'asc',
+  }
+  function warm(parentFolder?: string) {
+    const request = parentFolder
+      ? { ...scope, filters: { ...scope.filters, parentFolder } }
+      : scope
+    return prefetchMissingQuery(client, {
+      ...virtualPageOptions(playlistDirectoryKey(request), 1, (page, signal) =>
+        playlistDirectoryPage(
+          request,
+          page,
+          browsePageSize,
+          signal,
+          undefined,
+          'low',
+        ),
+      ),
+      ...browseNetwork,
+    })
+  }
+  if (!tree.folders.length) return warm()
+  const populated = new Set(tree.members.map((member) => member.folderId))
+  const first = directoryGroups(tree, new Set(), undefined, scope).find(
+    (group) => group.kind === 'folder' && populated.has(group.folder.id),
+  )
+  await Promise.all([
+    warm('root'),
+    first?.kind === 'folder' && warm(first.folder.id),
+  ])
+}
 
 export function usePlaylistDirectoryWindow(
   tree: PlaylistFolderTree | undefined,
@@ -182,13 +249,7 @@ export function usePlaylistDirectoryWindow(
     }
     const parentFolder = group.parentId ?? 'root'
     const filters = { ...scope.filters, parentFolder }
-    const queryKey = [
-      'playlists',
-      'browse',
-      filters,
-      scope.sortBy,
-      scope.direction,
-    ]
+    const queryKey = playlistDirectoryKey({ ...scope, filters })
     const count = browseCountOptions({
       apiBaseUrl: scope.apiBaseUrl,
       collection: 'playlists',

@@ -112,6 +112,7 @@ import {
   type DirectoryFolderDialog,
 } from './playlist-directory-management'
 import {
+  playlistDirectoryKey,
   playlistDirectoryPage,
   usePlaylistDirectoryWindow,
   type PlaylistDirectoryScope,
@@ -355,14 +356,10 @@ export default function PlaylistsWorkspace() {
     enabled: !hierarchy,
     performanceScreen: 'playlists',
     presentation: { view: presentation, mediaType: 'album', density },
-    queryKey: [
-      'playlists',
-      'browse',
-      filters,
-      sortBy,
-      direction,
-      ...(collections ? [columns.visible('source')] : []),
-    ],
+    queryKey: playlistDirectoryKey(
+      request,
+      collections ? columns.visible('source') : undefined,
+    ),
     countKey: countOptions.queryKey,
     loadCount: (signal) =>
       fetchApiData(

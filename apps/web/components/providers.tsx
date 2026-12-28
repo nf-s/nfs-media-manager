@@ -142,6 +142,8 @@ export const queryClient = new QueryClient({
   },
   queryCache: new QueryCache({
     onError: (error, query) => {
+      // A failed speculative read is retried normally if its page opens.
+      if (query.meta?.navigationPrefetch && !query.isActive()) return
       if (query.queryKey[0] === 'playback-catalog') {
         if (isPlaybackCatalogBusy(error)) {
           if (query.queryKey[1] === 'playback-queue') return

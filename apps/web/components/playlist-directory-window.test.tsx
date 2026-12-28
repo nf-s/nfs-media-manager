@@ -3,15 +3,117 @@ import { test } from 'node:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { libraryPlaylistsKey } from '@/utils/library-playlists'
+import { LibraryPlaylistLibrarySchema } from '@repo/schemas/browse'
 import { usePlaylistFolderMutation } from './playlist-folders'
 import type {
   PlaylistFolderMember,
   PlaylistFolderTree,
 } from '@repo/schemas/playlist-folders'
 import {
+  prefetchPlaylistDirectory,
   usePlaylistDirectoryWindow,
   type PlaylistDirectoryScope,
 } from './playlist-directory-window'
+
+test('navigation warms only page one of the matching flat or folded directory', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const client = new QueryClient()
+  const reads: URL[] = []
+  t.mock.method(globalThis, 'fetch', async (input: string) => {
+    const url = new URL(input)
+    reads.push(url)
+    const library = url.searchParams.get('library')
+    const folders =
+      library === 'tracks'
+        ? ['Zulu', 'Alpha', 'Empty'].map((name) => ({
+            id: name,
+            name,
+            parentId: null,
+            library,
+            updatedAt: '2026-01-01T00:00:00Z',
+          }))
+        : []
+    const members = folders.slice(0, 2).map(({ id }) => ({
+      origin: 'library',
+      playlistId: 'playlist-' + id,
+      folderId: id,
+    }))
+    const data = url.pathname.endsWith('/folders')
+      ? { folders, members }
+      : { items: [], page: 1, size: 100, hasMore: false }
+    return Response.json({ statusCode: 200, message: 'OK', data })
+  })
+  try {
+    for (const library of LibraryPlaylistLibrarySchema.options) {
+      for (let i = 0; i < 2; i++)
+        await prefetchPlaylistDirectory(client, 'https://example.test', library)
+      const filters = {
+        library,
+        q: '',
+        ...(library === 'tracks' ? { parentFolder: 'root' } : {}),
+      }
+      const key = ['playlists', 'browse', filters]
+      assert.ok(client.getQueryData([...key, 'name', 'asc', 1]))
+      assert.equal(client.getQueryData([...key, 'name', 'desc', 1]), undefined)
+      assert.equal(client.getQueryData([...key, 'name', 'asc', 2]), undefined)
+      const calls = reads.filter(
+        (url) => url.searchParams.get('library') === library,
+      )
+      assert.deepEqual(
+        calls.map((url) => url.pathname),
+        [
+          '/api/v1/library-playlists/folders',
+          '/api/v1/playlists/browse-page',
+          ...(library === 'tracks' ? ['/api/v1/playlists/browse-page'] : []),
+        ],
+      )
+      if (library === 'tracks') {
+        assert.equal(calls[2]?.searchParams.get('parentFolder'), 'Alpha')
+        assert.equal(calls[2]?.searchParams.get('page'), '1')
+      }
+      assert.deepEqual(Object.fromEntries(calls[1]?.searchParams ?? []), {
+        ...filters,
+        sortBy: 'name',
+        direction: 'asc',
+        page: '1',
+        size: '100',
+      })
+    }
+  } finally {
+    client.clear()
+  }
+})
+
+test('clearing the session while folders load does not start a playlist read', async (t) => {
+  const client = new QueryClient()
+  let finish: ((response: Response) => void) | undefined
+  const reads = t.mock.method(
+    globalThis,
+    'fetch',
+    () =>
+      new Promise<Response>((resolve) => {
+        finish = resolve
+      }),
+  )
+  const pending = prefetchPlaylistDirectory(
+    client,
+    'https://example.test',
+    'albums',
+  )
+  assert.ok(finish)
+  await client.cancelQueries()
+  client.clear()
+  finish(
+    Response.json({
+      statusCode: 200,
+      message: 'OK',
+      data: { folders: [], members: [] },
+    }),
+  )
+  await pending
+  assert.equal(reads.mock.callCount(), 1)
+  assert.equal(client.getQueryCache().getAll().length, 0)
+})
 
 test('move picker excludes direct destination membership and windows the source tree', () => {
   const client = new QueryClient()

@@ -118,13 +118,18 @@ export function requestBrowsePage<Schema extends z.ZodTypeAny>(
   {
     signal,
     onAnswer,
-  }: { signal: AbortSignal; onAnswer?: (source: ApiAnswerSource) => void },
+    priority,
+  }: {
+    signal: AbortSignal
+    onAnswer?: (source: ApiAnswerSource) => void
+    priority?: RequestPriority
+  },
 ) {
   return fetchApiData(
     apiBaseUrl,
     `/api/v1/${endpoint}/browse-page?${query}`,
     schema,
-    { signal: browseRequestSignal(signal), onAnswer },
+    { signal: browseRequestSignal(signal), onAnswer, priority },
   )
 }
 

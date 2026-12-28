@@ -1,7 +1,8 @@
 'use client'
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
-import { useContext } from 'react'
+import { useContext, useEffect } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import {
   Activity,
   Download,
@@ -22,7 +23,10 @@ import {
 } from '@/utils/media-scope'
 import { withoutDetailEntries } from '@/utils/detail-inspector'
 import { sharedBrowseLibrary } from '@/utils/shared-browse'
+import { playlistLibraryForView } from '@/utils/library-playlists'
 import { systemHref } from '@/utils/system-section'
+import { prefetchPlaylistDirectory } from './playlist-directory-window'
+import { useConfig } from './providers'
 import { useRailLibraryView } from './media-scope'
 import JobActivity from './job-activity'
 import { WorkspaceBrowseNavigation } from './workspace-tab-context'
@@ -224,6 +228,7 @@ function NavLink({
   return (
     <Link
       href={href}
+      prefetch={path !== destination}
       className="ds-nav-item"
       data-level={item.level}
       aria-current={current ? 'page' : undefined}
@@ -271,6 +276,25 @@ export default function AppNavigation() {
   const path = usePathname()
   const params = new URLSearchParams(useSearchParams())
   const view = useRailLibraryView()
+  const client = useQueryClient()
+  const { apiBaseUrl } = useConfig()
+  const playlists =
+    isStartPath(path) || path === '/playlists'
+      ? null
+      : playlistLibraryForView(view)
+  useEffect(() => {
+    if (!playlists) return
+    const warm = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine)
+        void prefetchPlaylistDirectory(client, apiBaseUrl, playlists)
+    }
+    if (typeof window.requestIdleCallback === 'function') {
+      const id = window.requestIdleCallback(warm, { timeout: 1000 })
+      return () => window.cancelIdleCallback(id)
+    }
+    const id = window.setTimeout(warm, 250)
+    return () => window.clearTimeout(id)
+  }, [apiBaseUrl, client, playlists])
   return (
     <nav className="shell-nav" aria-label="Main navigation">
       {isStartPath(path)

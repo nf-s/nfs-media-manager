@@ -5,6 +5,7 @@ import {
   clientCacheStaleTime,
   clientQueryDefaults,
   invalidateMediaItem,
+  prefetchMissingQuery,
   refreshClientQueries,
 } from './query-cache'
 
@@ -15,6 +16,54 @@ function createClient() {
     defaultOptions: { queries: { ...clientQueryDefaults, retry: false } },
   })
 }
+
+test('a navigation prefetch shares in-flight work and leaves cached or invalidated rows alone', async () => {
+  const client = createClient()
+  const queryKey = ['playlists', 'browse', 1]
+  let calls = 0
+  const options = { queryKey, queryFn: async () => ++calls }
+  try {
+    await Promise.all([
+      prefetchMissingQuery(client, options),
+      client.fetchQuery(options),
+    ])
+    assert.equal(calls, 1)
+    assert.equal(client.getQueryData(queryKey), 1)
+    await client.invalidateQueries({ queryKey })
+    await prefetchMissingQuery(client, options)
+    assert.equal(calls, 1)
+    assert.equal(client.getQueryState(queryKey)?.isInvalidated, true)
+    assert.equal(await client.fetchQuery(options), 2)
+  } finally {
+    client.clear()
+  }
+})
+
+test('a late navigation prefetch cannot mark pre-edit rows fresh after invalidation', async () => {
+  const client = createClient()
+  const queryKey = ['playlists', 'browse', 1]
+  let finish: ((rows: string[]) => void) | undefined
+  try {
+    const waiting = prefetchMissingQuery(client, {
+      queryKey,
+      queryFn: () =>
+        new Promise<string[]>((resolve) => {
+          finish = resolve
+        }),
+    })
+    assert.ok(finish)
+    await client.invalidateQueries({ queryKey })
+    finish(['before'])
+    await waiting
+    assert.equal(client.getQueryData(queryKey), undefined)
+    assert.deepEqual(
+      await client.fetchQuery({ queryKey, queryFn: async () => ['after'] }),
+      ['after'],
+    )
+  } finally {
+    client.clear()
+  }
+})
 
 test('fresh results survive navigation without another request', async () => {
   const client = createClient()

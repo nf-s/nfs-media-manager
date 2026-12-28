@@ -50,6 +50,7 @@ export function SectionSidebar({
           <Link
             key={item.id}
             href={item.href}
+            prefetch={item.id !== activeId}
             className={itemClass}
             data-level={level}
             aria-current={item.id === activeId ? 'page' : undefined}

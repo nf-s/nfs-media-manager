@@ -10,7 +10,12 @@ import {
 } from 'react'
 import Link from 'next/link'
 import { Folder, FolderPlus, ListMusic, Plus } from 'lucide-react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  queryOptions,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
 import {
   PLAYLIST_FOLDER_FILTER_FIELD,
   type BrowseFilter,
@@ -70,19 +75,29 @@ const treeKey = (library: Library | null) => [
   'folders',
   library,
 ]
-export function usePlaylistFolders(library: Library | null, enabled = true) {
-  const { apiBaseUrl } = useConfig()
-  return useQuery({
+export function playlistFolderOptions(
+  apiBaseUrl: string,
+  library: Library | null,
+  priority?: RequestPriority,
+) {
+  return queryOptions({
     queryKey: treeKey(library),
-    enabled: enabled && !!library,
     queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         `${base}?library=${library}`,
         PlaylistFolderTreeSchema,
-        { signal },
+        { signal, priority },
       ),
     staleTime: 30000,
+  })
+}
+
+export function usePlaylistFolders(library: Library | null, enabled = true) {
+  const { apiBaseUrl } = useConfig()
+  return useQuery({
+    ...playlistFolderOptions(apiBaseUrl, library),
+    enabled: enabled && !!library,
   })
 }
 
