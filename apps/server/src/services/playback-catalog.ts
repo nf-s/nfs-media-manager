@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import type {
   PlaybackCatalogInput,
@@ -34,8 +35,21 @@ type Track = ReturnType<typeof spotifyTrackAndAlbumObservations>
 type SavedTrack = Awaited<ReturnType<typeof observeSpotifyTrackAndAlbum>>
 type QueueAlbums = NonNullable<Awaited<ReturnType<typeof observeQueueAlbums>>>
 
+// A different set of artist names can hide the unique library owner of an
+// earlier Spotify ID. Keep the old batch boundaries when that could happen.
+function sameBilling(tracks: Track[]) {
+  const [first] = tracks
+  return tracks.every(({ recording }) =>
+    isDeepStrictEqual(recording.media.credits, first?.recording.media.credits),
+  )
+}
+
 async function observeQueueAlbums(tx: Transaction, tracks: Track[]) {
-  if (tracks.some(({ album }) => album && !album.media.externalId)) return
+  if (
+    tracks.some(({ album }) => album && !album.media.externalId) &&
+    !sameBilling(tracks)
+  )
+    return
   const parents = tracks.flatMap(({ album }) => (album ? [album] : []))
   // Playback resolves native identities only. A new reference can change
   // an ambiguous or URL-based match for a later row, so keep those ordered.
@@ -54,8 +68,8 @@ async function observeQueueAlbums(tx: Transaction, tracks: Track[]) {
   )
   // A first reference at an occupied address can reveal an earlier rejection.
   // Resolve the next occurrence after that write, just as playlist imports do.
-  const unclaimed = batch.flatMap(({ existingId, id }) =>
-    existingId ? [] : [id],
+  const unclaimed = batch.flatMap(({ existingId, id, media }) =>
+    media.externalId && !existingId ? [id] : [],
   )
   if (
     unclaimed.length &&
@@ -63,7 +77,9 @@ async function observeQueueAlbums(tx: Transaction, tracks: Track[]) {
   )
     return
   await observeResolvedCatalogBatch(tx, batch)
-  return new Map(batch.map(({ media, id }) => [media.externalId, id]))
+  // A title-only album has a provisional key scoped to its recording.
+  // Keep each occurrence separate even when several lack a native ID.
+  return new Map(batch.map(({ media, id }) => [media, id]))
 }
 
 async function observeTrack(
@@ -102,7 +118,7 @@ async function observeQueue(
       await observeTrack(
         tx,
         first,
-        savedAlbums?.get(first.album?.media.externalId),
+        first.album && savedAlbums?.get(first.album.media),
       ),
     )
     return
@@ -110,6 +126,26 @@ async function observeQueue(
   const albums = savedAlbums ?? (await observeQueueAlbums(tx, tracks))
   if (albums && (await observeQueueRecordings(tx, tracks, albums, saved)))
     return
+
+  // The batch writer declines the whole range on a rejected or ambiguous
+  // reference. Locate those rows once, then resolve each run after earlier
+  // writes. Never reuse the lookup itself to decide a recording's identity.
+  if (albums && !savedAlbums && tracks.length > 2 && sameBilling(tracks)) {
+    const matches = await resolveCatalogReferences(
+      tx,
+      tracks.map(({ recording }) => recording.media),
+    )
+    let start = 0
+    for (const [index, track] of tracks.entries()) {
+      const match = matches.get(track.recording.media.externalId)
+      if (!match || (!match.blocked.size && match.references.size <= 1))
+        continue
+      await observeQueue(tx, tracks.slice(start, index), saved, albums)
+      await observeQueue(tx, [track], saved, albums)
+      start = index + 1
+    }
+    if (start) return observeQueue(tx, tracks.slice(start), saved, albums)
+  }
 
   // Like playlist imports, resolve the second half after the first writes.
   // A recording fallback must reuse the parents already written for this range.
@@ -126,7 +162,7 @@ async function observeQueueRecordings(
 ) {
   const recordings = tracks.map(({ recording, album }) => ({
     origin: recording.origin,
-    media: { ...recording.media, albumId: albums.get(album?.media.externalId) },
+    media: { ...recording.media, albumId: album && albums.get(album.media) },
   }))
   const ids = await tryObserveQueueRecordings(tx, recordings)
   if (!ids) return false
@@ -241,11 +277,18 @@ export async function observePlaybackCatalog(
         continue
       }
 
-      if (operation === 'playback-queue' && !queue.has(spotifyId)) {
+      if (operation !== 'playback' && !queue.has(spotifyId)) {
         // Standalone albums must be saved in place before the next track run.
         const tracks = []
         for (const entry of entries.slice(index)) {
           if (!entry.track) break
+          // Recovery used to resolve each artist set separately. Combining
+          // different names can hide a unique library artist for an earlier ID.
+          if (
+            operation === 'playback-recovery' &&
+            !isDeepStrictEqual(credits, entry.credits)
+          )
+            break
           tracks.push(entry.track)
         }
         await observeQueue(tx, tracks, queue)

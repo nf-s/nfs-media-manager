@@ -1513,6 +1513,109 @@ it('keeps the ordered recording fallback for rejected native tracks and aliases 
   ).toMatchObject({ spotifyAlbumId: null })
 })
 
+it.each(['history', 'provisional', 'rejected'])(
+  'preserves separate artist ownership around a %s batch',
+  async (scenario) => {
+    const native = (scenario + 'Singer').padEnd(22, '0')
+    const other = (scenario + 'Other').padEnd(22, '0')
+    const items: PlaybackCatalogInput['items'] = []
+    for (const [index, spotifyId] of [native, other].entries()) {
+      const id = scenario + '-performer-' + index
+      const name = scenario + ' artist ' + index
+      const trackId = await seedParentTrack(scenario + '-evidence-' + index, {
+        spotifyTrackId: (scenario + 'Evidence' + index).padEnd(22, '0'),
+      })
+      await fixture.insert(schema.artist).values({ id, name })
+      await fixture.insert(schema.mediaCredit).values({
+        mediaItemId: trackId,
+        artistId: id,
+        role: 'artist',
+      })
+      await fixture
+        .update(schema.mediaItem)
+        .set({ metadata: { spotifyArtistCredits: [{ id: native, name }] } })
+        .where(eq(schema.mediaItem.id, trackId))
+      items.push({
+        kind: 'track',
+        spotifyId: (scenario + 'Recording' + index).padEnd(22, '0'),
+        title: 'Evidence ' + index,
+        artists: [{ name, spotifyId }],
+        album:
+          scenario === 'provisional' ? { title: 'Provisional' } : undefined,
+      })
+    }
+    if (scenario === 'rejected') {
+      const externalId = 'blockedLast'.padEnd(22, '0')
+      const mediaItemId = await seedParentTrack('blocked-last')
+      await fixture.insert(schema.providerReference).values({
+        id: 'blocked-last',
+        mediaItemId,
+        provider: 'spotify',
+        referenceType: 'track',
+        externalId,
+        metadata: { rejected: true },
+      })
+      items.push({
+        kind: 'track',
+        spotifyId: externalId,
+        title: 'Last',
+        artists: [],
+      })
+    }
+    const result = await observePlaybackCatalog({
+      operation:
+        scenario === 'history' ? 'playback-recovery' : 'playback-queue',
+      items,
+    })
+    expect(result.items[0]?.artists[0]?.id).toBe(scenario + '-performer-0')
+  },
+)
+
+it('recovers a full history in order without combining distinct artist credits', async () => {
+  const items = Array.from(
+    { length: 50 },
+    (_, index): PlaybackCatalogInput['items'][number] => ({
+      kind: 'track',
+      spotifyId: 'historyTrack' + String(index).padStart(10, '0'),
+      title: 'History track ' + index,
+      album: {
+        title: 'History album',
+        spotifyId: 'historyAlbum'.padEnd(22, '0'),
+      },
+      artists: [
+        {
+          name: index < 25 ? 'First billing' : 'Later billing',
+          spotifyId: 'historyArtist'.padEnd(22, '0'),
+        },
+      ],
+    }),
+  )
+  const operation = 'playback-recovery'
+  statements = 0
+  let recovered
+  try {
+    recovered = await observePlaybackCatalog({ operation, items })
+    expect(statements).toBeLessThan(65)
+  } finally {
+    statements = undefined
+  }
+  expect(recovered.items.map((row) => row.spotifyId)).toEqual(
+    items.map((item) => item.spotifyId),
+  )
+  const first = recovered.items[0]?.artists[0]
+  if (!first) throw new Error('Missing recovered artist.')
+  expect(first.name).toBe('First billing')
+  expect(recovered.items.at(-1)?.artists).toEqual([
+    { ...first, name: 'Later billing' },
+  ])
+  expect(
+    await fixture.query.artist.findFirst({
+      where: eq(schema.artist.id, first.id),
+    }),
+  ).toMatchObject({ name: 'First billing' })
+  expect(await observePlaybackCatalog({ operation, items })).toEqual(recovered)
+})
+
 it('keeps neighbouring recordings batched around a single queue exception', async () => {
   const credit = {
     name: 'Shared singer',
@@ -1534,14 +1637,14 @@ it('keeps neighbouring recordings batched around a single queue exception', asyn
     operation: 'playback-queue',
     items,
   })
-  const repeat = async (batch: PlaybackCatalogInput['items']) => {
+  const repeat = async (batch: PlaybackCatalogInput['items'], limit = 175) => {
     statements = 0
     try {
       const result = await observePlaybackCatalog({
         operation: 'playback-queue',
         items: batch,
       })
-      expect(statements).toBeLessThan(175)
+      expect(statements).toBeLessThan(limit)
       expect(result.items.map((row) => row.spotifyId)).toEqual(
         batch.map((row) => row.spotifyId),
       )
@@ -1549,6 +1652,26 @@ it('keeps neighbouring recordings batched around a single queue exception', asyn
     } finally {
       statements = undefined
     }
+  }
+
+  const provisional = items.map((item, index) =>
+    index === 12 || item === middle
+      ? { ...item, album: { title: 'Untitled' } }
+      : item,
+  )
+  const temporary = await repeat(provisional, 40)
+  expect(temporary.items[12]?.album?.id).toBeTruthy()
+  expect(temporary.items[24]?.album?.id).toBeTruthy()
+  expect(temporary.items[12]?.album).not.toEqual(temporary.items[24]?.album)
+  expect(await repeat(provisional, 40)).toEqual(temporary)
+  for (const index of [12, 24]) {
+    const item = provisional[index]
+    if (!item) throw new Error('Missing provisional recording.')
+    const single = await observePlaybackCatalog({
+      operation: 'playback-recovery',
+      items: [item],
+    })
+    expect(temporary.items[index]).toEqual(single.items[0])
   }
 
   const url = 'splitLegacy'.padEnd(22, '0')
@@ -1560,14 +1683,16 @@ it('keeps neighbouring recordings batched around a single queue exception', asyn
   )
   const claimed = await repeat(legacy)
   expect(claimed.items[24]?.album).toEqual({ id: owner, inLibrary: true })
-  expect(claimed.items.slice(23, 26)).toEqual(
-    (
-      await observePlaybackCatalog({
-        operation: 'playback-recovery',
-        items: legacy.slice(23, 26),
-      })
-    ).items,
-  )
+  // Keep an independent ordered comparison now that recovery can batch too.
+  for (const index of [23, 24, 25]) {
+    const item = legacy[index]
+    if (!item) throw new Error('Missing legacy recording.')
+    const single = await observePlaybackCatalog({
+      operation: 'playback-recovery',
+      items: [item],
+    })
+    expect(claimed.items[index]).toEqual(single.items[0])
+  }
 
   const standalone = await repeat(
     items.map((item) =>
@@ -1589,8 +1714,9 @@ it('keeps neighbouring recordings batched around a single queue exception', asyn
     metadata: { rejected: true },
   })
   const updated = items.map((item) => ({ ...item, durationSec: 193 }))
-  expect(await repeat(updated)).toEqual(initial)
-  expect(await repeat(updated)).toEqual(initial)
+  expect(await repeat(updated, 70)).toEqual(initial)
+  expect(await repeat(updated, 70)).toEqual(initial)
+  expect(await repeat(provisional, 70)).toEqual(temporary)
   const saved = await fixture
     .select({ id: schema.libraryTrack.mediaItemId })
     .from(schema.libraryTrack)
