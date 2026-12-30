@@ -1,6 +1,7 @@
 import { beforeAll, expect, it, vi } from 'vitest'
 import {
   ResourceSearchQuerySchema,
+  ResourceSearchScopeSchema,
   type ResourceSearchScope,
 } from '@repo/schemas/resource-search'
 import { createTrackPerformanceFixture } from './fixtures/track-performance'
@@ -130,3 +131,54 @@ for (const [label, q, sharedBlocks] of budgets)
       expect(answer.groups.length).toBeGreaterThan(0)
     }
   })
+
+it('checks only the matching shelf among ranked album collections', async () => {
+  // The first album also appears as the ranked album 41. The displayed
+  // count excludes that unranked occurrence, even on a single search hit.
+  await pool.query(`
+    insert into playlist (id, name, kind, added_to_library)
+    select 'shelf-' || n, 'Shelf ' || n, 'collection', true from generate_series(1, 80) n;
+    insert into playlist_item (playlist_id, media_item_id, position)
+    select 'shelf-' || n, 'album-' || i, case when i <= 40 then 0 else i end
+    from generate_series(1, 80) n, generate_series(1, 100) i;
+    insert into catalog_observation (id, media_item_id, provider, operation, subject_kind,
+      subject_id, target_kind, target_id, relationship_role, position, details)
+    select playlist_id || media_item_id, media_item_id, 'synthetic', 'album-collection-scan',
+      'collection', playlist_id, 'album', media_item_id, 'collection-member', position,
+      jsonb_build_object('source', jsonb_build_object('referenceType', 'group', 'groupId', media_item_id))
+    from playlist_item where position > 0;
+    insert into provider_reference (id, media_item_id, provider, reference_type, external_id)
+    values ('alternate', 'album-1', 'synthetic', 'group', 'album-41');
+  `)
+  for (const table of [
+    'playlist',
+    'playlist_item',
+    'catalog_observation',
+    'provider_reference',
+  ])
+    await pool.query(`vacuum analyze ${table}`)
+  const { drainResourceSearchMarks } =
+    await import('@/services/resource-search-index')
+  const drained = await drainResourceSearchMarks(database, {
+    limit: 1_000,
+    budgetMs: 10_000,
+  })
+  expect(drained.pending).toBe(false)
+  await pool.query('vacuum analyze resource_search')
+  await pool.query('vacuum analyze resource_search_dirty')
+  for (const scope of ResourceSearchScopeSchema.options) {
+    const answer = await checkBudget(
+      `One album collection, scope ${scope}`,
+      2_000,
+      1,
+      () => read('shelf 33', scope),
+    )
+    expect(answer.groups).toMatchObject([
+      {
+        kind: 'collection',
+        total: 1,
+        results: [{ id: 'shelf-33', itemCount: 99 }],
+      },
+    ])
+  }
+})

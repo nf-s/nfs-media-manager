@@ -229,6 +229,9 @@ function playlistBranches(query: ResourceSearchQuery) {
         and library_playlist.type = ${smart ? 'smart' : 'playlist'}
         and library_playlist.deleted_at is null`
   }
+  // The directory can check membership across the whole catalogue. For a
+  // search hit, scope its playlist_item reads (including ranked and cross-
+  // listed members) to that collection, as the displayed count already does.
   const collection = (mediaType: 'album' | 'film') =>
     sql`select jsonb_build_object(
         'title', playlist.name, 'creators', ${noCreators}, 'artworkUrl', null,
@@ -236,7 +239,11 @@ function playlistBranches(query: ResourceSearchQuery) {
         'itemCount', ${collectionItemCount(mediaType, query)}) as data
       from playlist
       where page.kind = ${`${mediaType}-collection`} and playlist.id = page.id
-        and ${matchingCollections(mediaType, { libraryScope: 'all' }) ?? sql`true`}`
+        and exists (
+          with playlist_item as not materialized (
+            select * from playlist_item where playlist_id = page.id
+          )
+          select 1 where ${matchingCollections(mediaType, { libraryScope: 'all' }) ?? sql`true`})`
   return [
     sql`select jsonb_build_object(
         'title', p.name,
