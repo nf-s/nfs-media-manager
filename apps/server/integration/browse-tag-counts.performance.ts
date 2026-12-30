@@ -390,3 +390,58 @@ it('bounds the Has tags fields (TAGP-16)', async () => {
     expect(loops, `${label} loops`).toEqual([])
   }
 })
+
+it('bounds Tracks tag counts with overlapping artist profiles (TAGP-20)', async () => {
+  await seeded()
+  // As in the cold autocomplete fixture, half the tracks have a second
+  // credit. Shared labels must count once even when both profiles hold them.
+  await pool.query(`
+    insert into artist_provider_snapshot (id, artist_id, provider, payload, normalized_data)
+    select 'dense-profile-' || n, 'artist-' || n, 'dense-fixture', '{}',
+      jsonb_build_object('tags', (
+        select jsonb_build_array('Location Narrow') || jsonb_agg('Dense genre ' || label order by label)
+        from generate_series(1, 160) label
+        where label <= 24 or (n * n + n * label + label * label) % 177 < 40
+      ))
+    from generate_series(1, 1000) n;
+    insert into artist_provider_current_state (artist_id, provider, latest_snapshot_id)
+    select 'artist-' || n, 'dense-fixture', 'dense-profile-' || n from generate_series(1, 1000) n;
+    insert into media_credit (media_item_id, artist_id, role, billing_order)
+    select 'track-' || n, 'artist-' || (1 + (n + n / 40) % 1000), 'artist', 1
+    from generate_series(1, 20000, 2) n where (n - 1) % 1000 <> (n + n / 40) % 1000;
+  `)
+  for (const table of [
+    'artist_provider_snapshot',
+    'artist_provider_current_state',
+    'media_credit',
+  ])
+    await pool.query(`vacuum analyze ${table}`)
+
+  const { queryTrackTagCounts } = await import('@/services/browse-tag-counts')
+  // Materializing every set's keys spilled to disk. The per-set union
+  // used no temporary blocks and about 66k shared blocks.
+  const result = await checkBudget(
+    'track tag counts, overlapping artist profiles',
+    80_000,
+    6,
+    () => queryTrackTagCounts(TrackTagCountsQuerySchema.parse({})),
+  )
+  expect(result.total).toBe(20_000)
+  // Auto omits the 2,179 tracks with two or more visible album tags.
+  expect(result.tags.find((tag) => tag.key === 'dense genre 1')).toMatchObject({
+    count: 17_821,
+    artist: 20_000,
+    track: 0,
+    album: 0,
+  })
+  // Some tracks have this tag directly and through both credits.
+  const explicit = await queryTrackTagCounts(
+    TrackTagCountsQuerySchema.parse({ tagLevels: 'track,artist' }),
+  )
+  expect(
+    explicit.tags.find((tag) => tag.key === 'location narrow'),
+  ).toMatchObject({
+    count: 20_000,
+    artist: 20_000,
+  })
+})

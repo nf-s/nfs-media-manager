@@ -255,6 +255,9 @@ const spokenKeys = sql`spoken_keys as materialized (
  * and a set's keys once per set. A key a group has from both its album and its
  * artists is taken off once. Own tags are read per track and the overlap with
  * the inherited keys is taken off, so each track counts once per tag.
+ * Keep the lists together until their set has a weight. Deduplicating keys
+ * within one set avoids materializing every (set, key) pair at once. Look up
+ * own-tag overlaps by list ID so that join need not sort whole key arrays.
  */
 function trackCountCtes(levels: TagLevels | undefined) {
   const own = sql`select key, count(*) as n from own_keys group by key`
@@ -288,26 +291,31 @@ function trackCountCtes(levels: TagLevels | undefined) {
         select distinct k.g, k.key, k.size from inherited_album_keys k
         join ${inSet(sql`k`)}
       ) hits group by key`)
+  // An own key may also be on the album and on several artist lists.
+  // Subtract it once even when Artist is the only inherited location.
   if (trackLevel && (albumLevel || artistLevel))
     parts.push(
-      sql`select key, -count(*) as n from (${sql.join(
-        [
-          ...(albumLevel
-            ? [
-                sql`select o.id, o.key from own_keys o join tracks t using (id)
+      sql`select key, -count(*) as n from (
+        select distinct id, key from (${sql.join(
+          [
+            ...(albumLevel
+              ? [
+                  sql`select o.id, o.key from own_keys o join tracks t using (id)
                 join group_album_keys a on a.g = t.g and a.key = o.key`,
-              ]
-            : []),
-          ...(artistLevel
-            ? [
-                sql`select o.id, o.key from own_keys o join tracks t using (id)
+                ]
+              : []),
+            ...(artistLevel
+              ? [
+                  sql`select o.id, o.key from own_keys o join tracks t using (id)
                 join group_flags g using (g)
-                join ${inSet(sql`g`, sql`o.key`)} where ${sparse}`,
-              ]
-            : []),
-        ],
-        sql` union `,
-      )}) o where ${unspoken} group by key`,
+                join set_lists sl on sl.set_id = g.set_id
+                where ${sparse} and ((select labels from artist_keys_by_list) -> sl.list_id::text) ? o.key`,
+                ]
+              : []),
+          ],
+          sql` union all `,
+        )}) o where ${unspoken}
+      ) hits group by key`,
     )
   const flags = levels
     ? sql`group_flags as materialized (select g.*, true as sparse from groups g)`
@@ -326,6 +334,9 @@ function trackCountCtes(levels: TagLevels | undefined) {
       from artist_provider_current_state state
       where state.artist_id in (select artist_id from track_credits)`)},
     ${listSetCtes(sql`select c.id, l.list_id from track_credits c join artist_list l using (artist_id)`)},
+    artist_keys_by_list as materialized (
+      select jsonb_object_agg(list_id, keys) as labels from list_key_arrays
+    ),
     ${artistItemCtes()},
     tracks as materialized (
       select keyed.*, dense_rank() over (order by keyed.album_id, keyed.own, keyed.set_id) as g
@@ -377,7 +388,12 @@ function trackCountCtes(levels: TagLevels | undefined) {
     ),
     set_key_counts as materialized (
       select k.key, sum(s.size) as n, sum(s.free) as free, sum(s.owned) as owned
-      from set_keys k join set_sizes s using (set_id) group by k.key
+      from set_sizes s join set_ids i using (set_id)
+      cross join artist_keys_by_list tags
+      cross join lateral (
+        select distinct key from unnest(i.lists) l(list_id)
+        cross join lateral jsonb_array_elements_text(tags.labels -> l.list_id::text) label(key)
+      ) k group by k.key
     ),
     first_counts as (
       select key, sum(n)::int as n from (${parts.length ? sql.join(parts, sql` union all `) : own}) parts
@@ -511,7 +527,7 @@ function artistItemCtes() {
 
 /**
  * Each item's set of artist tag lists (`item_set`: `id`, `set_id`) and each
- * set's keys (`set_keys`), from `itemLists` (`id`, `list_id`). Items whose
+ * set's lists (`set_lists`), from `itemLists` (`id`, `list_id`). Items whose
  * artists hold the same lists share a set.
  */
 function listSetCtes(itemLists: SQL) {
@@ -529,11 +545,6 @@ function listSetCtes(itemLists: SQL) {
     set_lists as materialized (
       select s.set_id, list.list_id from set_ids s
       cross join lateral unnest(s.lists) as list(list_id)
-    ),
-    set_keys as materialized (
-      select distinct s.set_id, k.key from set_ids s
-      cross join lateral unnest(s.lists) as list(list_id)
-      join list_keys k using (list_id)
     )`
 }
 
@@ -596,6 +607,11 @@ function albumCountCtes(levels: TagLevels | undefined) {
       from artist_provider_current_state state
       where state.artist_id in (select artist_id from pool_credits)`)},
     ${listSetCtes(sql`select c.id, l.list_id from pool_credits c join artist_list l using (artist_id)`)},
+    set_keys as materialized (
+      select distinct s.set_id, k.key from set_ids s
+      cross join lateral unnest(s.lists) as list(list_id)
+      join list_keys k using (list_id)
+    ),
     ${artistItemCtes()},
     dense_albums as materialized (${albumsWithEnoughTags(sql`select id from pool`)}),
     set_sizes as materialized (
