@@ -112,6 +112,7 @@
   --ds-row: 32px; /* table row */
   --ds-row-media: 48px; /* list row with artwork */
   --ds-head: 28px; /* table header */
+  --ds-tree-step: 12px; /* indent of one level in a tree with hairlines */
   --ds-inspector: 600px;
   --ds-detail-browse-height: 420px; /* nested Browse viewport when space is limited */
 }

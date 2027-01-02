@@ -1,18 +1,23 @@
 'use client'
 
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ChevronDown, ChevronRight, Maximize2, X } from 'lucide-react'
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
+import { ChevronDown, ChevronRight, Maximize2 } from 'lucide-react'
 import { useMutation } from '@tanstack/react-query'
 import { Notice, State, Skeleton } from '@repo/ui/components/ds/feedback'
-import { Meter } from '@repo/ui/components/ds/meter'
-import {
-  Pill,
-  PillLabel,
-  PillModeGlyph,
-  Pills,
-} from '@repo/ui/components/ds/pill'
+import { Pill, Pills, type PillMode } from '@repo/ui/components/ds/pill'
 import { SidePane, WorkArea } from '@repo/ui/components/ds/side-pane'
-import { TagModeButtons } from '@repo/ui/components/ds/tag-mode'
+import {
+  CountShare,
+  TagModeButtons,
+  TagNameButton,
+} from '@repo/ui/components/ds/tag-mode'
 import { Button } from '@repo/ui/components/ui/button'
 import {
   TableBody,
@@ -33,12 +38,14 @@ import {
 } from '@repo/schemas/tag-counts'
 import { useConfig } from '@/components/providers'
 import type { BrowseTagPanel } from '@/hooks/useBrowseTagPanel'
-import { useVirtualTable } from '@/hooks/useVirtualTable'
+import { useEvidenceTableRows, useVirtualTable } from '@/hooks/useVirtualTable'
 import { fetchApiData } from '@/utils/api'
 import {
   libraryTagCountParams,
   narrowFilters,
+  readTagPanelWidths,
   removeTagFilter,
+  storeTagPanelWidths,
   tagCellFilter,
   tagCellQuery,
   tagColumnLabel,
@@ -53,18 +60,20 @@ import {
   tagLocationLabel,
   tagLocations,
   tagNumberLabel,
+  tagPanelWideWidths,
   tagPanelWidths,
-  toggleAllTags,
+  tagTreeStep,
   toggleTagFilter,
-  toggleTagRow,
   type TagLocation,
   type TagPanelColumn,
+  type TagPanelLibrary,
   type TagPanelRow,
+  type TagPanelStoredWidths,
 } from '@/utils/browse-tags'
 import { errorMessage } from './lastfm-sync'
 import { FilterDialog } from './browse-filter-panel'
 import { ReadButton } from './read-button'
-import { SecondaryVirtualRows } from './secondary-table'
+import { SecondaryTableSearch, SecondaryVirtualRows } from './secondary-table'
 
 const panelLabel = 'Tags of these results'
 const groupedMessage = 'Tags are not counted while recordings are grouped.'
@@ -133,38 +142,16 @@ export function BrowseTagsWorkArea<Item extends { id: string }>({
   itemLabel: string
 }) {
   const [evidence, setEvidence] = useState<EvidenceSpec>()
-  const pane = useRef<HTMLDivElement>(null)
-  const [scrolled, setScrolled] = useState(false)
-  // Another layout, page or Ratings view starts the panel at the top.
-  useEffect(() => {
-    pane.current?.scrollTo({ top: 0, left: 0 })
-  }, [panel.scrollIdentity])
-  const table = (sheet: boolean, pinned: boolean) => (
-    <BrowseTagsTable
-      panel={panel}
-      sheet={sheet}
-      pinned={pinned}
-      scrolled={pinned && scrolled}
-      onEvidence={setEvidence}
-    />
-  )
   return (
     <>
       {panel.docked && (
-        <SidePane aria-label={panelLabel} wide={panel.state.wide}>
-          <TableScroll
-            ref={pane}
-            className="browse-tags-scroll"
-            role="region"
-            aria-label={panelLabel}
-            onScroll={(event) => {
-              const sideways = event.currentTarget.scrollLeft > 0
-              if (sideways !== scrolled) setScrolled(sideways)
-            }}
-          >
-            {table(false, true)}
-          </TableScroll>
-        </SidePane>
+        <TagsSidePane library={panel.library} wide={panel.state.wide}>
+          <BrowseTagsContent
+            panel={panel}
+            sheet={false}
+            onEvidence={setEvidence}
+          />
+        </TagsSidePane>
       )}
       {results}
       {panel.sheet && (
@@ -174,10 +161,10 @@ export function BrowseTagsWorkArea<Item extends { id: string }>({
           label={panelLabel}
           title={`Tags of these ${panel.library}`}
           closeLabel="Close"
-          bodyClassName="browse-tags-sheet ds-table-wrap"
+          bodyClassName="browse-tags-sheet"
           onClose={panel.closeSheet}
         >
-          {table(true, false)}
+          <BrowseTagsContent panel={panel} sheet onEvidence={setEvidence} />
         </FilterDialog>
       )}
       {evidence && (
@@ -198,7 +185,145 @@ export function BrowseTagsWorkArea<Item extends { id: string }>({
   )
 }
 
-/** The table of the panel and of the sheet. */
+/**
+ * The docked panel and its divider. The width is kept for each form, for
+ * every library, in browser storage as the detail drawer keeps its own.
+ */
+function TagsSidePane({
+  library,
+  wide,
+  children,
+}: {
+  library: TagPanelLibrary
+  wide: boolean
+  children: ReactNode
+}) {
+  const [widths, setWidths] = useState<TagPanelStoredWidths>({})
+  useLayoutEffect(() => setWidths(readTagPanelWidths()), [])
+  const form = wide ? 'wide' : 'docked'
+  return (
+    <SidePane
+      aria-label={panelLabel}
+      width={widths[form]}
+      usual={wide ? tagPanelWideWidths[library] : undefined}
+      dividerLabel="Resize tags panel"
+      onWidthChange={(width) => {
+        const next = { ...widths, [form]: width }
+        setWidths(next)
+        storeTagPanelWidths(next)
+      }}
+    >
+      {children}
+    </SidePane>
+  )
+}
+
+/** Find a tag and the panel's buttons over the scrolling table. */
+function BrowseTagsContent({
+  panel,
+  sheet,
+  onEvidence,
+}: {
+  panel: BrowseTagPanel
+  sheet: boolean
+  onEvidence: (spec: EvidenceSpec) => void
+}) {
+  const scroller = useRef<HTMLDivElement>(null)
+  const [scrolled, setScrolled] = useState(false)
+  const coarse = useEvidenceTableRows(true).dataTouch !== undefined
+  // A narrow Tag column indents less, so the deepest names keep their room.
+  // The step is set only when it changes: it restyles every row.
+  useLayoutEffect(() => {
+    const element = scroller.current
+    const column = element?.querySelector('th')
+    if (!element || !column || typeof ResizeObserver === 'undefined') return
+    let current = 0
+    const fit = () => {
+      const step = tagTreeStep(column.offsetWidth)
+      if (step === current || !column.offsetWidth) return
+      current = step
+      element.style.setProperty('--ds-tree-step', `${step}px`)
+    }
+    fit()
+    const observer = new ResizeObserver(fit)
+    observer.observe(column)
+    return () => observer.disconnect()
+  }, [])
+  // Another layout, page or Ratings view starts the panel at the top, and so
+  // does a change to Find a tag, whose first matches are there.
+  useEffect(() => {
+    scroller.current?.scrollTo({ top: 0, left: 0 })
+  }, [panel.scrollIdentity, panel.find])
+  return (
+    <>
+      <BrowseTagsHead panel={panel} sheet={sheet} />
+      <TableScroll
+        ref={scroller}
+        className="browse-tags-scroll"
+        role="region"
+        aria-label={panelLabel}
+        onScroll={(event) => {
+          const sideways = event.currentTarget.scrollLeft > 0
+          if (sideways !== scrolled) setScrolled(sideways)
+        }}
+      >
+        <BrowseTagsTable
+          panel={panel}
+          sheet={sheet}
+          touch={sheet || coarse}
+          scrolled={!sheet && scrolled}
+          onEvidence={onEvidence}
+        />
+      </TableScroll>
+    </>
+  )
+}
+
+/** Find a tag, Expand all and, in the docked panel, the wide form. */
+export function BrowseTagsHead({
+  panel,
+  sheet,
+}: {
+  panel: Pick<
+    BrowseTagPanel,
+    'state' | 'find' | 'setFind' | 'expandedAll' | 'toggleAll' | 'widen'
+  >
+  sheet: boolean
+}) {
+  return (
+    <div className="browse-tags-head">
+      <SecondaryTableSearch
+        label="Find a tag"
+        value={panel.find}
+        onChange={panel.setFind}
+      />
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        disabled={Boolean(panel.find.trim())}
+        onClick={panel.toggleAll}
+      >
+        {panel.expandedAll ? 'Collapse all' : 'Expand all'}
+      </Button>
+      {!sheet && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          icon
+          aria-pressed={panel.state.wide}
+          aria-label="Counts per tag location and in the library"
+          title="Counts per tag location and in the library"
+          onClick={panel.widen}
+        >
+          <Maximize2 className="ds-i" data-size="sm" aria-hidden />
+        </Button>
+      )}
+    </div>
+  )
+}
+
 /** What the table reads of the panel. */
 export type BrowseTagsTableState = Pick<
   BrowseTagPanel,
@@ -212,54 +337,52 @@ export type BrowseTagsTableState = Pick<
   | 'grouped'
   | 'filters'
   | 'changeFilters'
-  | 'expansion'
-  | 'setExpansion'
+  | 'toggleRow'
+  | 'find'
   | 'sort'
-  | 'widen'
 >
 
-export function BrowseTagsTable({
-  panel,
-  sheet,
+function tagColumns(library: TagPanelLibrary, wide: boolean): TagPanelColumn[] {
+  return wide ? ['count', ...tagLocations(library), 'library'] : ['count']
+}
+
+type TagRowActions = {
+  toggleRow: (id: string) => void
+  toggleFilter: (change: { row: TagPanelRow; mode: PillMode }) => void
+  removeFilter: (row: TagPanelRow) => void
+}
+
+/**
+ * The tag rows. They are drawn again only when what they show changes, not
+ * each time the page renders, as it does at every step of a drag.
+ */
+const TagRows = memo(function TagRows({
+  rows,
+  library,
+  wide,
   pinned,
-  scrolled = false,
+  touch,
+  total,
+  actions,
   onEvidence,
 }: {
-  panel: BrowseTagsTableState
-  sheet: boolean
+  rows: readonly TagPanelRow[]
+  library: TagPanelLibrary
+  wide: boolean
   pinned: boolean
-  scrolled?: boolean
+  touch: boolean
+  total: number
+  actions: TagRowActions
   onEvidence: (spec: EvidenceSpec) => void
 }) {
-  const { state, library, rows, total } = panel
-  const nouns = library
-  const wide = sheet || state.wide
-  const locations = wide ? tagLocations(library) : []
-  const columns: TagPanelColumn[] = wide
-    ? ['count', ...locations, 'library']
-    : ['count']
-  const widths = tagPanelWidths
-  const columnWidths = [
-    widths.tag,
-    widths.count,
-    ...locations.map(() => widths.location),
-    ...(wide ? [widths.library] : []),
-  ]
-  const sortDirection = (key: TagPanelColumn | 'name') =>
-    state.sort === key ? state.direction : undefined
-  const ariaSort = (key: TagPanelColumn | 'name') =>
-    state.sort === key
-      ? state.direction === 'asc'
-        ? 'ascending'
-        : 'descending'
-      : undefined
+  const columns = tagColumns(library, wide)
 
   function number(row: TagPanelRow, column: TagPanelColumn) {
     const value = row.cells[column]
     if (value === undefined)
       return <Skeleton width="60%" height={10} className="browse-tags-none" />
     if (!value) return <span className="ds-muted browse-tags-none">{none}</span>
-    const label = tagNumberLabel(value, nouns, row, column)
+    const label = tagNumberLabel(value, library, row, column)
     return (
       <Button
         type="button"
@@ -275,19 +398,7 @@ export function BrowseTagsTable({
     )
   }
 
-  function changeFilters(next: ReturnType<typeof toggleTagFilter>) {
-    panel.changeFilters(next)
-  }
-
   function tagCell(row: TagPanelRow) {
-    if (row.kind === 'with' || row.kind === 'without')
-      return (
-        <span className="ds-cell-id">
-          <span className="sec-tree-spacer" aria-hidden="true" />
-          <span className="ds-cell-title">{row.name}</span>
-        </span>
-      )
-    const tag = { key: row.key, name: row.name }
     return (
       <span className="ds-cell-id">
         {row.subtags > 0 ? (
@@ -298,9 +409,7 @@ export function BrowseTagsTable({
             icon
             aria-expanded={row.expanded}
             aria-label={`${row.expanded ? 'Hide' : 'Show'} subtags of ${row.name}`}
-            onClick={() =>
-              panel.setExpansion((expansion) => toggleTagRow(expansion, row.id))
-            }
+            onClick={() => actions.toggleRow(row.id)}
           >
             {row.expanded ? (
               <ChevronDown className="ds-i" aria-hidden="true" />
@@ -311,71 +420,127 @@ export function BrowseTagsTable({
         ) : (
           <span className="sec-tree-spacer" aria-hidden="true" />
         )}
-        {row.kind === 'outside' ? (
-          <span className="ds-cell-title">{row.name}</span>
-        ) : row.mode ? (
-          <Pill asChild mode={row.mode} size="md">
-            <button
-              type="button"
-              title="Remove this filter"
-              onClick={() =>
-                changeFilters(removeTagFilter(panel.filters, row.key))
-              }
-            >
-              <PillModeGlyph mode={row.mode} />
-              <PillLabel>{row.name}</PillLabel>
-              <X className="ds-i" aria-hidden="true" />
-            </button>
-          </Pill>
-        ) : (
-          <button
-            type="button"
-            className="ds-cell-title browse-tags-name"
-            title={`Match any: show ${nouns} with ${row.name}`}
-            onClick={() =>
-              changeFilters(toggleTagFilter(panel.filters, tag, 'any'))
+        {row.kind === 'tag' ? (
+          <TagNameButton
+            name={row.name}
+            mode={row.mode}
+            title={
+              row.mode
+                ? 'Remove this filter'
+                : `Match any: show ${library} with ${row.name}`
             }
-          >
-            {row.name}
-          </button>
+            onClick={() =>
+              row.mode
+                ? actions.removeFilter(row)
+                : actions.toggleFilter({ row, mode: 'any' })
+            }
+          />
+        ) : (
+          <span className="ds-tag-name">{row.name}</span>
         )}
         {row.subtags > 0 && (
           <span
-            className="ds-muted ds-num"
+            className="ds-cell-note ds-num"
             title={`${formatCount(row.subtags)} subtags in these results`}
           >
             {formatCount(row.subtags)}
           </span>
-        )}
-        {row.kind === 'tag' && (
-          <TagModeButtons
-            name={row.name}
-            mode={row.mode}
-            onRequire={() =>
-              changeFilters(toggleTagFilter(panel.filters, tag, 'required'))
-            }
-            onExclude={() =>
-              changeFilters(toggleTagFilter(panel.filters, tag, 'exclude'))
-            }
-          />
         )}
       </span>
     )
   }
 
   function share(row: TagPanelRow) {
-    const pool = total ?? 0
-    const percent = pool > 0 ? (row.cells.count / pool) * 100 : 0
     return (
-      <span className="browse-tags-share">
-        {number(row, 'count')}
-        <Meter value={Number(percent.toFixed(1))} />
-        <span className="ds-cell-note ds-num">
-          {formatShare(row.cells.count, pool)}
-        </span>
-      </span>
+      <CountShare
+        count={number(row, 'count')}
+        share={formatShare(row.cells.count, total)}
+        touch={touch}
+        actions={
+          row.kind === 'tag' && (
+            <TagModeButtons
+              name={row.name}
+              mode={row.mode}
+              onRequire={() => actions.toggleFilter({ row, mode: 'required' })}
+              onExclude={() => actions.toggleFilter({ row, mode: 'exclude' })}
+            />
+          )
+        }
+      />
     )
   }
+
+  return rows.map((row) => (
+    <TableRow
+      key={row.id}
+      summary={row.kind === 'with' || row.kind === 'without'}
+      context={row.context}
+    >
+      <TableCell
+        level={row.depth}
+        sticky={pinned ? 0 : undefined}
+        stickyEdge={pinned}
+      >
+        {tagCell(row)}
+      </TableCell>
+      {columns.map((column) => (
+        <TableCell key={column} align="end">
+          {column === 'count' ? share(row) : number(row, column)}
+        </TableCell>
+      ))}
+    </TableRow>
+  ))
+})
+
+/** The table of the panel and of the sheet. */
+export function BrowseTagsTable({
+  panel,
+  sheet,
+  touch,
+  scrolled = false,
+  onEvidence,
+}: {
+  panel: BrowseTagsTableState
+  sheet: boolean
+  /** Rows at the touch height, with Require and Exclude always shown. */
+  touch: boolean
+  scrolled?: boolean
+  onEvidence: (spec: EvidenceSpec) => void
+}) {
+  const { state, library, rows, total } = panel
+  const nouns = library
+  const wide = sheet || state.wide
+  const locations = wide ? tagLocations(library) : []
+  const columns = tagColumns(library, wide)
+  const pinned = !sheet
+  const widths = tagPanelWidths
+  const others = [
+    ...locations.map(() => widths.location),
+    ...(wide ? [widths.library] : []),
+  ]
+  const beyond = others.reduce((sum, width) => sum + width, 0)
+  const sortDirection = (key: TagPanelColumn | 'name') =>
+    state.sort === key ? state.direction : undefined
+  const ariaSort = (key: TagPanelColumn | 'name') =>
+    state.sort === key
+      ? state.direction === 'asc'
+        ? 'ascending'
+        : 'descending'
+      : undefined
+
+  const latest = useRef(panel)
+  latest.current = panel
+  const [actions] = useState<TagRowActions>(() => ({
+    toggleRow: (id) => latest.current.toggleRow(id),
+    toggleFilter: ({ row, mode }) =>
+      latest.current.changeFilters(
+        toggleTagFilter(latest.current.filters, row, mode),
+      ),
+    removeFilter: (row) =>
+      latest.current.changeFilters(
+        removeTagFilter(latest.current.filters, row.key),
+      ),
+  }))
 
   return (
     <table
@@ -383,11 +548,16 @@ export function BrowseTagsTable({
       data-density="compact"
       data-layout="fixed"
       data-scrolled={scrolled ? '' : undefined}
+      data-touch={touch ? '' : undefined}
       aria-label={`Tags of the matching ${nouns}`}
       aria-busy={panel.counting || undefined}
-      style={{ width: columnsWidth(columnWidths) }}
+      // The sheet's first two columns take the screen; the others follow.
+      style={{
+        width: sheet ? `calc(100% + ${beyond}px)` : '100%',
+        minWidth: widths.tag + widths.count + beyond,
+      }}
     >
-      <TableColumns widths={columnWidths} />
+      <TableColumns widths={[undefined, widths.count, ...others]} />
       <TableHeader>
         <TableRow>
           <TableHead
@@ -395,36 +565,12 @@ export function BrowseTagsTable({
             stickyEdge={pinned}
             aria-sort={ariaSort('name')}
           >
-            <span className="browse-tags-head">
-              <TableSortButton
-                direction={sortDirection('name')}
-                onClick={() => panel.sort('name')}
-              >
-                Tag
-              </TableSortButton>
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                onClick={() => panel.setExpansion(toggleAllTags)}
-              >
-                {panel.expansion.all ? 'Collapse all' : 'Expand all'}
-              </Button>
-              {!sheet && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  icon
-                  aria-pressed={state.wide}
-                  aria-label="Counts per tag location and in the library"
-                  title="Counts per tag location and in the library"
-                  onClick={panel.widen}
-                >
-                  <Maximize2 className="ds-i" data-size="sm" aria-hidden />
-                </Button>
-              )}
-            </span>
+            <TableSortButton
+              direction={sortDirection('name')}
+              onClick={() => panel.sort('name')}
+            >
+              Tag
+            </TableSortButton>
           </TableHead>
           {columns.map((column) => (
             <TableHead key={column} align="end" aria-sort={ariaSort(column)}>
@@ -455,23 +601,21 @@ export function BrowseTagsTable({
           <TableState colSpan={columns.length + 1}>
             <Skeleton width={120} height={12} />
           </TableState>
+        ) : !rows.length ? (
+          <TableState colSpan={columns.length + 1}>
+            <State size="sm" title="No tags match." />
+          </TableState>
         ) : (
-          rows.map((row) => (
-            <TableRow
-              key={row.id}
-              depth={row.depth}
-              summary={row.kind === 'with' || row.kind === 'without'}
-            >
-              <TableCell sticky={pinned ? 0 : undefined} stickyEdge={pinned}>
-                {tagCell(row)}
-              </TableCell>
-              {columns.map((column) => (
-                <TableCell key={column} align="end">
-                  {column === 'count' ? share(row) : number(row, column)}
-                </TableCell>
-              ))}
-            </TableRow>
-          ))
+          <TagRows
+            rows={rows}
+            library={library}
+            wide={wide}
+            pinned={pinned}
+            touch={touch}
+            total={total ?? 0}
+            actions={actions}
+            onEvidence={onEvidence}
+          />
         )}
         {panel.countError && rows && (
           <TableState colSpan={columns.length + 1} error>

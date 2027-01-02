@@ -128,6 +128,7 @@ TableBody.displayName = 'TableBody'
  * depth 1. `part` is one part of the record in the row above it, shown
  * while that record's `TablePartToggle` is open. `summary` is a total above
  * the rows it sums, such as With tags over a tag tree, on the sunken fill.
+ * `context` is a row listed only for a match beneath it: its name is muted.
  */
 export const TableRow = React.forwardRef<
   HTMLTableRowElement,
@@ -139,6 +140,7 @@ export const TableRow = React.forwardRef<
     depth?: number
     part?: boolean
     summary?: boolean
+    context?: boolean
   }
 >(
   (
@@ -150,6 +152,7 @@ export const TableRow = React.forwardRef<
       depth,
       part,
       summary,
+      context,
       style,
       ...props
     },
@@ -168,6 +171,7 @@ export const TableRow = React.forwardRef<
         data-child={(depth === undefined ? child : nested) ? '' : undefined}
         data-part={part ? '' : undefined}
         data-summary={summary ? '' : undefined}
+        data-context={context ? '' : undefined}
         style={nested ? { ...style, ...nesting } : style}
         {...props}
       />
@@ -214,19 +218,34 @@ TableHead.displayName = 'TableHead'
 
 export const TableCell = React.forwardRef<
   HTMLTableCellElement,
-  Omit<React.TdHTMLAttributes<HTMLTableCellElement>, 'align'> & CellLayout
+  Omit<React.TdHTMLAttributes<HTMLTableCellElement>, 'align'> &
+    CellLayout & {
+      /**
+       * The identity cell of a tree with many levels, and its level from 0:
+       * a small step and a hairline per level in place of the wide indent of
+       * `TableRow depth`, which is left out.
+       */
+      level?: number
+    }
 >(
   (
-    { className, align, sticky, stickyEdge, stickyEnd, style, ...props },
+    { className, align, sticky, stickyEdge, stickyEnd, level, style, ...props },
     ref,
-  ) => (
-    <td
-      ref={ref}
-      className={className}
-      {...cellLayout({ align, sticky, stickyEdge, stickyEnd }, style)}
-      {...props}
-    />
-  ),
+  ) => {
+    const nesting: Record<string, number> = level ? { '--ds-depth': level } : {}
+    return (
+      <td
+        ref={ref}
+        className={className}
+        data-level={level}
+        {...cellLayout(
+          { align, sticky, stickyEdge, stickyEnd },
+          level ? { ...style, ...nesting } : style,
+        )}
+        {...props}
+      />
+    )
+  },
 )
 TableCell.displayName = 'TableCell'
 

@@ -84,16 +84,61 @@ export function tagLocations(library: TagPanelLibrary): TagLocation[] {
 }
 
 /**
- * Column widths in pixels: tag, first count, each location, library. The
- * panel and the phone sheet share them: the tag and first count columns
- * together fit a 375px phone, so the sheet opens with both whole and the
- * location columns a swipe away.
+ * Column widths in pixels. Tag takes the width that is left and is never
+ * less than `tag`; the panel then scrolls sideways. The phone sheet gives
+ * Tag and the first count the width of the screen, so it opens with both
+ * whole and the other columns a swipe away.
  */
 export const tagPanelWidths = {
-  tag: 212,
-  count: 150,
+  tag: 214,
+  count: 104,
   location: 92,
   library: 78,
+}
+
+/**
+ * The indent of one level, in whole pixels, in a Tag column of this width: 12,
+ * and down to 4 in a narrow one. The ninth level keeps 182px after its
+ * indent, which holds its toggle and a filter chip with a word of 15 letters.
+ */
+export function tagTreeStep(tagWidth: number) {
+  return Math.max(4, Math.min(12, Math.floor((tagWidth - 182) / 8)))
+}
+
+/** The wide panel's width until the divider sets one: room for its columns. */
+export const tagPanelWideWidths: Record<TagPanelLibrary, string> = {
+  tracks: 'min(63%, 680px)',
+  albums: 'min(63%, 680px)',
+  films: 'min(63%, 460px)',
+}
+
+const TagPanelStoredWidthsSchema = z.object({
+  docked: z.number().finite().positive().optional(),
+  wide: z.number().finite().positive().optional(),
+})
+
+/** The widths set with the divider, one for each form of the panel. */
+export type TagPanelStoredWidths = z.infer<typeof TagPanelStoredWidthsSchema>
+
+const storedWidthsKey = 'browse-tags-panel:width'
+
+export function readTagPanelWidths(): TagPanelStoredWidths {
+  try {
+    const raw = window.localStorage.getItem(storedWidthsKey)
+    return TagPanelStoredWidthsSchema.catch({}).parse(
+      raw ? JSON.parse(raw) : {},
+    )
+  } catch {
+    return {}
+  }
+}
+
+export function storeTagPanelWidths(widths: TagPanelStoredWidths) {
+  try {
+    window.localStorage.setItem(storedWidthsKey, JSON.stringify(widths))
+  } catch {
+    // The width still applies until the page is left.
+  }
 }
 
 export const outsideKey = '~outside'
@@ -124,6 +169,8 @@ export type TagPanelRow = {
   expanded: boolean
   /** Its mode when the tag is in the Tags filter. */
   mode?: PillMode
+  /** Listed while finding a tag only for a match beneath it. */
+  context?: boolean
 }
 
 export type TagExpansion = {
@@ -146,6 +193,11 @@ export function tagFilterModes(filters: readonly BrowseFilter[]) {
     if (!modes.has(key)) modes.set(key, filter.mode ?? 'any')
   }
   return modes
+}
+
+/** Text compared without case or accents, as Find a tag compares it. */
+function foldTagText(value: string) {
+  return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 }
 
 const collator = new Intl.Collator('en', {
@@ -208,6 +260,10 @@ export function sortTagSiblings<Item extends Node>(
  * expanded row followed by its listed subtags), then Outside the hierarchy.
  * Every tag the counts read returns is listed: it lists the tags with a
  * count in any column and the Tags filter's tags with their parents.
+ *
+ * With `find` the rows are the tags whose name contains it and the tags above
+ * them, opened down to each match, without the summary rows. `expansion` then
+ * holds the rows opened or closed by hand while finding.
  */
 export function tagPanelRows({
   counts,
@@ -216,6 +272,7 @@ export function tagPanelRows({
   sort,
   direction,
   expansion,
+  find = '',
 }: {
   counts: TagCounts
   library?: TagCounts
@@ -223,6 +280,7 @@ export function tagPanelRows({
   sort: TagPanelSort
   direction: TagPanelDirection
   expansion: TagExpansion
+  find?: string
 }): TagPanelRow[] {
   const modes = tagFilterModes(filters)
   const libraryCounts = new Map(
@@ -270,10 +328,30 @@ export function tagPanelRows({
     members.some(
       (child) => child.count === 0 && holdsFilter(child.key, new Set()),
     )
-  const open = (id: string, members: readonly TagCount[]) =>
-    members.length > 0 &&
-    (forced(members) ||
-      (expansion.all ? !expansion.toggled.has(id) : expansion.toggled.has(id)))
+  const query = foldTagText(find).trim()
+  const matches = (tag: TagCount) => foldTagText(tag.name).includes(query)
+  // Whether a tag beneath this one matches Find a tag.
+  const below = new Map<string, boolean>()
+  function matchesBelow(key: string, seen: ReadonlySet<string>): boolean {
+    const known = below.get(key)
+    if (known !== undefined) return known
+    const next = new Set(seen).add(key)
+    const result = (children.get(key) ?? []).some(
+      (child) =>
+        !next.has(child.key) &&
+        (matches(child) || matchesBelow(child.key, next)),
+    )
+    below.set(key, result)
+    return result
+  }
+  const found = (tag: TagCount) =>
+    matches(tag) || matchesBelow(tag.key, new Set())
+  const open = (id: string, members: readonly TagCount[], hit: boolean) => {
+    if (!members.length) return false
+    const toggled = expansion.toggled.has(id)
+    if (query) return hit !== toggled
+    return forced(members) || expansion.all !== toggled
+  }
 
   const rows: TagPanelRow[] = []
   const summary = (kind: 'with' | 'without'): TagPanelRow => {
@@ -305,7 +383,7 @@ export function tagPanelRows({
       expanded: false,
     }
   }
-  rows.push(summary('with'), summary('without'))
+  if (!query) rows.push(summary('with'), summary('without'))
   const withNode = (tag: TagCount) => ({ ...node(tag), tag })
 
   function visit(
@@ -319,7 +397,8 @@ export function tagPanelRows({
     const members = (children.get(tag.key) ?? []).filter(
       (child) => !ancestors.has(child.key),
     )
-    const expanded = open(id, members)
+    const hit = Boolean(query) && matchesBelow(tag.key, new Set())
+    const expanded = open(id, members, hit)
     rows.push({
       kind: 'tag',
       id,
@@ -328,18 +407,26 @@ export function tagPanelRows({
       subtags: members.length,
       expanded,
       mode: modes.get(tag.key),
+      context: Boolean(query) && !matches(tag),
     })
     if (!expanded) return
     const within = new Set(ancestors).add(tag.key)
-    for (const child of sortTagSiblings(members.map(withNode), sort, direction))
+    const listed = hit ? members.filter(found) : members
+    for (const child of sortTagSiblings(listed.map(withNode), sort, direction))
       visit(child.tag, id, depth + 1, within)
   }
-  for (const root of sortTagSiblings(roots.map(withNode), sort, direction))
+  const listedRoots = query ? roots.filter(found) : roots
+  for (const root of sortTagSiblings(
+    listedRoots.map(withNode),
+    sort,
+    direction,
+  ))
     visit(root.tag, '', 0, new Set())
 
-  if (outside.length) {
+  const loose = query ? outside.filter(matches) : outside
+  if (loose.length) {
     const id = `/${outsideKey}`
-    const expanded = open(id, outside)
+    const expanded = open(id, loose, Boolean(query))
     rows.push({
       kind: 'outside',
       id,
@@ -350,10 +437,11 @@ export function tagPanelRows({
       subtags: outside.length,
       descendants: 0,
       expanded,
+      context: Boolean(query),
     })
     if (expanded)
       for (const member of sortTagSiblings(
-        outside.map(withNode),
+        loose.map(withNode),
         sort,
         direction,
       ))

@@ -941,6 +941,39 @@
               ]),
           },
           {
+            id: 'wrapping-pill',
+            title: 'Wrapping pill',
+            body:
+              g.spec(
+                g.flow(
+                  [
+                    ['any', 'Ambient', 'one line · 24'],
+                    [
+                      'required',
+                      'Instrumental Tape and Loop Composition',
+                      'required · 180px',
+                    ],
+                    [
+                      'exclude',
+                      'Electroacoustic Improvisation',
+                      'excluded · 180px',
+                    ],
+                  ].map(([mode, name, cap]) =>
+                    g.item(
+                      `<span style="display:flex;width:180px">${D.tagName(name, mode, 'Remove this filter')}</span>`,
+                      cap,
+                    ),
+                  ),
+                  { top: true },
+                ),
+              ) +
+              g.rules([
+                '<b>A pill whose label wraps</b> (<code>ds-pill[data-wrap]</code>) shows the whole label where there is no room for one line. It goes on to more lines between words and its height follows them; the plus or minus and the cross stay centred.',
+                '<b>The same colours, glyphs and sizes of text</b> as any filter pill. The corners are 12px and the ends are closer to the label, so a long word fits a narrow column. One line is 24px high.',
+                '<b>Where:</b> a tag in the filter in a tag tree (<code>TagNameButton</code>). Rows of pills, cards, lists and other tables keep the one-line pill and the <code>+N</code> count.',
+              ]),
+          },
+          {
             id: 'status',
             title: 'Status',
             body:
@@ -1804,17 +1837,87 @@
             title: 'Summary rows',
             body:
               g.spec(
-                `<div class="ds-table-wrap" style="width:372px">${D.tagTree(
-                  D.data.TAG_COUNTS.slice(0, 5),
+                `<div class="ds-table-wrap" style="width:372px;max-width:100%">${D.tagTree(
+                  [
+                    ...D.data.TAG_COUNTS.slice(0, 2),
+                    { ...D.data.TAG_COUNTS[2], open: false },
+                    { name: 'House', count: 4 },
+                  ],
                   { plural: 'albums', total: 96, sort: 'count' },
                 )}</div><div class="g-cap">With tags and Without tags over the tags of 96 albums</div>`,
               ) +
               g.rules([
                 '<b>A summary row</b> (<code>TableRow summary</code>, <code>tr[data-summary]</code>) holds a total over the rows below it, such as <b>With tags</b> and <b>Without tags</b> above a tag tree.',
                 '<b>It sits on the sunken fill</b> (<code>--ds-sunken</code>) at rest and under the pointer. A pinned identity cell carries the same fill.',
-                '<b>Otherwise it is an ordinary row:</b> the same height, type and cells, numbers that open what they count, the meter. Its title keeps the toggle’s space so titles line up. It has no toggle, chip or row actions.',
+                '<b>Otherwise it is an ordinary row:</b> the same height, type and cells, numbers that open what they count, the percentage. Its title keeps the toggle’s space so titles line up. It has no toggle, chip or row actions.',
                 '<b>Summary rows come first</b> and stay first whatever the sort. They are never selected.',
                 'A group row (<code>TableRow group</code>) is a heading over the rows below it, in the header’s small type; a summary row is data.',
+              ]),
+          },
+          {
+            id: 'tree-levels',
+            title: 'Tree with many levels',
+            body:
+              g.spec(
+                `<div class="ds-table-wrap" style="width:372px;max-width:100%">${D.tagTree(
+                  D.data.TAG_COUNTS.slice(2, 9),
+                  { plural: 'albums', total: 96, sort: 'count' },
+                )}</div><div class="g-cap">Six levels in a 372px table: one hairline per level, and long names on two lines</div>`,
+              ) +
+              g.spec(
+                `<div class="ds-table-wrap" style="width:372px;max-width:100%">${D.tagTree(
+                  D.data.TAG_COUNTS.slice(2, 8).map((r) => ({
+                    ...r,
+                    mode: undefined,
+                    context: !r.name.startsWith('Prepared'),
+                  })),
+                  { plural: 'albums', total: 96, sort: 'count' },
+                )}</div><div class="g-cap">Finding “piano”: the tags above the match in muted text</div>`,
+              ) +
+              g.rules([
+                '<b>A tree that can be many levels deep</b> gives each row’s level, from 0, to its identity cell (<code>TableCell level</code>, <code>td[data-level]</code>, <code>--ds-depth</code>). A record with one or two levels of related rows keeps the wider indent of <code>TableRow depth</code>. Never use both on a row.',
+                '<b>A small step.</b> Each level indents by <code>--ds-tree-step</code>, 12px. A table whose identity column can be narrow lowers it there, to 4px at least, so the deepest names keep their room.',
+                '<b>One hairline per level</b> (<code>--ds-line</code>) runs the height of the row under the toggle of each row above it, so a row can be traced to its parent. It is decoration and is not announced.',
+                '<b>A name is never cut.</b> It wraps between words and the row grows. In the Tags panel it is a button (<code>TagNameButton</code>, <code>ds-tag-name</code>); a row without a filter of its own uses the class on plain text. Level 0 is semibold.',
+                '<b>The identity column takes the width the other columns leave,</b> down to a least width; the table then scrolls sideways.',
+                '<b>A row listed only for a match beneath it</b> (<code>TableRow context</code>, <code>tr[data-context]</code>) shows its name in ink-3. Its controls work as on any row.',
+              ]),
+          },
+          {
+            id: 'count-share',
+            title: 'Count with its share or actions',
+            body:
+              g.spec(
+                `<div class="ds-table-wrap" style="width:372px;max-width:100%">${D.tagTree(
+                  [
+                    { name: 'Techno', count: 12 },
+                    { name: 'House', count: 4, pointed: true },
+                    {
+                      kind: 'outside',
+                      name: 'Outside the hierarchy',
+                      open: false,
+                      subtags: 2,
+                      count: 7,
+                    },
+                  ],
+                  { plural: 'albums', total: 96, sort: 'count' },
+                )}</div><div class="g-cap">Techno at rest; House under the pointer; Outside the hierarchy has no actions</div>`,
+              ) +
+              g.spec(
+                `<div class="ds-table-wrap" style="width:372px;max-width:100%">${D.tagTree(
+                  [
+                    { name: 'Techno', count: 12 },
+                    { name: 'House', mode: 'required', count: 4 },
+                  ],
+                  { plural: 'albums', total: 96, sort: 'count', touch: true },
+                )}</div><div class="g-cap">Touch: the actions always show and the percentage is under the count</div>`,
+              ) +
+              g.rules([
+                '<b>A count, then one slot</b> (<code>CountShare</code>, <code>ds-count-share</code>). The slot holds the count’s percentage of the total at rest and the row’s actions while the row is pointed at or holds the focus, so neither takes width from the name. The actions are clear at rest, not hidden, so they keep the focus when their row moves and screen readers find them.',
+                '<b>The slot keeps its width</b> in both states: nothing in the row moves.',
+                '<b>A row without actions</b> keeps its percentage under the pointer.',
+                '<b>On touch</b> (<code>touch</code>, <code>data-touch</code>, 40px rows) the actions always show and the percentage is under the count.',
+                '<b>The percentage is text in ink-3,</b> without a bar: a whole number, except one decimal below 0.5% and from 99.5%.',
               ]),
           },
           {
@@ -1822,15 +1925,25 @@
             title: 'Require and Exclude',
             body:
               g.spec(
-                `<div class="ds-table-wrap" style="width:372px">${D.tagTree(
+                `<div class="ds-table-wrap" style="width:372px;max-width:100%">${D.tagTree(
                   [
-                    { name: 'Ambient', mode: 'any', count: 58 },
-                    { name: 'House', count: 4 },
-                    { name: 'Post-Punk', mode: 'exclude', count: 0 },
-                    { name: 'Techno', mode: 'required', count: 12 },
+                    { name: 'Ambient', mode: 'any', count: 58, pointed: true },
+                    { name: 'House', count: 4, pointed: true },
+                    {
+                      name: 'Post-Punk',
+                      mode: 'exclude',
+                      count: 0,
+                      pointed: true,
+                    },
+                    {
+                      name: 'Techno',
+                      mode: 'required',
+                      count: 12,
+                      pointed: true,
+                    },
                   ],
                   { plural: 'albums', total: 96, sort: 'name', dir: 'asc' },
-                )}</div><div class="g-cap">Ambient as Any; House not in the filter; Post-Punk Excluded (minus pressed); Techno Required (plus pressed)</div>`,
+                )}</div><div class="g-cap">Ambient as Any; House not in the filter; Post-Punk Excluded (minus pressed); Techno Required (plus pressed). Each row is drawn as under the pointer</div>`,
               ) +
               g.spec(
                 g.doc(
@@ -1869,9 +1982,10 @@
                 { flush: true },
               ) +
               g.rules([
-                '<b>Plus always means Require and minus always means Exclude.</b> They are a pair, plus first, at the end of a tag’s identity cell (<code>TagModeButtons</code>, <code>ds-tag-modes</code>): ghost extra-small icon buttons named <code>Require Techno</code> and <code>Exclude Techno</code>. One never appears without the other.',
+                '<b>Plus always means Require and minus always means Exclude.</b> They are a pair, plus first, in the slot after the row’s first count (<code>TagModeButtons</code> in <a class="g-link" href="#count-share"><code>CountShare</code></a>): ghost extra-small icon buttons named <code>Require Techno</code> and <code>Exclude Techno</code>. One never appears without the other.',
+                '<b>They show while the row is pointed at or holds the focus,</b> in place of the percentage, and always on touch. At rest the chip’s colour and its plus or minus show the mode.',
                 'The tag pill repeats the plus or minus before its label. <b>A pressed button shows the tag’s current mode</b> (<code>aria-pressed</code>). Pressing the other one switches the mode; pressing a pressed button removes the filter.',
-                '<b>The tag’s name adds it as Any.</b> A tag in the filter shows as its chip in the colour of its mode, and the chip removes it. No button returns a tag to Any: remove it, then choose the name.',
+                '<b>The tag’s name adds it as Any.</b> A tag in the filter shows as its chip in the colour of its mode, and the chip removes it. Name and chip are one button (<code>TagNameButton</code>), so choosing it keeps the focus. No button returns a tag to Any: remove it, then choose the name.',
                 '<b>Where:</b> rows that build a Tags filter one tag at a time, such as the Tags panel. Rows that are not one tag, such as With tags and Outside the hierarchy, have neither.',
               ]),
           },
@@ -3027,12 +3141,15 @@
               g.spec(
                 `<div class="g-panel" style="display:flex;flex-direction:column;height:420px;box-shadow:0 0 0 1px var(--ds-line)">${D.workArea(
                   D.sidePane(
-                    D.tagTree(D.data.TAG_COUNTS, {
+                    D.tagPanel(D.data.TAG_COUNTS, {
                       plural: 'albums',
                       total: 96,
                       sort: 'count',
                     }),
-                    { label: 'Tags of these results' },
+                    {
+                      label: 'Tags of these results',
+                      divider: 'Resize tags panel',
+                    },
                   ),
                   `<div class="ds-main-scroll"><div class="ds-list">${A.map(
                     (a) =>
@@ -3048,28 +3165,34 @@
               g.spec(
                 `<div class="g-panel" style="display:flex;flex-direction:column;height:360px;box-shadow:0 0 0 1px var(--ds-line)">${D.workArea(
                   D.sidePane(
-                    D.tagTree(D.data.TAG_COUNTS, {
+                    D.tagPanel(D.data.TAG_COUNTS, {
                       plural: 'albums',
                       total: 96,
                       sort: 'count',
                       wide: true,
                       locations: ['album', 'artist', 'library'],
                     }),
-                    { label: 'Tags of these results', wide: true },
+                    {
+                      label: 'Tags of these results',
+                      divider: 'Resize tags panel',
+                      width: 'min(63%, 680px)',
+                    },
                   ),
                   `<div class="ds-main-scroll"><div class="ds-grid" style="--ds-card-min:120px">${A.map(
                     (a) => card(a, { meta: albumMeta(a) }),
                   ).join('')}</div></div>`,
-                )}</div><div class="g-cap">Wide: as wide as its table, at most 60% of the work area, here beside Grid</div>`,
+                )}</div><div class="g-cap">A wider usual width, 63% of the work area and at most 680px, here beside Grid</div>`,
                 { flush: true },
               ) +
               g.rules([
-                '<b>A second scrolling pane beside the results.</b> The work area (<code>WorkArea</code>, <code>ds-workarea</code>) is the row under the toolbar that holds the pane and the results. The pane (<code>SidePane</code>, <code>ds-sidepane</code>, an <code>aside</code> named by its <code>aria-label</code>) docks on the left with a hairline on its right edge. The results take the rest of the width; what spans both, such as the selection bar, goes under the work area.',
-                '<b>Widths.</b> The pane is the rail’s width × 1.9. Wide (<code>wide</code>, <code>data-wide</code>) takes its content’s width, at most 60% of the work area. The results narrow; nothing overlaps them.',
+                '<b>A second scrolling pane beside the results.</b> The work area (<code>WorkArea</code>, <code>ds-workarea</code>) is the row under the toolbar that holds the pane and the results. The pane (<code>SidePane</code>, <code>ds-sidepane</code>, an <code>aside</code> named by its <code>aria-label</code>) docks on the left with a hairline and a divider on its right edge. The results take the rest of the width; what spans both, such as the selection bar, goes under the work area.',
+                '<b>Widths.</b> Until it is set, the pane is the rail’s width × 1.9 or the width its screen gives (<code>usual</code>). It is at least 320px and leaves the results at least 300px; where both do not fit, the pane keeps its 320px. The results narrow; nothing overlaps them.',
+                '<b>The divider</b> (<code>ds-sidepane-divider</code>, a focusable <code>separator</code> named by <code>dividerLabel</code>, such as <code>Resize tags panel</code>) sets the width: drag it, or use the arrow keys for 20px, with Shift for 100px, Home for the least width and End for the most. A double-click returns to the usual width. It shows a 2px slate line under the pointer, on keyboard focus and while dragging.',
+                '<b>A click without a drag changes nothing.</b> A smaller window shows less of a set width without changing it. The screen stores the width in the browser, as the detail drawer’s is.',
                 '<b>Each side scrolls on its own</b> in both directions: scrolling one never moves the other, and scrolling past the end of the pane does not scroll the page. A table in the pane keeps its header at the top of the pane and, in a layout wider than 700px with a fine pointer, its identity column in place.',
-                '<b>No heading and no close button.</b> The pane’s first row is its content, such as a table header. The toolbar button that opens it shows a pressed state while it is open and closes it.',
+                '<b>No heading and no close button.</b> The pane starts with its content, such as a search field over a table. The toolbar button that opens it shows a pressed state while it is open and closes it.',
                 '<b>Opening, closing or widening it</b> leaves the top of the results where it was and keeps their scroll position and selection.',
-                '<b>At 700px and below</b> the pane is not shown. The same button opens its content as a sheet; see <a class="g-link" href="screens-browse.html#tags-panel">Browse screens</a>.',
+                '<b>At 700px and below</b> the pane and its divider are not shown. The same button opens its content as a sheet; see <a class="g-link" href="screens-browse.html#tags-panel">Browse screens</a>.',
               ]),
           },
         ],

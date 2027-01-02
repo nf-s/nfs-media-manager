@@ -442,47 +442,25 @@
     display: none;
   }
 }
-/* The panel's table fills the pane and scrolls in it both ways; the sheet's
-   body scrolls the whole table */
-.browse-tags-scroll {
-  overscroll-behavior: contain;
-}
-.browse-tags-sheet {
-  flex: 1;
-  overscroll-behavior: contain;
-}
-.browse-tags-table {
-  min-width: 100%;
-}
-.browse-tags-table .ds-cell-id {
-  gap: var(--ds-2);
-}
-.browse-tags-table .ds-pill {
-  flex: 0 1 auto;
-  min-width: 0;
-}
+/* Find a tag and the panel's buttons stay over the table, which takes the
+   rest of the pane or the sheet and scrolls both ways */
 .browse-tags-head {
   display: flex;
+  flex: none;
   align-items: center;
-  justify-content: space-between;
+  gap: var(--ds-2);
+  padding: var(--ds-2) var(--ds-3);
 }
-/* A tag's name is a button that reads as the cell's title */
-.browse-tags-name {
-  padding: 0;
-  border: 0;
-  background: none;
-  font-family: inherit;
-  font-size: inherit;
-  line-height: inherit;
-  text-align: left;
-  cursor: pointer;
+.browse-tags-sheet {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
 }
-/* The first count: number, share bar, percentage */
-.browse-tags-share {
-  display: grid;
-  grid-template-columns: var(--ds-h-touch) minmax(var(--ds-8), 1fr) var(--ds-9);
-  align-items: center;
-  gap: var(--ds-3);
+.browse-tags-scroll {
+  flex: 1;
+  min-height: 0;
+  overscroll-behavior: contain;
 }
 .browse-tags-number,
 .browse-tags-none {

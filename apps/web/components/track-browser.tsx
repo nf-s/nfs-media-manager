@@ -925,7 +925,8 @@ export function TrackBrowse({
   )
   const density = useGridDensity(searchParams.get('density'))
   const phone = usePhoneWidth()
-  const filters = parseTrackFilters(searchParams.get('filters'))
+  const filterParam = searchParams.get('filters')
+  const filters = useMemo(() => parseTrackFilters(filterParam), [filterParam])
   const providers = selectedBrowseProviders(filters)
   const creator =
     recommendations && !savedSimilar

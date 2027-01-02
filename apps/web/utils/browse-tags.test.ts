@@ -18,6 +18,7 @@ import {
   tagNumberLabel,
   tagPanelRows,
   tagPanelSortUpdates,
+  tagTreeStep,
   toggleAllTags,
   toggleTagFilter,
   toggleTagRow,
@@ -459,4 +460,54 @@ test('chart views count unscored items; the library keeps only the scope', () =>
     libraryTagCountParams(params).toString(),
     'libraryScope=all&includeArchived=true&tagLevels=album',
   )
+})
+
+test('Find a tag lists matches with the tags above them, opened down to each', () => {
+  const list = rows({ find: 'DRÖN' })
+  assert.deepEqual(ids(list), [
+    '/electronic',
+    '/electronic/ambient',
+    '/electronic/ambient/drone',
+  ])
+  assert.deepEqual(
+    list.map((row) => [row.expanded, row.context]),
+    [
+      [true, true],
+      [true, true],
+      [false, false],
+    ],
+  )
+  // Under two parents it is found under each.
+  assert.deepEqual(ids(rows({ find: 'disco' })), [
+    '/electronic',
+    '/electronic/disco',
+    '/dance',
+    '/dance/disco',
+  ])
+  assert.deepEqual(ids(rows({ find: 'lo-' })), ['/~outside', '/~outside/lo-fi'])
+  assert.deepEqual(rows({ find: 'zither' }), [])
+  // Spaces alone find nothing and hide nothing.
+  assert.deepEqual(ids(rows({ find: '  ' })), ids(rows()))
+})
+
+test('while finding, a toggle closes a match’s parent or opens a match', () => {
+  const closed = rows({
+    find: 'drone',
+    expansion: toggleTagRow(collapsed, '/electronic/ambient'),
+  })
+  assert.deepEqual(ids(closed), ['/electronic', '/electronic/ambient'])
+  // A match with no match beneath it starts closed and opens to every subtag.
+  assert.deepEqual(ids(rows({ find: 'electronic' })), ['/electronic'])
+  const opened = rows({
+    find: 'electronic',
+    expansion: toggleTagRow(collapsed, '/electronic'),
+  })
+  assert.equal(opened.length, 4)
+})
+
+test('the indent of a level follows the width of the Tag column', () => {
+  assert.equal(tagTreeStep(400), 12)
+  assert.equal(tagTreeStep(267), 10)
+  assert.equal(tagTreeStep(214), 4)
+  assert.equal(tagTreeStep(0), 4)
 })

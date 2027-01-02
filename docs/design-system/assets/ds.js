@@ -255,7 +255,7 @@
     if (o.opens)
       return `<button type="button" class="ds-pill" data-hit="touch"${attrs({ 'data-size': o.size, 'aria-expanded': 'false', 'aria-label': o.opens, title: o.opens })}><span class="ds-pill-label">${esc(label)}</span>${icon('layers')}</button>`
     const tagName = o.static ? 'span' : 'a'
-    return `<${tagName} class="ds-pill"${attrs({ href: o.static ? undefined : '#', 'data-mode': o.mode, 'data-tone': o.tone, 'data-size': o.size })}>${o.icon ? icon(o.icon) : modeGlyph(o.mode)}<span class="ds-pill-label">${esc(label)}</span>${o.remove ? icon('x') : ''}${o.sources ? icon('layers') : ''}</${tagName}>`
+    return `<${tagName} class="ds-pill"${attrs({ href: o.static ? undefined : '#', 'data-mode': o.mode, 'data-tone': o.tone, 'data-size': o.size, 'data-wrap': o.wrap ? '' : undefined })}>${o.icon ? icon(o.icon) : modeGlyph(o.mode)}<span class="ds-pill-label">${esc(label)}</span>${o.remove ? icon('x') : ''}${o.sources ? icon('layers') : ''}</${tagName}>`
   }
 
   /* Tag names show in title case, as the app's formatTagName writes them */
@@ -573,6 +573,21 @@
           'data-sticky': c.edge ? 'edge' : '',
           style: `${c.w ? `width:${c.w}px;` : ''}--ds-sticky-left:${c.sticky}px`,
         }
+  /* A cell's attributes. c.level gives the level, from 0, of a row in a tree
+     with hairlines; it goes on the identity cell. */
+  const cellAttrs = (c, r) => {
+    const at = { 'data-align': c.end ? 'end' : undefined, ...stick(c) }
+    if (!c.level) return attrs(at)
+    const level = c.level(r)
+    return attrs({
+      ...at,
+      'data-level': level,
+      style:
+        [at.style, level ? `--ds-depth:${level}` : '']
+          .filter(Boolean)
+          .join(';') || undefined,
+    })
+  }
   function table(cols, rows, o = {}) {
     const head = cols
       .map((c) => {
@@ -595,7 +610,7 @@
       .map((r, i) =>
         r._group || r._groupHtml
           ? `<tr data-group><td colspan="${cols.length}">${r._groupHtml || esc(r._group)}</td></tr>`
-          : `<tr${attrs(o.row ? o.row(r, i) : {})}>${cols.map((c) => `<td${attrs({ 'data-align': c.end ? 'end' : undefined, ...stick(c) })}>${c.c(r, i)}</td>`).join('')}</tr>`,
+          : `<tr${attrs(o.row ? o.row(r, i) : {})}>${cols.map((c) => `<td${cellAttrs(c, r)}>${c.c(r, i)}</td>`).join('')}</tr>`,
       )
       .join('')
     return `<table class="ds-table${o.cls ? ` ${o.cls}` : ''}"${attrs({ 'data-layout': o.layout, 'data-rows': o.rows, 'data-touch': o.touch, 'data-density': o.density, 'aria-label': o.label, style: o.style })}><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`
@@ -705,34 +720,62 @@
   const groupActions = (buttons, evidence) =>
     `<span class="ds-group-actions">${buttons}${evidence ? `<span class="ds-group-evidence" title="${esc(evidence)}">${esc(evidence)}</span>` : ''}</span>`
 
-  /* Require and Exclude for one tag: plus, then minus, at the end of its
-     identity cell. mode is the tag's mode in the filter; the button of that
-     mode is pressed. */
+  /* Require and Exclude for one tag: plus, then minus, in the slot after its
+     row's first count (see countShare). mode is the tag's mode in the
+     filter; the button of that mode is pressed. */
   const tagModes = (name, mode) => {
     const modeButton = (glyph, verb, on) =>
       `<button type="button" class="ds-btn" data-variant="ghost" data-size="xs" data-icon aria-pressed="${on}" aria-label="${verb} ${esc(name)}" title="${verb} ${esc(name)}">${icon(glyph, { size: 'sm' })}</button>`
-    return `<span class="ds-cell-actions ds-tag-modes">${modeButton('plus', 'Require', mode === 'required')}${modeButton('minus', 'Exclude', mode === 'exclude')}</span>`
+    return `<span class="ds-cell-actions">${modeButton('plus', 'Require', mode === 'required')}${modeButton('minus', 'Exclude', mode === 'exclude')}</span>`
+  }
+
+  /* A tag's name as one button (TagNameButton): the row's title, or with a
+     mode the tag's chip, a pill whose label wraps. */
+  const tagName = (name, mode, title) =>
+    mode
+      ? `<button type="button" class="ds-pill" data-mode="${mode}" data-size="md" data-wrap=""${attrs({ title })}>${modeGlyph(mode)}<span class="ds-pill-label">${esc(name)}</span>${icon('x')}</button>`
+      : `<button type="button" class="ds-tag-name"${attrs({ title })}>${esc(name)}</button>`
+
+  /* A row's count, then one slot (CountShare): the share at rest, the
+     actions while the row is pointed at or holds the focus. o.touch: the
+     actions always show and the share is under the count. */
+  const countShare = (number, share, o = {}) => {
+    const value = `<span class="ds-count-share-value ds-num">${share}</span>`
+    return `<span class="ds-count-share"${attrs({ 'data-actions': o.actions ? '' : undefined, 'data-touch': o.touch ? '' : undefined })}><span class="ds-count-share-number">${number}${o.touch ? value : ''}</span><span class="ds-count-share-slot">${o.touch ? '' : value}${o.actions || ''}</span></span>`
   }
 
   /* Work area: a side pane (sidePane) docked left of the results, each
      scrolling on its own. results is the results' own scroll area. */
   const workArea = (pane, results) =>
     `<div class="ds-workarea">${pane}${results}</div>`
-  /* A pane docked left of the results; o.wide sizes it to its content, at
-     most 60% of the work area. o.label names it. */
+  /* A pane docked left of the results, then its divider. o.label names the
+     pane, o.divider the divider and o.width is the pane's width, the rail's
+     × 1.9 when left out. page() fills in the divider's values. */
   const sidePane = (html, o = {}) =>
-    `<aside class="ds-sidepane"${attrs({ 'aria-label': o.label, 'data-wide': o.wide })}>${html}</aside>`
+    `<aside class="ds-sidepane"${attrs({ 'aria-label': o.label, style: `${o.width ? `width:${o.width};` : ''}min-width:320px;max-width:max(320px, 100% - 300px)` })}>${html}</aside><div class="ds-sidepane-divider" role="separator" aria-label="${esc(o.divider || 'Resize pane')}" aria-orientation="vertical" aria-valuemin="320" tabindex="0" title="Drag to resize; double-click to reset; use arrow keys when focused"></div>`
+
+  /* The row above the tag tree: Find a tag, Expand all and, outside the
+     phone sheet, the widen button. o: find (the text in the field, which
+     disables Expand all), openAll, wide (the widen button pressed), sheet. */
+  const tagTreeHead = (o = {}) =>
+    `<div class="g-tag-head"><label class="ds-search">${icon('search', { size: 'sm' })}<input type="search" placeholder="Find a tag" aria-label="Find a tag"${attrs({ value: o.find })} /></label>${btn(o.openAll ? 'Collapse all' : 'Expand all', { variant: 'ghost', size: 'xs', disabled: Boolean(o.find) })}${o.sheet ? '' : `<button type="button" class="ds-btn" data-variant="ghost" data-size="xs" data-icon aria-pressed="${Boolean(o.wide)}" aria-label="Counts per tag location and in the library" title="Counts per tag location and in the library">${icon('expand', { size: 'sm' })}</button>`}</div>`
+
+  /* The content of the tags panel and its sheet: the row above, then the
+     tree in its own scroll area. o is passed to both. */
+  const tagPanel = (rows, o) =>
+    `${tagTreeHead(o)}<div class="ds-table-wrap">${tagTree(rows, o)}</div>`
 
   /* The tags of a list's results, as the one table in compact density.
      rows: { kind: 'with' | 'without' | 'tag' | 'outside', name, depth,
      open (true, false; leave out on a row without listed subtags),
-     subtags, mode (the tag's mode in the filter), count and the counts per
-     location and library }. o: plural ('albums'), total (the results),
-     locations (columns after the first count: 'track', 'album', 'artist',
-     'library'), wide (the widen button pressed), sheet (the phone sheet: no
-     widen button, nothing pinned), widths ([tag, first count, location,
-     library]). The share cell's layout comes from the gallery stylesheet
-     here and from the area stylesheet in the app. */
+     subtags, mode (the tag's mode in the filter), context (listed only for
+     a match beneath it), pointed (drawn as under the pointer), count and
+     the counts per location and library }. o: plural ('albums'), total (the
+     results), locations (columns after the first count: 'track', 'album',
+     'artist', 'library'), sheet (the phone sheet: touch rows, nothing
+     pinned, Tag and the first count as wide as the screen), touch (touch
+     rows outside the sheet). Tag takes the width the other columns leave. */
+  const TAG_WIDTHS = { tag: 214, count: 104, location: 92, library: 78 }
   const TAG_COLUMN = {
     track: [
       'Track tags',
@@ -757,7 +800,7 @@
   function tagTree(rows, o) {
     const plural = o.plural
     const Plural = plural.charAt(0).toUpperCase() + plural.slice(1)
-    const [tagW, countW, placeW, libraryW] = o.widths || [212, 150, 92, 78]
+    const touch = Boolean(o.sheet || o.touch)
     const n = (value) => Number(value).toLocaleString('en')
     const what = (r) =>
       r.kind === 'with'
@@ -769,31 +812,39 @@
       const value = r[key] || 0
       if (!value) return '<span class="ds-muted g-tag-none">—</span>'
       const label = `${n(value)} ${plural} ${what(r)} · ${where}. Show them.`
-      return `<button type="button" class="ds-btn g-tag-number" data-variant="ghost" data-size="xs" aria-label="${esc(label)}" title="${esc(label)}">${n(value)}</button>`
+      return `<button type="button" class="ds-btn" data-variant="ghost" data-size="xs" aria-label="${esc(label)}" title="${esc(label)}">${n(value)}</button>`
     }
     const share = (r) => {
       const pct = o.total ? ((r.count || 0) / o.total) * 100 : 0
-      return `<div class="g-tag-share">${number(r, 'count', 'the current results')}${meter(pct.toFixed(1))}<span class="ds-num">${tagShare(pct)}</span></div>`
+      return countShare(
+        number(r, 'count', 'the current results'),
+        tagShare(pct),
+        { touch, actions: r.kind ? '' : tagModes(r.name, r.mode) },
+      )
     }
     const SPACER =
       '<span style="flex:none;width:var(--ds-h-xs)" aria-hidden="true"></span>'
     const tagCell = (r) => {
       if (r.kind === 'with' || r.kind === 'without')
-        return `<span class="ds-cell-id">${SPACER}<span class="ds-cell-title">${r.kind === 'with' ? 'With tags' : 'Without tags'}</span></span>`
+        return `<span class="ds-cell-id">${SPACER}<span class="ds-tag-name">${r.kind === 'with' ? 'With tags' : 'Without tags'}</span></span>`
       const toggle =
         r.open === undefined
           ? SPACER
           : `<button type="button" class="ds-btn" data-variant="ghost" data-size="xs" data-icon aria-expanded="${r.open}" aria-label="${r.open ? 'Hide' : 'Show'} subtags of ${esc(r.name)}">${icon(r.open ? 'chevD' : 'chevR')}</button>`
       const name =
         r.kind === 'outside'
-          ? `<span class="ds-cell-title">${esc(r.name)}</span>`
-          : r.mode
-            ? `<button type="button" class="ds-pill" data-mode="${r.mode}" data-size="md" title="Remove this filter">${modeGlyph(r.mode)}<span class="ds-pill-label">${esc(r.name)}</span>${icon('x')}</button>`
-            : `<button type="button" class="ds-cell-title g-tag-name" title="Match any: show ${plural} with ${esc(r.name)}">${esc(r.name)}</button>`
+          ? `<span class="ds-tag-name">${esc(r.name)}</span>`
+          : tagName(
+              r.name,
+              r.mode,
+              r.mode
+                ? 'Remove this filter'
+                : `Match any: show ${plural} with ${r.name}`,
+            )
       const subtags = r.subtags
-        ? `<span class="ds-muted ds-num" title="${r.subtags} subtags in these results">${r.subtags}</span>`
+        ? `<span class="ds-cell-note ds-num" title="${r.subtags} subtags in these results">${r.subtags}</span>`
         : ''
-      return `<span class="ds-cell-id">${toggle}${name}${subtags}${r.kind === 'outside' ? '' : tagModes(r.name, r.mode)}</span>`
+      return `<span class="ds-cell-id">${toggle}${name}${subtags}</span>`
     }
     const sortButton = (label, key, title) =>
       `<button type="button" class="ds-th-sort"${attrs({ title })}>${esc(label)}${o.sort === key ? icon(o.dir === 'asc' ? 'up' : 'down') : ''}</button>`
@@ -803,15 +854,12 @@
           ? 'ascending'
           : 'descending'
         : undefined
-    const widen = o.sheet
-      ? ''
-      : `<button type="button" class="ds-btn" data-variant="ghost" data-size="xs" data-icon aria-pressed="${Boolean(o.wide)}" aria-label="Counts per tag location and in the library" title="Counts per tag location and in the library">${icon('expand', { size: 'sm' })}</button>`
     const pin = o.sheet ? {} : { sticky: 0, edge: true }
     const cols = [
       {
-        h: `<span class="g-tag-head">${sortButton('Tag', 'name')}${btn(o.openAll ? 'Collapse all' : 'Expand all', { variant: 'ghost', size: 'xs' })}${widen}</span>`,
+        h: sortButton('Tag', 'name'),
         raw: true,
-        w: tagW,
+        level: (r) => r.depth || 0,
         ariaSort: sorted('name'),
         ...pin,
         c: tagCell,
@@ -823,7 +871,7 @@
           `${Plural} in the current results that a Tags filter on the row would match, subtags included`,
         ),
         raw: true,
-        w: countW,
+        w: TAG_WIDTHS.count,
         end: true,
         ariaSort: sorted('count'),
         c: share,
@@ -837,7 +885,7 @@
                 `${Plural} in the whole library, without the current filters`,
               ),
               raw: true,
-              w: libraryW,
+              w: TAG_WIDTHS.library,
               end: true,
               ariaSort: sorted('library'),
               c: (r) => number(r, 'library', 'the library'),
@@ -845,25 +893,26 @@
           : {
               h: sortButton(TAG_COLUMN[key][0], key, TAG_COLUMN[key][2]),
               raw: true,
-              w: placeW,
+              w: TAG_WIDTHS.location,
               end: true,
               ariaSort: sorted(key),
               c: (r) => number(r, key, TAG_COLUMN[key][1]),
             },
       ),
     ]
-    const width = cols.reduce((sum, c) => sum + c.w, 0)
+    const beyond = cols.slice(2).reduce((sum, c) => sum + c.w, 0)
     return table(cols, rows, {
       layout: 'fixed',
       density: 'compact',
       cls: 'g-tagtree',
       label: `Tags of the matching ${plural}`,
-      style: `width:${width}px`,
+      touch: touch ? '' : undefined,
+      style: `width:${o.sheet ? `calc(100% + ${beyond}px)` : '100%'};min-width:${TAG_WIDTHS.tag + TAG_WIDTHS.count + beyond}px`,
       row: (r) => ({
+        class: r.pointed ? 'g-pointed' : undefined,
         'data-summary':
           r.kind === 'with' || r.kind === 'without' ? '' : undefined,
-        'data-child': r.depth ? '' : undefined,
-        style: r.depth ? `--ds-depth:${r.depth}` : undefined,
+        'data-context': r.context ? '' : undefined,
       }),
     })
   }
@@ -1827,7 +1876,8 @@
   }))
 
   /* The tags of 96 albums, for tagTree: Ambient and Jazz are Tags filters
-     as Any and Post-Punk as Excluded. Electronic and Ambient are open. */
+     as Any and Post-Punk as Excluded. Electronic, Ambient and the tags under
+     Drone are open, down to the sixth level. */
   const TAG_COUNTS = [
     { kind: 'with', count: 96, album: 92, artist: 65, library: 1204 },
     { kind: 'without', count: 0, album: 4, artist: 31, library: 148 },
@@ -1844,14 +1894,59 @@
       name: 'Ambient',
       depth: 1,
       open: true,
-      subtags: 1,
+      subtags: 2,
       mode: 'any',
       count: 58,
       album: 55,
       artist: 22,
       library: 188,
     },
-    { name: 'Drone', depth: 2, count: 9, album: 9, artist: 0, library: 31 },
+    {
+      name: 'Drone',
+      depth: 2,
+      open: true,
+      subtags: 1,
+      count: 9,
+      album: 9,
+      artist: 0,
+      library: 31,
+    },
+    {
+      name: 'Electroacoustic Improvisation',
+      depth: 3,
+      open: true,
+      subtags: 1,
+      count: 6,
+      album: 6,
+      artist: 0,
+      library: 19,
+    },
+    {
+      name: 'Instrumental Tape and Loop Composition',
+      depth: 4,
+      open: true,
+      subtags: 1,
+      count: 4,
+      album: 4,
+      artist: 0,
+      library: 11,
+    },
+    {
+      name: 'Prepared Piano and Field Recordings',
+      depth: 5,
+      count: 2,
+      album: 2,
+      artist: 0,
+      library: 6,
+    },
+    {
+      name: 'Environmental Soundscapes',
+      depth: 2,
+      count: 5,
+      album: 5,
+      artist: 2,
+      library: 24,
+    },
     { name: 'Techno', depth: 1, count: 12, album: 10, artist: 9, library: 140 },
     { name: 'House', depth: 1, count: 4, album: 4, artist: 2, library: 97 },
     {
@@ -2441,6 +2536,38 @@
     })
   }
 
+  /* A tag tree indents less in a narrow Tag column, as the app's does: 12px
+     a level and down to 4px. */
+  function fitTagTrees(root) {
+    root.querySelectorAll('.g-tagtree').forEach((tree) => {
+      const column = tree.querySelector('th')
+      new ResizeObserver(() => {
+        const step = Math.floor((column.offsetWidth - 182) / 8)
+        tree.parentElement.style.setProperty(
+          '--ds-tree-step',
+          `${Math.max(4, Math.min(12, step))}px`,
+        )
+      }).observe(column)
+    })
+  }
+
+  /* The divider's current and greatest width, for assistive technology */
+  function fitDividers(root) {
+    root.querySelectorAll('.ds-sidepane-divider').forEach((divider) => {
+      const pane = divider.previousElementSibling
+      const area = divider.parentElement
+      const observer = new ResizeObserver(() => {
+        divider.setAttribute('aria-valuenow', pane.offsetWidth || 320)
+        divider.setAttribute(
+          'aria-valuemax',
+          Math.max(320, area.clientWidth - 300),
+        )
+      })
+      observer.observe(pane)
+      observer.observe(area)
+    })
+  }
+
   function page(o) {
     const here = document.body.dataset.page
     const nav = `<nav class="g-nav" aria-label="Design library"><div class="g-nav-title">Media Manager</div><div class="g-nav-sub">Design library</div>${PAGES.map(
@@ -2450,6 +2577,8 @@
     const main = `<main class="g-main"><header class="g-head"><h1>${esc(o.title)}</h1><p>${o.lede}</p></header>${o.sections.map((s) => `<section class="g-sec" id="${s.id}"><h2>${esc(s.title)}</h2>${s.body}</section>`).join('')}</main>`
     document.body.innerHTML = nav + main
     hydrate(document.body)
+    fitTagTrees(document.body)
+    fitDividers(document.body)
   }
 
   /* Default columns for each resource, in the shared column order:
@@ -2599,9 +2728,13 @@
     partTitle,
     groupActions,
     tagModes,
+    tagName,
+    countShare,
     workArea,
     sidePane,
+    tagTreeHead,
     tagTree,
+    tagPanel,
     scopeToggle,
     tagsPanelButton,
     toolbarToggle,

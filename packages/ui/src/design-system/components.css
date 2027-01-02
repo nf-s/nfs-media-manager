@@ -499,6 +499,27 @@ button.ds-pill:hover {
   width: 12px;
   height: 12px;
 }
+/* A pill whose label wraps: its height follows the lines, and its ends are
+   closer to the label so a long word fits a narrow column */
+.ds-pill[data-wrap] {
+  flex: 0 1 auto;
+  gap: var(--ds-1);
+  min-width: 0;
+  height: auto;
+  min-height: var(--ds-h-xs);
+  padding: var(--ds-1) var(--ds-3);
+  border-radius: var(--ds-r-lg);
+  text-align: left;
+  white-space: normal;
+}
+.ds-pill[data-wrap] > .ds-i {
+  flex: none;
+}
+.ds-pill[data-wrap] > .ds-pill-label {
+  overflow: visible;
+  line-height: var(--ds-leading-tight);
+  overflow-wrap: anywhere;
+}
 /* A pill row never clips a pill. It shows what fits and a +N counter. */
 .ds-pills {
   display: flex;
@@ -1378,11 +1399,78 @@ a:focus-visible > .ds-logo[data-none] {
   gap: var(--ds-1);
   justify-content: flex-end;
 }
-/* Require (plus) and Exclude (minus) for one tag, at the end of its
-   identity cell */
-.ds-tag-modes {
-  flex: none;
-  margin-left: auto;
+/* A tag's name as a button: reads as the cell's title, and wraps */
+.ds-tag-name {
+  min-width: 0;
+  padding: var(--ds-1) 0;
+  border: 0;
+  background: none;
+  color: var(--ds-ink);
+  font: inherit;
+  font-weight: 500;
+  line-height: var(--ds-leading-tight);
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+button.ds-tag-name {
+  cursor: pointer;
+}
+button.ds-tag-name:hover {
+  text-decoration: underline;
+}
+/* A count with one slot after it: the share at rest, and the row's actions
+   in its place while the row is pointed at or holds the focus */
+.ds-count-share {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) calc(2 * var(--ds-h-xs) + var(--ds-1));
+  align-items: center;
+  gap: var(--ds-1);
+}
+/* Six digits fit: the button's ends are close to the number */
+.ds-count-share-number {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+.ds-count-share-number > .ds-btn {
+  padding-inline: var(--ds-1);
+}
+.ds-count-share-slot {
+  display: grid;
+  align-items: center;
+  justify-items: end;
+}
+.ds-count-share-slot > * {
+  grid-area: 1 / 1;
+}
+.ds-count-share-value {
+  padding-right: var(--ds-3);
+  color: var(--ds-ink-3);
+  font-size: var(--ds-text-xs);
+}
+/* Clear rather than hidden: a hidden button loses the focus when its row
+   moves, and a screen reader does not find it */
+.ds-count-share:not([data-touch]) .ds-cell-actions {
+  opacity: 0;
+}
+tr:is(:hover, :focus-within)
+  .ds-count-share:not([data-touch])
+  .ds-cell-actions {
+  opacity: 1;
+}
+tr:is(:hover, :focus-within)
+  .ds-count-share[data-actions]:not([data-touch])
+  .ds-count-share-value {
+  visibility: hidden;
+}
+/* Touch: the actions always show, with the share under the count */
+.ds-count-share[data-touch] .ds-count-share-value {
+  padding-right: var(--ds-1);
+  line-height: 1;
+}
+.ds-count-share[data-touch] .ds-count-share-number > .ds-btn {
+  height: var(--ds-7);
 }
 .ds-tablefoot {
   display: flex;
@@ -1440,6 +1528,33 @@ a:focus-visible > .ds-logo[data-none] {
 /* Child rows nest to any depth: one step per level (--ds-depth, default 1) */
 .ds-table tr[data-child] td:first-child {
   padding-left: calc(var(--ds-gutter) + var(--ds-7) * var(--ds-depth, 1));
+}
+/* A tree with many levels: a small step per level and a hairline under each
+   toggle above the row, so the names keep the width */
+.ds-table td[data-level] {
+  max-width: none;
+  background-image: repeating-linear-gradient(
+    to right,
+    var(--ds-line) 0 1px,
+    transparent 1px var(--ds-tree-step)
+  );
+  background-position: calc(var(--ds-3) + var(--ds-h-xs) / 2) 0;
+  background-repeat: no-repeat;
+  background-size: calc(var(--ds-tree-step) * var(--ds-depth, 0)) 100%;
+}
+.ds-table td[data-level] > .ds-cell-id {
+  gap: var(--ds-2);
+  padding-left: calc(var(--ds-tree-step) * var(--ds-depth, 0));
+}
+.ds-table td[data-level] > .ds-cell-id > .ds-btn {
+  flex: none;
+}
+.ds-table td[data-level='0'] .ds-tag-name {
+  font-weight: 600;
+}
+/* Listed only for a match beneath it */
+.ds-table tr[data-context] .ds-tag-name {
+  color: var(--ds-ink-3);
 }
 /* What a record is made of: a chevron before the title opens one row per
    part under the record's row (tr[data-part]). A row with nothing to open
@@ -3268,7 +3383,7 @@ a:focus-visible > .ds-logo[data-none] {
   min-width: 0;
   min-height: 0;
 }
-.ds-workarea > :not(.ds-sidepane) {
+.ds-workarea > :not(.ds-sidepane, .ds-sidepane-divider) {
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -3290,14 +3405,33 @@ a:focus-visible > .ds-logo[data-none] {
 .ds-sidepane > .ds-table-wrap {
   flex: 1;
 }
-/* Wide: as wide as its content, at most 60% of the work area */
-.ds-sidepane[data-wide] {
-  width: max-content;
-  max-width: 60%;
+/* Divider: over the pane's right edge, drag to size the pane */
+.ds-sidepane-divider {
+  position: relative;
+  z-index: 5;
+  flex: none;
+  width: var(--ds-4);
+  margin-inline: calc(var(--ds-4) / -2);
+  cursor: col-resize;
+  touch-action: none;
+}
+.ds-sidepane-divider::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 50%;
+  width: var(--ds-1);
+  margin-left: calc(var(--ds-1) / -2);
+}
+.ds-sidepane-divider:is(:hover, :focus-visible, [data-resizing])::after {
+  background: var(--ds-accent);
+}
+.ds-sidepane-divider:focus-visible {
+  outline: 0;
 }
 /* Phones open the pane's content as a sheet instead */
 @media (max-width: 700px) {
-  .ds-sidepane {
+  .ds-sidepane,
+  .ds-sidepane-divider {
     display: none;
   }
 }

@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useDeferredValue, useEffect, useMemo, useState } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import type { BrowseFilter } from '@repo/schemas/browse'
 import { TagCountsSchema } from '@repo/schemas/tag-counts'
@@ -11,6 +11,8 @@ import {
   readTagPanelState,
   tagPanelRows,
   tagPanelSortUpdates,
+  toggleAllTags,
+  toggleTagRow,
   type TagExpansion,
   type TagPanelLibrary,
   type TagPanelSort,
@@ -19,6 +21,8 @@ import { browseRequestSignal } from '@/utils/virtual-browse'
 import { clientQueryDefaults } from '@/utils/query-cache'
 import { usePhoneWidth } from './useGridDensity'
 import { useQueryFetching } from './useQueryFetching'
+
+const nothingToggled: ReadonlySet<string> = new Set()
 
 /** What a Browse page gives its tags panel. */
 export type BrowseTagPanelOptions = {
@@ -57,8 +61,11 @@ export function useBrowseTagPanel(options: BrowseTagPanelOptions) {
   const [sheet, setSheet] = useState(false)
   const [expansion, setExpansion] = useState<TagExpansion>({
     all: false,
-    toggled: new Set(),
+    toggled: nothingToggled,
   })
+  // Find a tag, and the rows opened or closed by hand while it is in use.
+  const [find, setFind] = useState({ text: '', toggled: nothingToggled })
+  const shownFind = useDeferredValue(find)
   // Leaving phone width closes the sheet.
   useEffect(() => {
     if (!phone) setSheet(false)
@@ -97,16 +104,34 @@ export function useBrowseTagPanel(options: BrowseTagPanelOptions) {
     retry: false,
   })
   const counting = useQueryFetching(countsKey)
-  const rows = counts.data
-    ? tagPanelRows({
+  const { filters } = options
+  const { sort, direction } = state
+  // The same rows until something they show changes: the page renders again
+  // at each step of a drag, and the table draws its rows only for new ones.
+  const rows = useMemo(
+    () =>
+      counts.data &&
+      tagPanelRows({
         counts: counts.data,
         library: libraryCounts.data,
-        filters: options.filters,
-        sort: state.sort,
-        direction: state.direction,
-        expansion,
-      })
-    : undefined
+        filters,
+        sort,
+        direction,
+        expansion: shownFind.text.trim()
+          ? { all: false, toggled: shownFind.toggled }
+          : expansion,
+        find: shownFind.text,
+      }),
+    [
+      counts.data,
+      libraryCounts.data,
+      filters,
+      sort,
+      direction,
+      expansion,
+      shownFind,
+    ],
+  )
 
   return {
     ...options,
@@ -122,8 +147,24 @@ export function useBrowseTagPanel(options: BrowseTagPanelOptions) {
     async retry() {
       await counts.refetch()
     },
-    expansion,
-    setExpansion,
+    expandedAll: expansion.all,
+    toggleAll() {
+      setExpansion(toggleAllTags)
+    },
+    toggleRow(id: string) {
+      if (find.text.trim())
+        setFind((current) => ({
+          text: current.text,
+          toggled: toggleTagRow({ all: false, toggled: current.toggled }, id)
+            .toggled,
+        }))
+      else setExpansion((current) => toggleTagRow(current, id))
+    },
+    find: find.text,
+    /** A new search forgets the rows opened or closed while finding. */
+    setFind(text: string) {
+      setFind({ text, toggled: nothingToggled })
+    },
     toggle() {
       setParams({
         tagPanel: state.open ? null : 'true',

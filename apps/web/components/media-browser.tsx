@@ -53,6 +53,7 @@ import Link from 'next/link'
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -624,7 +625,8 @@ export function MediaBrowse({
   const pageRail = useRailSlot()
   // Inside a detail the active filters sit in a row above the results.
   const railSlot = embedded ? null : pageRail
-  const filters = parseFilters(searchParams.get('filters'))
+  const filterParam = searchParams.get('filters')
+  const filters = useMemo(() => parseFilters(filterParam), [filterParam])
   const filteredProviders = selectedBrowseProviders(filters)
   const creator = scope ?? parseCreatorBrowseScope(searchParams, mediaType)
   const rangesResult = BrowseRangesParamSchema.safeParse(

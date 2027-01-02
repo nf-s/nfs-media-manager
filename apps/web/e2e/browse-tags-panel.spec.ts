@@ -429,11 +429,11 @@ test('a tag under two parents is listed under each', async ({
   await root.getByRole('button', { name: 'Expand all' }).click()
   await expect(root.getByRole('button', { name: 'Collapse all' })).toBeVisible()
   await expect(
-    root.getByRole('button', { name: 'Require Shoegaze' }),
+    root.getByRole('button', { name: 'Shoegaze', exact: true }),
   ).toHaveCount(2)
   await root.getByRole('button', { name: 'Collapse all' }).click()
   await expect(
-    root.getByRole('button', { name: 'Require Shoegaze' }),
+    root.getByRole('button', { name: 'Shoegaze', exact: true }),
   ).toHaveCount(0)
 })
 
@@ -624,7 +624,7 @@ test('the phone sheet has every column and keeps its scroll when a tag is tapped
     }),
   ).toHaveCount(0)
   // The tag and first count columns open whole; the rest are a swipe away.
-  const body = sheet.locator('.browse-tags-sheet')
+  const body = sheet.locator('.browse-tags-scroll')
   const whole = await body.evaluate((element) => {
     const right = element.getBoundingClientRect().right
     return [...element.querySelectorAll('th')].map(
@@ -646,7 +646,7 @@ test('the phone sheet has every column and keeps its scroll when a tag is tapped
   // A tag name in view near the end of the list.
   const name = await body.evaluate((element) => {
     const bounds = element.getBoundingClientRect()
-    const names = [...element.querySelectorAll('button.browse-tags-name')]
+    const names = [...element.querySelectorAll('button.ds-tag-name')]
     const shown = names.filter((button) => {
       const box = button.getBoundingClientRect()
       return box.top >= bounds.top + 40 && box.bottom <= bounds.bottom

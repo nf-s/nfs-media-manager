@@ -189,17 +189,33 @@
       /* Tags panel: the tags of 96 albums beside them */
       const TAGS = D.data.TAG_COUNTS
       const tagsShown = A.slice(0, 12)
-      const tagsTree = (o = {}) =>
-        D.tagTree(TAGS, { plural: 'albums', total: 96, sort: 'count', ...o })
+      const tagsPanel = (rows, o = {}) =>
+        D.tagPanel(rows, {
+          plural: 'albums',
+          total: 96,
+          sort: 'count',
+          ...o,
+        })
       const tagsPane = (o = {}) =>
         D.sidePane(
-          tagsTree(
+          tagsPanel(
+            TAGS,
             o.wide
               ? { wide: true, locations: ['album', 'artist', 'library'] }
               : {},
           ),
-          { label: 'Tags of these results', wide: o.wide },
+          {
+            label: 'Tags of these results',
+            divider: 'Resize tags panel',
+            width: o.wide ? 'min(63%, 680px)' : undefined,
+          },
         )
+      /* Finding “tape”: the match and the tags above it */
+      const tagsFound = TAGS.slice(2, 7).map((r) => ({
+        ...r,
+        open: r.depth === 4 ? false : r.open,
+        context: !r.name.includes('Tape'),
+      }))
       const tagsScreen = D.shell({
         library: 'Albums',
         nav: D.libraryNav('Browse'),
@@ -232,13 +248,10 @@
         tools: D.scopeToggle(false),
         count: '96 of 128 albums',
       })
-      const tagsSheet = `<aside class="ds-inspector g-phone-sheet" aria-label="Tags of these results"><div class="ds-inspector-bar"><div class="ds-crumbs"><b>Tags of these albums</b></div>${btn('', { icon: 'x', variant: 'ghost', aria: 'Close' })}</div><div class="ds-table-wrap">${tagsTree(
-        {
-          sheet: true,
-          locations: ['album', 'artist', 'library'],
-          widths: [220, 176, 92, 78],
-        },
-      )}</div></aside>`
+      const tagsSheet = `<aside class="ds-inspector g-phone-sheet" aria-label="Tags of these results"><div class="ds-inspector-bar"><div class="ds-crumbs"><b>Tags of these albums</b></div>${btn('', { icon: 'x', variant: 'ghost', aria: 'Close' })}</div>${tagsPanel(
+        TAGS,
+        { sheet: true, locations: ['album', 'artist', 'library'] },
+      )}</aside>`
 
       D.page({
         title: 'Browse screens',
@@ -1010,6 +1023,10 @@
                 tagsPane({ wide: true }),
                 `<div class="ds-main-scroll"><div class="ds-grid">${tagsShown.map((a) => albumCard(a)).join('')}</div></div>`,
               )}</div></div>` +
+              g.sub('Find a tag') +
+              g.spec(
+                `<div style="width:372px;max-width:100%">${tagsPanel(tagsFound, { find: 'tape' })}</div><div class="g-cap">“tape” matches one tag, listed under the tags above it</div>`,
+              ) +
               g.sub('Phone') +
               g.flow(
                 [
@@ -1031,19 +1048,21 @@
                           '',
                         )}</div></div><div class="g-phone-scrim"></div>${tagsSheet}`,
                     ),
-                    'The sheet: every column, no widen button, nothing pinned',
+                    'The sheet: Tag and Albums fill the screen, the other columns are a swipe away',
                   ),
                 ],
                 { top: true },
               ) +
               g.rules([
                 '<b>The Tags panel button</b> (tag icon, named <code>Tags panel</code>, title <code>Tags of these results</code>) follows the library scope toggle and precedes Filters above 700px, pressed while the panel is open. At 700px and below it ends the search row and opens the sheet. It adds no row to the header at either width. Lists inside a detail do not have it.',
-                '<b>The panel</b> is a <a class="g-link" href="components.html#side-pane">side pane</a> left of the results in Grid, List and Table, the rail’s width × 1.9. It has no heading or close button: its first row is the table header, and the toolbar button closes it. The selection bar spans both sides.',
-                '<b>The table</b> is the one table in compact density with a sticky header: <b>Tag</b> (with <b>Expand all</b> and the widen button), then a count column named for the library. Its first rows are the <a class="g-link" href="components.html#summary-rows">summary rows</a> <b>With tags</b> and <b>Without tags</b>; the tag tree follows, nested by depth with the chevron toggle, and <b>Outside the hierarchy</b> comes last.',
-                '<b>Wide.</b> The widen button (<code>Counts per tag location and in the library</code>) sizes the pane to its table, at most 60% of the work area, and adds a column per tag location and <b>Library</b>: Album tags and Artist tags on Albums, Track tags as well on Tracks, none on Films.',
-                '<b>A tag row:</b> the name, or its chip in the colour of its mode when the tag is in the filter, then the number of its listed subtags, then <a class="g-link" href="components.html#tag-modes">Require and Exclude</a>.',
-                '<b>A count</b> is a ghost extra-small button that opens the items behind it; zero is <code>—</code> and opens nothing. The first count column adds the share of the results as a meter and a percentage.',
-                '<b>The sheet</b> covers the results from 24px below the top, titled <code>Tags of these albums</code> with Close, and shows every column of the wide form without the widen button. Nothing is pinned: the table scrolls as a whole in both directions.',
+                '<b>The panel</b> is a <a class="g-link" href="components.html#side-pane">side pane</a> left of the results in Grid, List and Table, the rail’s width × 1.9 until its divider (<code>Resize tags panel</code>) sets another. It has no heading or close button: the toolbar button closes it. The selection bar spans both sides.',
+                '<b>The row above the table</b> holds <b>Find a tag</b>, <b>Expand all</b> (<b>Collapse all</b> while every row is open) and the widen button. It stays in place while the table scrolls.',
+                '<b>The table</b> is the one table in compact density with a sticky header: <b>Tag</b>, which takes the width the other columns leave, then a count column named for the library. Its first rows are the <a class="g-link" href="components.html#summary-rows">summary rows</a> <b>With tags</b> and <b>Without tags</b>; the tag tree follows, nested with the chevron toggle and <a class="g-link" href="components.html#tree-levels">a hairline per level</a>, and <b>Outside the hierarchy</b> comes last.',
+                '<b>Wide.</b> The widen button (<code>Counts per tag location and in the library</code>) gives the pane its wide form, 63% of the work area and at most 680px (460px on Films), and adds a column per tag location and <b>Library</b>: Album tags and Artist tags on Albums, Track tags as well on Tracks, none on Films. Each form keeps its own width from the divider, for every library.',
+                '<b>Find a tag</b> ignores case and accents. It lists the tags that match with the tags above them, opened down to each match, those above in muted text. With tags and Without tags are hidden and Expand all is disabled while it holds text. A row can still be opened or closed. With no match the table says <b>No tags match.</b>',
+                '<b>A tag row:</b> the name, or its <a class="g-link" href="components.html#wrapping-pill">chip</a> in the colour of its mode when the tag is in the filter, then the number of its listed subtags. Name and chip wrap and are never cut.',
+                '<b>A count</b> is a ghost extra-small button that opens the items behind it; zero is <code>—</code> and opens nothing. The first count column adds <a class="g-link" href="components.html#count-share">one slot</a>: the percentage of the results, and <a class="g-link" href="components.html#tag-modes">Require and Exclude</a> in its place while the row is pointed at or holds the focus.',
+                '<b>The sheet</b> covers the results from 24px below the top, titled <code>Tags of these albums</code> with Close, and shows every column of the wide form without the widen button or the divider. Tag and the first count fill the screen and the other columns are a swipe away. Nothing is pinned but the header. Rows are 40px high, plus and minus always show, and the percentage is under the count.',
               ]),
           },
           {
