@@ -105,6 +105,7 @@ import { MediaCard, MediaListRow, MediaTableTitle } from './media-browse-views'
 import {
   SmartPlaylistPlayButton,
   useSavedViewDescription,
+  useSmartPlaylistCount,
 } from './playlist-directory-cells'
 import { albumListMaximum, albumPlays, scrobbleMeter } from './listening-meters'
 import {
@@ -343,117 +344,163 @@ export function LibraryPlaylistView({
       : ['overview', 'explore', 'coverage', 'sources'],
     { reset: playlistTabReset },
   )
-  if (playlist.type === 'smart') {
-    const { view, library } = playlist
-    if (!view || !parseLibraryBrowseView(library, view).success)
-      return (
-        <LibraryPlaylistPlaceholderView
-          playlist={playlist}
-          failed
-          retry={retry}
-        />
-      )
+  const { library, id } = playlist
+  const view = playlist.type === 'smart' ? playlist.view : null
+  if (
+    playlist.type === 'smart' &&
+    (!view || !parseLibraryBrowseView(library, view).success)
+  )
     return (
-      <article className="dtl-detail">
-        {stale && <CreatorDetailState stale retry={retry} subject="playlist" />}
-        <LibraryPlaylistHeader playlist={playlist} onDeleted={onDeleted} />
-        <div className="dtl-main">
-          <Suspense fallback={<Skeleton />}>
-            <SmartPlaylistResults
-              key={playlist.id}
-              library={library}
-              view={view}
-            />
-          </Suspense>
-        </div>
-      </article>
+      <LibraryPlaylistPlaceholderView
+        playlist={playlist}
+        failed
+        retry={retry}
+      />
     )
-  }
+  const href = view
+    ? smartPlaylistHref(library, id, view)
+    : libraryPlaylistFilterHref(library, id)
+  const overview = view ? (
+    <Suspense fallback={<Skeleton />}>
+      <SmartPlaylistResults key={id} library={library} view={view} />
+    </Suspense>
+  ) : (
+    <>
+      {playlist.repeatCount > 0 && (
+        // A new count, as after Undo, starts the button afresh.
+        <RepeatsNotice key={playlist.updatedAt} playlist={playlist} />
+      )}
+      <LibraryPlaylistEntries playlist={playlist} addFilter={addFilter} />
+    </>
+  )
   return (
     <article className="dtl-detail">
       {stale && <CreatorDetailState stale retry={retry} subject="playlist" />}
       <LibraryPlaylistHeader playlist={playlist} onDeleted={onDeleted} />
-      <PlaylistDetailTabs
-        explore
-        label="Playlist details"
-        value={tab}
-        onChange={setTab}
-        music={music}
-      >
-        <TabsContent value="overview">
-          {playlist.repeatCount > 0 && (
-            // A new count, as after Undo, starts the button afresh.
-            <RepeatsNotice key={playlist.updatedAt} playlist={playlist} />
+      {view && !music ? (
+        <div className="dtl-main">{overview}</div>
+      ) : (
+        <PlaylistDetailTabs
+          explore
+          label="Playlist details"
+          value={tab}
+          onChange={setTab}
+          music={music}
+        >
+          <TabsContent value="overview">{overview}</TabsContent>
+          <PlaylistExploreTab
+            target={{ kind: 'library-playlist', id: playlist.id }}
+            albums={library === 'albums'}
+            tracksOnly={!music}
+            name={playlist.name}
+            firstPlaylist={
+              playlist.type === 'playlist' && music
+                ? { source: 'library', playlist }
+                : undefined
+            }
+          />
+          {music && (
+            <TabsContent value="listening">
+              <ListeningTrend kind="library-playlist" id={playlist.id} />
+            </TabsContent>
           )}
-          <LibraryPlaylistEntries playlist={playlist} addFilter={addFilter} />
-        </TabsContent>
-        <PlaylistExploreTab
-          target={{ kind: 'library-playlist', id: playlist.id }}
-          tracksOnly={playlist.library !== 'tracks'}
-          name={playlist.name}
-          firstPlaylist={
-            playlist.type === 'playlist' && playlist.library === 'tracks'
-              ? { source: 'library', playlist }
-              : undefined
-          }
-        />
-        {music && (
-          <TabsContent value="listening">
-            <ListeningTrend kind="library-playlist" id={playlist.id} />
+          <TabsContent value="coverage">
+            <Section title="Coverage">
+              {view ? (
+                <SmartCoverage library={library} view={view} href={href} />
+              ) : (
+                <PlaylistCounts
+                  library={library}
+                  count={playlist.entryCount ?? 0}
+                  repeats={playlist.repeatCount}
+                  href={href}
+                />
+              )}
+            </Section>
           </TabsContent>
-        )}
-        <TabsContent value="coverage">
-          <Section title="Coverage">
-            <KeyValues
-              items={[
-                {
-                  label: libraryItemsTitle(playlist.library),
-                  value: formatCount(playlist.entryCount ?? 0),
-                },
-                { label: 'Repeats', value: formatCount(playlist.repeatCount) },
-                {
-                  label: 'Distinct items',
-                  value: (
-                    <Link
-                      href={libraryPlaylistFilterHref(
-                        playlist.library,
-                        playlist.id,
-                      )}
-                    >
-                      {formatCount(
-                        (playlist.entryCount ?? 0) - playlist.repeatCount,
-                      )}
-                    </Link>
-                  ),
-                },
-              ]}
-            />
-          </Section>
-        </TabsContent>
-        <TabsContent value="sources">
-          <Section title="Library">
-            <KeyValues
-              items={[
-                {
-                  label: 'Source',
-                  value: (
-                    <Link
-                      href={libraryPlaylistFilterHref(
-                        playlist.library,
-                        playlist.id,
-                      )}
-                    >
-                      {filterItemsLabel(playlist.library)}
-                    </Link>
-                  ),
-                },
-                { label: 'Updated', value: formatDateTime(playlist.updatedAt) },
-              ]}
-            />
-          </Section>
-        </TabsContent>
-      </PlaylistDetailTabs>
+          <TabsContent value="sources">
+            <Section title="Library">
+              <KeyValues
+                items={[
+                  {
+                    label: 'Source',
+                    value: (
+                      <Link href={href}>
+                        {view ? 'Open in Browse' : filterItemsLabel(library)}
+                      </Link>
+                    ),
+                  },
+                  {
+                    label: 'Updated',
+                    value: formatDateTime(playlist.updatedAt),
+                  },
+                ]}
+              />
+            </Section>
+          </TabsContent>
+        </PlaylistDetailTabs>
+      )}
     </article>
+  )
+}
+
+function SmartCoverage({
+  library,
+  view,
+  href,
+}: {
+  library: LibraryPlaylistLibrary
+  view: NonNullable<Playlist['view']>
+  href: string
+}) {
+  const count = useSmartPlaylistCount(library, view)
+  if (!count.data)
+    return count.isPending ? (
+      <Skeleton />
+    ) : (
+      <State
+        size="sm"
+        error
+        title="Could not count saved matches"
+        action={
+          <ReadButton size="xs" read={() => count.refetch()}>
+            Retry
+          </ReadButton>
+        }
+      />
+    )
+  return (
+    <PlaylistCounts
+      library={library}
+      count={count.data.totalCount}
+      repeats={0}
+      href={href}
+    />
+  )
+}
+
+function PlaylistCounts({
+  library,
+  count,
+  repeats,
+  href,
+}: {
+  library: LibraryPlaylistLibrary
+  count: number
+  repeats: number
+  href: string
+}) {
+  return (
+    <KeyValues
+      items={[
+        { label: libraryItemsTitle(library), value: formatCount(count) },
+        { label: 'Repeats', value: formatCount(repeats) },
+        {
+          label: 'Distinct items',
+          value: <Link href={href}>{formatCount(count - repeats)}</Link>,
+        },
+      ]}
+    />
   )
 }
 

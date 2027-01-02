@@ -3,6 +3,77 @@ import type { ResourceSearchResponse } from '@repo/schemas/resource-search'
 
 const title = 'Night Titles'
 
+for (const [mediaType, name] of [
+  ['album', 'Dream Pop, Newest First'],
+  ['track', title],
+]) {
+  test(`smart ${mediaType} playlist details use the saved results on each tab`, async ({
+    page,
+  }) => {
+    test.slow()
+    await page.goto(
+      `/playlists?mediaType=${mediaType}&view=table&q=${encodeURIComponent(name ?? '')}`,
+    )
+    const link = page
+      .getByRole('table', { name: 'Playlists' })
+      .getByRole('link', { name, exact: true })
+    const href = await link.getAttribute('data-workspace-href')
+    if (!href) throw new Error('Missing playlist page')
+    await link.click()
+    const panel = playlistPanel(page)
+    const open = (tab: string) =>
+      panel.getByRole('tab', { name: tab, exact: true }).click()
+    await expect(
+      panel.getByRole('tab', { name: 'Overview', exact: true }),
+    ).toHaveAttribute('aria-selected', 'true')
+    await expect(
+      panel.getByRole('combobox', { name: 'Search and filter library' }),
+    ).toBeVisible()
+    await open('Explore')
+    const mode = panel.getByRole('group', { name: 'Explore mode' })
+    if (mediaType === 'album') {
+      await mode.getByRole('button', { name: 'Lists', exact: true }).click()
+      await expect(
+        panel.getByRole('table', { name: 'Album lists' }),
+      ).toBeVisible()
+      await mode.getByRole('button', { name: 'Tracks' }).click()
+    } else
+      await expect(mode.getByRole('button', { name: 'Albums' })).toHaveCount(0)
+    await expect(
+      panel.getByRole('button', { name: 'Read TIDAL' }),
+    ).toBeVisible()
+    await mode.getByRole('button', { name: 'Playlists' }).click()
+    await expect(
+      panel.getByRole('button', { name: 'Find Spotify playlists' }),
+    ).toBeVisible()
+    await open('Listening')
+    await expect(
+      panel.getByRole('tabpanel', { name: 'Listening' }),
+    ).toContainText(/scrobbles/i)
+    await open('Coverage')
+    const coverage = panel.getByRole('tabpanel', { name: 'Coverage' })
+    const saved = coverage.getByRole('link')
+    await expect(saved).toHaveAttribute('href', /smartPlaylist=/)
+    await expect(saved).toHaveText(/^[1-9]/)
+    const count = await saved.innerText()
+    const destination = await saved.getAttribute('href')
+    await open('Sources')
+    await expect(
+      panel
+        .getByRole('tabpanel', { name: 'Sources' })
+        .getByRole('link', { name: 'Open in Browse' }),
+    ).toHaveAttribute('href', destination ?? '')
+    await page.goto(href + '?tab=coverage')
+    await expect(
+      page.getByRole('tabpanel', { name: 'Coverage' }).getByRole('link'),
+    ).toHaveText(count)
+    await page.getByRole('tab', { name: 'Overview', exact: true }).click()
+    await expect(
+      page.getByRole('combobox', { name: 'Search and filter library' }),
+    ).toBeVisible()
+  })
+}
+
 function playlistPanel(page: Page) {
   return page.getByRole('complementary', { name: 'Playlist details' })
 }

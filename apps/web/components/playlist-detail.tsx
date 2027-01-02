@@ -2074,6 +2074,7 @@ export default function PlaylistDetailView({
           )}
         </TabsContent>
         <PlaylistExploreTab
+          albums={contents === 'albums'}
           target={{
             kind: showSnapshot ? 'public-playlist' : 'playlist',
             id: playlist.id,

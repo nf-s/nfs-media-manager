@@ -339,8 +339,17 @@ test('smart playlist details show the saved query and Open in Browse without man
     assert.match(html, /Delete smart playlist/)
     assert.doesNotMatch(
       html,
-      /Empty playlist|Remove repeats|>Coverage<|>Explore<|>Listening<|Remove from this playlist/,
+      /Empty playlist|Remove repeats|Remove from this playlist/,
     )
+    const music = library === 'tracks' || library === 'albums'
+    for (const label of [
+      'Overview',
+      'Explore',
+      'Listening',
+      'Coverage',
+      'Sources',
+    ])
+      assert.equal(html.includes(`>${label}<`), music, `${library} ${label}`)
     assert.equal(
       html.includes('>Play<'),
       library === 'tracks' || library === 'albums',

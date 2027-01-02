@@ -157,7 +157,7 @@ test('queued Explore reads and matches share provider holds and cooldowns', () =
       ],
     })
     client.setQueryData(
-      ['playlist', data.playlistId, 'explore', data.kind, 1],
+      ['playlist', data.playlistId, 'explore', data.kind, 'tracks', 1],
       {
         ...data,
         rows: [],

@@ -684,22 +684,75 @@ test('saved Spotify placements open from imported and public playlist details wi
   await expect(tab.getByRole('button', { name: 'Load tracks' })).toHaveCount(0)
 })
 
-test('a playlist of albums explains why it has no similar tracks', async ({
+test('an album playlist explores recommendations, shared albums and its tracks without starting reads', async ({
   page,
+  isMobile,
 }) => {
+  test.slow()
+  const writes: string[] = []
+  page.on('request', (request) => {
+    if (
+      request.method() === 'POST' &&
+      request.url().includes('/playlist-explore/')
+    )
+      writes.push(request.url())
+  })
+  await page.route(
+    '**/playlist-explore/**/albums?*',
+    (route) => route.fulfill({ status: 503, json: { error: 'Unavailable' } }),
+    { times: 1 },
+  )
   await page.goto('/playlists?mediaType=album&sortBy=name&direction=desc')
   await page
     .getByRole('table', { name: 'Playlists' })
     .getByRole('link', { name: 'Rainy Sundays' })
     .click()
   await page.getByRole('tab', { name: 'Explore', exact: true }).click()
+  const tab = page.getByRole('tabpanel', { name: 'Explore' })
+  const mode = tab.getByRole('group', { name: 'Explore mode' })
+  await expect(mode.getByRole('button', { name: 'Albums' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  await tab.getByRole('button', { name: 'Retry' }).click()
   await expect(
-    page.getByText('Only a playlist of tracks has similar tracks.').first(),
+    tab.getByRole('region', { name: 'Similar albums grid' }),
   ).toBeVisible()
+  await tab.getByRole('button', { name: 'TIDAL', exact: true }).click()
+  await expect(tab.getByText(/with saved TIDAL lists/)).toBeVisible()
+  await mode.getByRole('button', { name: 'Lists', exact: true }).click()
+  const table = tab.getByRole('table', { name: 'Album lists' })
+  const count = table
+    .getByRole('button', { name: /shared albums? with/ })
+    .first()
+  const region = tab.getByRole('region', { name: 'Album lists' })
+  const viewport = page.viewportSize()
+  if (isMobile && viewport)
+    await page.setViewportSize({ width: 320, height: viewport.height })
+  await expect(count).toBeInViewport()
+  await expect
+    .poll(() =>
+      region.evaluate((element) => element.scrollWidth <= element.clientWidth),
+    )
+    .toBe(true)
+  if (isMobile && viewport) await page.setViewportSize(viewport)
+  await count.click()
+  const evidence = page.getByRole('table', { name: 'Shared albums' })
+  await expect(evidence.getByRole('link').first()).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(evidence).toBeHidden()
+  const search = tab.getByRole('searchbox', { name: 'Search lists' })
+  await search.fill('no-such-collection')
+  await expect(table.getByText('No lists match.')).toBeVisible()
+  await search.clear()
+  await expect(count).toBeVisible()
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await expect(count).toBeVisible()
+  await mode.getByRole('button', { name: 'Tracks' }).click()
+  await expect(tab.getByRole('button', { name: 'Read Last.fm' })).toBeVisible()
+  await mode.getByRole('button', { name: 'Playlists' }).click()
   await expect(
-    page.getByRole('button', { name: /Read (TIDAL|Last.fm)/ }),
-  ).toHaveCount(0)
-  await expect(
-    page.getByRole('button', { name: 'Match on Spotify' }),
-  ).toHaveCount(0)
+    tab.getByRole('button', { name: 'Find Spotify playlists' }),
+  ).toBeVisible()
+  expect(writes).toEqual([])
 })

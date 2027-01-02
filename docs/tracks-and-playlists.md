@@ -165,7 +165,15 @@ To add several tracks, select them in Table view and choose **Add to playlist**.
 
 `POST /api/v1/tracks/:id/playlist-additions` accepts a `playlistId`, optional recording evidence and the same optional `duplicates` choice. `GET /api/v1/tracks/:id/playlist-additions/check?playlistId=...` checks the stored copy. `GET /api/v1/tracks/:id/playlist-additions` reads earlier jobs.
 
+## Exploring an album playlist
+
+In **Explore → Albums**, **Shared lists** suggests albums from collections that contain your playlist’s albums. Open a suggestion’s shared lists to see the score and the collections it comes from. **TIDAL** ranks suggestions from saved Similar results by how many playlist albums recommend them. Open the count to see the albums and positions.
+
+**Explore → Lists** shows the collections themselves. Select **Shared albums** on a row to see the albums in common, or open the collection by name. Repeated playlist entries count once. **Tracks** and **Playlists** use the albums’ recordings and the same controls as a track playlist.
+
 ## Library playlists and smart playlists
+
+Album and track smart playlists have the same detail tabs as regular playlists. **Overview** lets you search within the results. **Explore**, **Listening** and **Coverage** use the saved conditions each time, including any result limit. The distinct count in **Coverage** and the link in **Sources** open the saved view in Browse.
 
 Playlists and smart playlists made in the app belong to one library: Albums, Tracks, Films, Subscriptions or Mixes. They stay in the app and are never sent to Spotify. The requirements are in [playlists](requirements/playlists.md). Each of these libraries has a **Playlists** navigation item and the same flows; Films, subscription items and mixes cannot be played, so they have no Play or Add to queue.
 

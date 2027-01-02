@@ -10,7 +10,7 @@ import { ServerError } from '@/lib/error'
 import { requireCreator } from './creators'
 import { getPlaylistMembership } from './playlist-directory'
 import { parseSeriesCollectionId } from '@repo/schemas/musicbrainz-series-directory'
-import { listedEntry } from './library-playlist-entries'
+import { musicPlaylistMembers } from './library-playlist-members'
 
 const DAY_MS = 86400000
 
@@ -186,38 +186,33 @@ export async function getPlaylistListeningSeries(
   const imported = origin ? undefined : await getPlaylistMembership(id, userId)
   const publicEntries = imported?.publicEntries
   const seriesId = origin === 'collection' ? parseSeriesCollectionId(id) : null
-  if (origin) {
-    const valid =
-      origin === 'library'
-        ? sql`select id from library_playlist where id = ${id} and deleted_at is null
-        and type='playlist' and library in ('albums','tracks')`
-        : seriesId
-          ? sql`select id from musicbrainz_series where id = ${seriesId}`
-          : sql`select id from playlist where id = ${id} and kind = 'collection'`
+  const library = origin === 'library' ? await musicPlaylistMembers(id) : null
+  if (origin === 'collection') {
+    const valid = seriesId
+      ? sql`select id from musicbrainz_series where id = ${seriesId}`
+      : sql`select id from playlist where id = ${id} and kind = 'collection'`
     if (!(await db.execute(valid)).rows.length)
       throw new ServerError({ statusCode: 404, message: 'Playlist not found' })
   }
   // An array keeps the entry lookups on the scrobble and link indexes.
   const entries = publicEntries
     ? sql`select distinct media_item_id from (${publicEntries}) entries where media_item_id is not null`
-    : origin === 'library'
-      ? sql`select e.media_item_id from library_playlist_entry e where ${listedEntry(id)}`
+    : library
+      ? sql`select id from (${library.members}) members`
       : seriesId
         ? sql`select coalesce(album_id,local_track_id) from typed_series_member where series_id = ${seriesId}`
         : sql`select media_item_id from playlist_item where playlist_id = ${imported?.summary.id ?? id}`
-  const albumScrobbles = publicEntries
-    ? sql``
-    : sql`union
-      select s.id, s.listened_at from lastfm_scrobble s
-      where s.album_media_item_id = any(array(${entries}))`
-  return listeningSeries(
-    sql`select listened_at from (
-      select ${publicEntries ? sql`distinct` : sql``} s.id, s.listened_at from lastfm_track_link l
+  const albumScrobbles = sql`select s.id, s.listened_at from lastfm_scrobble s
+    where s.album_media_item_id = any(array(${entries}))`
+  const trackScrobbles = sql`select ${publicEntries || library ? sql`distinct` : sql``} s.id, s.listened_at from lastfm_track_link l
       join lastfm_scrobble s on s.username = l.username
         and s.artist_key = l.artist_key and s.track_key = l.track_key
-      where l.track_media_item_id = any(array(${entries}))
-      ${albumScrobbles}
-    ) linked`,
-    now,
-  )
+      where l.track_media_item_id = any(array(${entries}))`
+  const linked =
+    library?.library === 'albums'
+      ? albumScrobbles
+      : publicEntries || library
+        ? trackScrobbles
+        : sql`${trackScrobbles} union ${albumScrobbles}`
+  return listeningSeries(sql`select listened_at from (${linked}) linked`, now)
 }

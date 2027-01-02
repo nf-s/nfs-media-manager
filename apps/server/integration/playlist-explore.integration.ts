@@ -143,6 +143,7 @@ import {
 import { playlistChoiceId } from '@/services/public-playlist-source'
 import { lookUpSimilarRows } from '@/services/similar-lookup'
 import { lastfmTrackPath } from '@/services/lastfm-similar'
+import { getPlaylistListeningSeries } from '@/services/listening-series'
 import {
   getPlaylistExplore,
   readPlaylistExplore,
@@ -469,8 +470,11 @@ beforeEach(async () => {
   await fixture.delete(schema.spotifyCodeLookup)
   await fixture.delete(schema.providerResponse)
   await fixture.delete(schema.libraryPlaylist)
+  await fixture.delete(schema.lastfmScrobble)
+  await fixture.delete(schema.lastfmTrackLink)
   await fixture.delete(schema.catalogObservation)
   await fixture.delete(schema.playlist)
+  await fixture.delete(schema.track)
   await fixture.delete(schema.mediaItem)
   await fixture.delete(schema.artist)
   await fixture.delete(schema.providerRequestState)
@@ -2083,31 +2087,152 @@ it("reads the snapshot of the owner's chosen provider, not the newest one", asyn
   ])
 })
 
-it('refuses a smart playlist with 422', async () => {
+it('uses the current smart music view in Browse order for Explore and Listening', async () => {
+  await playlistTrack(1)
+  await playlistTrack(2)
+  await playlistTrack(3)
   await fixture.insert(schema.libraryPlaylist).values({
     id: 'smart-1',
     library: 'tracks',
     type: 'smart',
     name: 'Smart fixture',
-    view: { q: 'fixture' },
+    view: {
+      q: 'Song',
+      sortBy: 'title',
+      direction: 'desc',
+      limitResults: '2',
+      groupRecordings: 'true',
+    },
   })
-  await expect(getPlaylistExplore(appParams('smart-1'))).rejects.toMatchObject({
-    response: { statusCode: 422 },
-  })
-  await expect(
-    readPlaylistExplore(appParams('smart-1'), userId),
-  ).rejects.toMatchObject({ response: { statusCode: 422 } })
-  await expect(
-    quotePlaylistExplore(appParams('smart-1'), userId),
-  ).rejects.toMatchObject({ response: { statusCode: 422 } })
+  const params = appParams('smart-1')
+  const before = await getPlaylistExplore(params)
+  expect(
+    before.tracks.map(({ trackId, position }) => [trackId, position]),
+  ).toEqual([
+    ['track-3', 1],
+    ['track-2', 2],
+  ])
+  await fixture.execute(sql`
+    insert into lastfm_track_link (username,artist_key,track_key,track_media_item_id,strategy)
+    values ('fixture','band','one','track-1','manual'), ('fixture','band','two','track-2','manual');
+    insert into lastfm_scrobble (id,username,artist_key,track_key,artist_name,track_name,listened_at)
+    values ('play-1','fixture','band','one','Band','One','2026-01-01'),
+           ('play-2','fixture','band','two','Band','Two','2026-01-02');
+  `)
+  const listening = () =>
+    getPlaylistListeningSeries(
+      params.id,
+      new Date('2026-01-10'),
+      undefined,
+      'library',
+    )
+  expect((await listening()).total).toBe(1)
+  await playlistTrack(4)
+  expect((await listening()).total).toBe(0)
+  expect(
+    (await getPlaylistExplore(params)).tracks.map(({ trackId }) => trackId),
+  ).toEqual(['track-4', 'track-3'])
+  expect(await jobs()).toEqual([])
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('expands album tracklists in order and counts each recording once', async () => {
+  for (const n of [1, 2, 3]) await playlistTrack(n)
+  await fixture.execute(sql`
+    insert into media_item (id,slug,title,media_type,source_label,in_library)
+      values ('album-1','album-1','Album A','album','spotify',true),
+             ('album-2','album-2','Album B','album','spotify',true);
+    insert into album (media_item_id) values ('album-1'), ('album-2');
+    update library_track set version_group_id='group-1' where media_item_id in ('track-1','track-3');
+    insert into track (id,album_media_item_id,track_media_item_id,title,position)
+      values ('a','album-1','track-1','Song 1',1), ('b','album-1','track-2','Song 2',2),
+             ('c','album-2','track-2','Song 2',1), ('d','album-2','track-3','Song 3',2);
+    insert into lastfm_scrobble (id,username,artist_key,track_key,artist_name,track_name,listened_at,album_media_item_id)
+      values ('play-1','fixture','band','one','Band','One','2026-01-01','album-1'),
+             ('play-2','fixture','band','two','Band','Two','2026-01-02','album-2');
+  `)
   await fixture.insert(schema.libraryPlaylist).values({
     id: 'albums',
     type: 'playlist',
     library: 'albums',
     name: 'Album list',
   })
-  await expect(
-    quotePlaylistExplore(appParams('albums'), userId),
-  ).rejects.toMatchObject({ response: { statusCode: 422 } })
+  await fixture.insert(schema.libraryPlaylistEntry).values({
+    id: 'entry-1',
+    playlistId: 'albums',
+    mediaItemId: 'album-1',
+    position: 1,
+    batchId: 'batch',
+  })
+  await fixture.insert(schema.libraryPlaylist).values({
+    id: 'smart-albums',
+    type: 'smart',
+    library: 'albums',
+    name: 'Album view',
+    view: { sortBy: 'title', direction: 'desc' },
+  })
+  const tracks = async (id: string) =>
+    (await getPlaylistExplore(appParams(id))).tracks.map(
+      ({ trackId, position }) => [trackId, position],
+    )
+  expect(await tracks('albums')).toEqual([
+    ['track-1', 1],
+    ['track-2', 2],
+  ])
+  expect(await tracks('smart-albums')).toEqual([
+    ['track-2', 1],
+    ['track-3', 2],
+  ])
+  const listening = (id: string) =>
+    getPlaylistListeningSeries(id, new Date('2026-01-10'), undefined, 'library')
+  expect((await listening('albums')).total).toBe(1)
+  expect((await listening('smart-albums')).total).toBe(2)
+  await fixture.insert(schema.playlist).values({
+    id: 'legacy',
+    name: 'Legacy',
+    kind: 'playlist',
+    source: 'spotify',
+    addedToLibrary: true,
+  })
+  await fixture.insert(schema.playlistItem).values({
+    playlistId: 'legacy',
+    mediaItemId: 'album-1',
+    position: 0,
+  })
+  const imported = () => getPlaylistExplore({ kind: 'playlist', id: 'legacy' })
+  expect((await imported()).tracks.map(({ trackId }) => trackId)).toEqual([
+    'track-1',
+    'track-2',
+  ])
+  await fixture
+    .delete(schema.track)
+    .where(eq(schema.track.albumMediaItemId, 'album-1'))
+  await fixture
+    .update(schema.libraryTrack)
+    .set({ albumMediaItemId: 'album-1' })
+    .where(eq(schema.libraryTrack.mediaItemId, 'track-3'))
+  expect((await imported()).tracks.map(({ trackId }) => trackId)).toEqual([
+    'track-3',
+  ])
   expect(await jobs()).toEqual([])
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('pins smart playlist read requests to the lists chosen before a view change', async () => {
+  await playlistTrack(1)
+  await playlistTrack(2)
+  await fixture.insert(schema.libraryPlaylist).values({
+    id: 'smart',
+    library: 'tracks',
+    type: 'smart',
+    name: 'Smart',
+    view: { q: 'Song 1' },
+  })
+  await readPlaylistExplore(appParams('smart'), userId, 'lastfm')
+  await fixture
+    .update(schema.libraryPlaylist)
+    .set({ view: { q: 'Song' } })
+    .where(eq(schema.libraryPlaylist.id, 'smart'))
+  await run((await jobOf(LASTFM_PLAYLIST_EXPLORE_TASK)).id, 'lastfm')
+  expect(lastfmReads()).toEqual([['Band 1', 'Song 1']])
 })

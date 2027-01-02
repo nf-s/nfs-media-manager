@@ -86,6 +86,7 @@ import { playlistFolderFilterMembers } from './playlist-folder-members'
 import { publicPlaylistBrowseRows } from './public-playlist-browse'
 import {
   ratingsBrowseMembership,
+  ratingsBrowsePositions,
   ratingsBrowseResults,
   readRatingsBrowsePage,
   type RatingsBrowsePageRow,
@@ -267,6 +268,11 @@ function readBrowseTotal<T>(
     return load()
   }
   return cache(checksumJson(dialect.sqlToQuery(predicate)), load)
+}
+
+type ShownItemOptions = {
+  readableOrder?: boolean
+  withPositions?: boolean
 }
 
 type BrowsePosition = {
@@ -969,7 +975,7 @@ function groupedTrackBrowse(
   // Resolve release order only for rows that can reach the page. Keep every
   // tie at the boundary so page and position reads use the same total order.
   function groupRows(
-    bound: number,
+    bound: number | undefined,
     listeningJoin = groupListening,
     periodPage = false,
   ) {
@@ -985,7 +991,7 @@ function groupedTrackBrowse(
       from recording_stats g
       ${listeningJoin} ${sortJoins} ${groupPredicate}
       order by ${primaryOrdering(groupSort ?? sort)}
-      fetch first (${bound}) rows with ties
+      ${bound === undefined ? sql`` : sql`fetch first (${bound}) rows with ties`}
     ) g ${releaseJoins}`
   }
 
@@ -1535,8 +1541,13 @@ function groupedTrackBrowse(
     )
   }
   const listeningSort = listening?.sort
-  function shownItems(readableOrder = false) {
+  function shownItems({ readableOrder, withPositions }: ShownItemOptions = {}) {
     const limit = query.limitResults
+    if (withPositions)
+      return sql`${grouped}
+        select g.id, row_number() over (order by ${ordering(rowSort)}) as rank
+        ${groupRows(limit)}
+        order by rank ${limit === undefined ? sql`` : sql`limit ${limit}`}`
     const items =
       limit === undefined
         ? sql`select g.id from recording_stats g ${groupListening} ${groupPredicate}`
@@ -2356,6 +2367,13 @@ async function baseBrowseQueries(
       hasMore: rows.length > query.size,
     }
   }
+  function resultRank() {
+    const ordering = sql.join(
+      [order, ...naturalOrder, sql`${mediaItem.id}`],
+      sql`, `,
+    )
+    return sql<number>`row_number() over (order by ${ordering})`
+  }
   /**
    * The IDs at the given zero-based positions of the ordered result. One pass
    * numbers the rows as far as the deepest position, where a page for each
@@ -2373,15 +2391,7 @@ async function baseBrowseQueries(
           ? { listeningScrobbles: row.listeningScrobbles ?? 0 }
           : {}),
       }))
-    const ordering = sql.join(
-      [order, ...naturalOrder, sql`${mediaItem.id}`],
-      sql`, `,
-    )
-    const ranked = base({
-      rank: sql<number>`row_number() over (order by ${ordering})`,
-    })
-      .where(pageWhere)
-      .as('ranked')
+    const ranked = base({ rank: resultRank() }).where(pageWhere).as('ranked')
     const rows = await database
       .select({
         id: ranked.id,
@@ -2429,11 +2439,13 @@ async function baseBrowseQueries(
   }
 
   /**
-   * The items the page shows, unordered: the membership, cut to the first
-   * `limitResults` in the results order as the page cuts it.
+   * The items the page shows, optionally numbered in Browse order and
+   * cut to the first `limitResults` as the page cuts them.
    */
-  function shownItems() {
-    const items = base().where(pageWhere)
+  function shownItems({ withPositions }: ShownItemOptions = {}) {
+    const items = base({
+      rank: withPositions ? resultRank() : undefined,
+    }).where(pageWhere)
     return query.limitResults === undefined
       ? items
       : items
@@ -2902,7 +2914,18 @@ export async function queryBrowsePlaylistViewItems(
   const ratings = ratingsRequest(mediaType, query)
   if (ratings) return ratingsBrowseMembership(ratings, folderPath)
   const browse = await browseQueries(mediaType, query, { folderPath })
-  return sql`select shown_items.id from (${browse.shownItems(readableOrder)}) shown_items`
+  return sql`select shown_items.id from (${browse.shownItems({ readableOrder })}) shown_items`
+}
+
+/** The complete saved view, with one-based positions in Browse order. */
+export async function queryOrderedPlaylistViewItems(
+  mediaType: 'album' | 'track',
+  query: BrowseQuery,
+) {
+  const ratings = ratingsRequest(mediaType, query)
+  if (ratings) return ratingsBrowsePositions(ratings)
+  const browse = await browseQueries(mediaType, query)
+  return sql`select id, rank as position from (${browse.shownItems({ withPositions: true })}) shown_items`
 }
 
 /** The IDs at arbitrary positions of a browse query's order, in one read. */

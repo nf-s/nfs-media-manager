@@ -46,12 +46,27 @@ const ids = Array.from({ length: 40 }, (_, index) => `track-${index + 1}`)
 
 test('changing a library playlist refreshes its ranked Explore pages', async () => {
   const client = new QueryClient()
-  const page = ['playlist', 'first', 'explore', 'library-playlist', 2]
-  const other = ['playlist', 'other', 'explore', 'library-playlist', 2]
-  const imported = ['playlist', 'first', 'explore', 'playlist', 2]
-  for (const key of [page, other, imported]) client.setQueryData(key, [])
+  const pages = ['albums', 'lists', 'tracks', 'playlists'].map((mode) => [
+    'playlist',
+    'first',
+    'explore',
+    'library-playlist',
+    mode,
+    2,
+  ])
+  const other = [
+    'playlist',
+    'other',
+    'explore',
+    'library-playlist',
+    'tracks',
+    2,
+  ]
+  const imported = ['playlist', 'first', 'explore', 'playlist', 'tracks', 2]
+  for (const key of [...pages, other, imported]) client.setQueryData(key, [])
   await invalidateLibraryPlaylists(client, 'first')
-  assert.equal(client.getQueryState(page)?.isInvalidated, true)
+  for (const page of pages)
+    assert.equal(client.getQueryState(page)?.isInvalidated, true)
   assert.equal(client.getQueryState(other)?.isInvalidated, false)
   assert.equal(client.getQueryState(imported)?.isInvalidated, false)
   client.clear()

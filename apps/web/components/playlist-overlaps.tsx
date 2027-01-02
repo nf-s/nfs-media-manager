@@ -2,6 +2,7 @@
 
 import Link from 'next/link'
 import { useDeferredValue, useState } from 'react'
+import type { PlaylistExploreParams } from '@repo/schemas/playlist-explore'
 import type { z } from 'zod'
 import { providerHref } from '@/utils/provider-overview'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
@@ -267,10 +268,14 @@ function OverlapControls({
   )
 }
 
-export function PlaylistOverlaps({ path, id }: { path: string; id: string }) {
+export function PlaylistOverlaps({
+  path,
+  id,
+  kind,
+}: PlaylistExploreParams & { path: string }) {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
-  const key = ['playlist', id, 'overlap', path]
+  const key = ['playlist', id, 'explore', kind, 'playlists']
   const [search, setSearch] = useState('')
   const q = useDeferredValue(search.trim())
   const [sort, setSort] = useState<

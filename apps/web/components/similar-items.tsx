@@ -1267,12 +1267,14 @@ function useSimilarAddition({
   item,
   catalogId,
   awaitingSave,
+  listKey,
 }: {
   kind: TidalSimilarKind
   itemId: string
   item: TidalSimilarItem
   catalogId: string | undefined
   awaitingSave: boolean
+  listKey?: readonly string[]
 }) {
   const client = useQueryClient()
   const { apiBaseUrl } = useConfig()
@@ -1284,7 +1286,7 @@ function useSimilarAddition({
     awaitingSave ? undefined : Boolean(item.track?.inLibrary || item.library),
   )
   const add = useMutation({
-    mutationKey: ['add-similar', kind, itemId, item.tidalId],
+    mutationKey: [...(listKey ?? ['add-similar', kind, itemId]), item.tidalId],
     meta: { title },
     retry: false,
     mutationFn: () =>
@@ -1403,18 +1405,24 @@ function SimilarAlbumPlay({
   item,
   place,
   awaitingSave,
+  evidence,
+  listKey,
 }: {
   itemId: string
   item: TidalSimilarItem
   place: 'row' | 'tile'
   awaitingSave: boolean
+  evidence?: ReactNode
+  listKey?: readonly string[]
 }) {
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const { addition, detailId, inLibrary } = useSimilarAddition({
     kind: 'album',
     itemId,
     item,
     catalogId: similarItemId(item),
     awaitingSave,
+    listKey,
   })
   const title = similarItemTitle(item)
   const links: DetailMenuItem[] = inLibrary
@@ -1424,6 +1432,7 @@ function SimilarAlbumPlay({
           ? { label: 'Open on Spotify', href: item.spotify.url, external: true }
           : { label: 'Open on TIDAL', href: item.url, external: true },
       ]
+  if (evidence) links.unshift({ label: 'Why this album', onSelect: setAnchor })
   const more =
     addition || (inLibrary && detailId) ? (
       <ItemMore
@@ -1435,7 +1444,24 @@ function SimilarAlbumPlay({
     ) : (
       <RowMoreMenu title={title} items={links} />
     )
-  return suggestedAlbumPlay(item, title, place, more)
+  return suggestedAlbumPlay(
+    item,
+    title,
+    place,
+    <>
+      {more}
+      {anchor && (
+        <SourcePopover
+          name={title}
+          menuAnchor={anchor}
+          initiallyOpen
+          onClose={() => setAnchor(null)}
+        >
+          {evidence}
+        </SourcePopover>
+      )}
+    </>,
+  )
 }
 
 /**
@@ -1448,6 +1474,8 @@ export function tidalAlbumEntry(
   item: TidalSimilarItem,
   awaitingSave: boolean,
   saved = false,
+  evidence?: ReactNode,
+  listKey?: readonly string[],
 ): SimilarAlbumEntry {
   const title = similarItemTitle(item)
   return {
@@ -1475,8 +1503,10 @@ export function tidalAlbumEntry(
       similarGenres(item).length ? (
         <SimilarGenres item={item} title={title} limit={max} />
       ) : null,
-    play: (place) => (
+    play: (place, whyInMenu) => (
       <SimilarAlbumPlay
+        evidence={whyInMenu ? evidence : undefined}
+        listKey={listKey}
         itemId={itemId}
         item={item}
         place={place}

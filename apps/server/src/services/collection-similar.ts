@@ -1,4 +1,4 @@
-import { sql } from 'drizzle-orm'
+import { sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import type { JsonValue } from '@repo/schemas/common'
 import {
@@ -183,24 +183,28 @@ const CandidateRowsSchema = z.array(
  */
 async function readCandidates(
   database: Reader,
-  id: string,
+  seed: string | SQL,
   credit: string | null,
 ): Promise<CollectionSimilarCandidate[]> {
+  // A playlist contributes the union of its albums' lists. Each shared
+  // list appears once, even if it contains several of the seed albums.
+  const playlist = typeof seed !== 'string'
   const result = await database.execute(sql`
-    with seed as (
-      select l.playlist_id, l.family_id, l.weight, l.member_count
+    with ${playlist ? sql`members as materialized (${seed}),` : sql``}
+    seed as (
+      select ${playlist ? sql`distinct` : sql``} l.playlist_id, l.family_id, l.weight, l.member_count
       from playlist_item pi
       join collection_similarity_list l
         on l.playlist_id = pi.playlist_id and l.excluded is null
         and l.member_count <= ${COLLECTION_SIMILAR_MEMBER_CAP}
-      where pi.media_item_id = ${id}
+      where pi.media_item_id ${playlist ? sql`in (select id from members)` : sql`= ${seed}`}
     ),
     co as materialized (
       select pi.media_item_id as candidate, s.playlist_id, s.family_id,
         s.weight, s.member_count, pi.position
       from seed s
       join playlist_item pi on pi.playlist_id = s.playlist_id
-      where pi.media_item_id <> ${id}
+      where pi.media_item_id ${playlist ? sql`not in (select id from members)` : sql`<> ${seed}`}
     ),
     raw as (
       select candidate, sum(weight) as shared, count(*) as families
@@ -370,8 +374,51 @@ async function readCollectionSimilar(
   )[0]
   if (!stored)
     throw new ServerError({ statusCode: 404, message: 'Album not found' })
+  const { items, missingLists } = await presentRanking(
+    database,
+    stored.items ?? [],
+  )
+  const job: TidalSimilarJob | null = ran
+    ? {
+        jobId: ran.id,
+        status: ran.status,
+        errorMessage: ran.errorMessage,
+        createdAt: ran.createdAt,
+        finishedAt: ran.finishedAt,
+      }
+    : stored.job_id && stored.job_status && stored.job_created_at
+      ? {
+          jobId: stored.job_id,
+          status: stored.job_status,
+          errorMessage: stored.job_error,
+          createdAt: stored.job_created_at,
+          finishedAt: stored.job_finished_at,
+        }
+      : null
+  return CollectionSimilarSchema.parse({
+    itemId: id,
+    lists: stored.lists,
+    computedAt: stored.computed_at,
+    // A list the ranking used that is gone, or no longer weighed, changes
+    // its scores without moving the latest list pass.
+    stale: stored.stale || missingLists,
+    job,
+    items,
+  })
+}
+
+/** Rank against current membership without writing a single-album ranking. */
+export async function similarAlbumsForMembers(members: SQL) {
+  const candidates = await readCandidates(db, members, null)
+  return (await presentRanking(db, rankCollectionSimilar(candidates))).items
+}
+
+async function presentRanking(
+  database: Reader,
+  ranking: CollectionSimilarStoredItem[],
+) {
   // Rows stored before the cap may hold more lists than are shown.
-  const storedItems = (stored.items ?? []).map((item) => ({
+  const storedItems = ranking.map((item) => ({
     ...item,
     listCount: item.listCount ?? item.lists.length,
     lists: item.lists.slice(0, COLLECTION_SIMILAR_SHARED_LIST_LIMIT),
@@ -449,33 +496,7 @@ async function readCollectionSimilar(
       },
     ]
   })
-  const job: TidalSimilarJob | null = ran
-    ? {
-        jobId: ran.id,
-        status: ran.status,
-        errorMessage: ran.errorMessage,
-        createdAt: ran.createdAt,
-        finishedAt: ran.finishedAt,
-      }
-    : stored.job_id && stored.job_status && stored.job_created_at
-      ? {
-          jobId: stored.job_id,
-          status: stored.job_status,
-          errorMessage: stored.job_error,
-          createdAt: stored.job_created_at,
-          finishedAt: stored.job_finished_at,
-        }
-      : null
-  return CollectionSimilarSchema.parse({
-    itemId: id,
-    lists: stored.lists,
-    computedAt: stored.computed_at,
-    // A list the ranking used that is gone, or no longer weighed, changes
-    // its scores without moving the latest list pass.
-    stale: stored.stale || lists.length < listIds.length,
-    job,
-    items,
-  })
+  return { items, missingLists: lists.length < listIds.length }
 }
 
 export async function getCollectionSimilar(input: { id: string }) {

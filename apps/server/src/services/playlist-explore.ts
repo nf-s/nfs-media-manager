@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm'
+import { and, desc, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { getJobActivityStage } from '@repo/schemas/job'
 import {
@@ -39,12 +39,8 @@ import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { createStableId } from '@/lib/media-utils'
 import { lastfmPlugin } from '@/plugins/builtin/lastfm'
-import {
-  libraryPlaylist,
-  libraryPlaylistEntry,
-  libraryTrack,
-  scrapeJob,
-} from '@/schemas/db'
+import { scrapeJob } from '@/schemas/db'
+import { musicPlaylistMembers } from './library-playlist-members'
 import { createTaskJob, type TaskJobContext, type TaskJobResult } from './jobs'
 import { lastfmTrackPath } from './lastfm-similar'
 import { playlistMatchJobs } from './playlist-match-jobs'
@@ -89,6 +85,9 @@ const ExploreOptionsSchema = z.object({
   groupKey: z.string().min(1),
   /** Lists missing when the read was asked for; fixed for its progress. */
   total: z.number().int().nonnegative(),
+  // Older jobs have no saved keys. New reads stay within the chosen lists
+  // even when a smart playlist or album tracklist changes between chunks.
+  keys: z.array(z.string().min(1)).max(PLAYLIST_EXPLORE_TRACK_LIMIT).optional(),
 })
 
 const ImportedRowsSchema = z.array(
@@ -135,55 +134,61 @@ type Entry = {
   isrc: string | null
 }
 
-const notFound = () =>
-  new ServerError({ statusCode: 404, message: 'Playlist not found.' })
+function checkTrackLimit(count: number) {
+  if (count > PLAYLIST_EXPLORE_TRACK_LIMIT)
+    throw new ServerError({
+      statusCode: 422,
+      message: `This playlist has ${count} distinct tracks. Choose a smaller playlist or limit the saved view to explore up to ${PLAYLIST_EXPLORE_TRACK_LIMIT} tracks.`,
+    })
+}
+
+/** Keep the first appearance of each recording, in album and tracklist order.
+ * An album with no stored tracklist can still have individually linked tracks. */
+function albumTracks(members: SQL) {
+  const order = sql`album_position, album_id, track_position, id`
+  return sql`with albums as materialized (${members}), tracks as (
+    select m.id as album_id, m.position as album_position, t.position as track_position,
+      t.track_media_item_id as id
+    from albums m join track t on t.album_media_item_id = m.id
+    union all
+    select m.id, m.position, null::int, lt.media_item_id
+    from albums m join library_track lt on lt.album_media_item_id = m.id
+    where not exists (select 1 from track t where t.album_media_item_id = m.id)
+  ), recordings as (
+    select distinct on (lt.version_group_id, case when lt.version_group_id is null then tracks.id end)
+      tracks.*
+    from tracks join library_track lt on lt.media_item_id = tracks.id
+    order by lt.version_group_id, case when lt.version_group_id is null then tracks.id end, ${order}
+  )
+  select id, row_number() over (order by ${order}) as position from recordings`
+}
+
+async function readEntries(tracks: SQL) {
+  const { rows } = await db.execute(
+    sql`select id, position from (${tracks}) entries order by position`,
+  )
+  return ImportedRowsSchema.parse(rows).map(
+    ({ id: trackId, position }): Entry => ({
+      trackId,
+      position,
+      title: null,
+      artist: null,
+      isrc: null,
+    }),
+  )
+}
 
 async function libraryPlaylistEntries(id: string) {
-  const [playlist] = await db
-    .select({
-      id: libraryPlaylist.id,
-      name: libraryPlaylist.name,
-      library: libraryPlaylist.library,
-      type: libraryPlaylist.type,
-    })
-    .from(libraryPlaylist)
-    .where(and(eq(libraryPlaylist.id, id), isNull(libraryPlaylist.deletedAt)))
-  if (!playlist) throw notFound()
-  if (playlist.type !== 'playlist')
-    throw new ServerError({
-      statusCode: 422,
-      message: 'A smart playlist has no entries.',
-    })
-  if (playlist.library !== 'tracks')
-    throw new ServerError({
-      statusCode: 422,
-      message: 'Only a playlist of tracks has similar tracks.',
-    })
-  const rows = await db
-    .select({
-      trackId: libraryPlaylistEntry.mediaItemId,
-      position: libraryPlaylistEntry.position,
-    })
-    .from(libraryPlaylistEntry)
-    .innerJoin(
-      libraryTrack,
-      eq(libraryTrack.mediaItemId, libraryPlaylistEntry.mediaItemId),
-    )
-    .where(
-      and(
-        eq(libraryPlaylistEntry.playlistId, id),
-        isNull(libraryPlaylistEntry.removedBatchId),
-      ),
-    )
-    .orderBy(asc(libraryPlaylistEntry.position))
+  const playlist = await musicPlaylistMembers(id, true)
+  const tracks =
+    playlist.library === 'albums'
+      ? albumTracks(playlist.members)
+      : sql`select m.id, m.position
+        from (${playlist.members}) m join library_track lt on lt.media_item_id = m.id`
   return {
     id: playlist.id,
     title: playlist.name,
-    entries: rows.flatMap(({ trackId, position }): Entry[] =>
-      trackId
-        ? [{ trackId, position, title: null, artist: null, isrc: null }]
-        : [],
-    ),
+    entries: await readEntries(tracks),
   }
 }
 
@@ -242,21 +247,17 @@ async function playlistEntries(id: string, userId: string | null) {
         ? await publicEntries(summary.id, publicVersion)
         : [],
     }
-  const { rows } = await db.execute(
-    sql`${importedPlaylistBrowseMembers(sql`${summary.id}`, 'tracks')} order by pi.position`,
-  )
+  const tracks = importedPlaylistBrowseMembers(sql`${summary.id}`, 'tracks')
+  const entries = await readEntries(tracks)
+  // Legacy imports can list albums directly. A playlist with track entries
+  // keeps its own positions and never gains the rest of those tracks' albums.
+  const albums = sql`select pi.media_item_id as id, pi.position
+    from playlist_item pi join album a on a.media_item_id = pi.media_item_id
+    where pi.playlist_id = ${summary.id}`
   return {
     id: summary.id,
     title: summary.name,
-    entries: ImportedRowsSchema.parse(rows).map(
-      ({ id: trackId, position }): Entry => ({
-        trackId,
-        position,
-        title: null,
-        artist: null,
-        isrc: null,
-      }),
-    ),
+    entries: entries.length ? entries : await readEntries(albumTracks(albums)),
   }
 }
 
@@ -317,6 +318,7 @@ async function explorePlan(
   const libraryIds = [
     ...new Set(playlist.entries.flatMap(({ trackId }) => trackId ?? [])),
   ]
+  checkTrackLimit(libraryIds.length)
   const [tidalIds, targets, names] = await Promise.all([
     trackTidalIds(db, libraryIds),
     readLastfmTrackTargets(db, libraryIds),
@@ -348,11 +350,7 @@ async function explorePlan(
       lastfm: 'skipped',
     })
   }
-  if (tracks.length > PLAYLIST_EXPLORE_TRACK_LIMIT)
-    throw new ServerError({
-      statusCode: 422,
-      message: `Explore reads playlists of up to ${PLAYLIST_EXPLORE_TRACK_LIMIT} tracks.`,
-    })
+  checkTrackLimit(tracks.length)
   const grouped = <Value>(
     key: (track: PlanTrack) => string | null,
     value: (track: PlanTrack, key: string) => Value,
@@ -465,6 +463,12 @@ async function prepareExplore(
       JSON.stringify([userId, kind, plan.id]),
     ),
     total,
+    ...(kind === 'library-playlist' && {
+      keys:
+        provider === 'tidal'
+          ? plan.missing.tidal
+          : plan.missing.lastfm.map(({ key }) => key),
+    }),
   })
 }
 
@@ -502,11 +506,16 @@ async function runExplore(
     context.requestedByUserId,
   )
   const noun = NOUNS[provider]
-  const missing = plan.missing[provider]
+  const keys = options.keys && new Set(options.keys)
+  const tidal = plan.missing.tidal.filter((key) => !keys || keys.has(key))
+  const lastfm = plan.missing.lastfm.filter(({ key }) => !keys || keys.has(key))
+  const missing = provider === 'tidal' ? tidal : lastfm
   if (!missing.length)
     return {
       outcome: 'complete',
-      message: `Every ${noun} list was already stored.`,
+      message: keys
+        ? `No selected ${noun} lists remain to read for this playlist.`
+        : `Every ${noun} list was already stored.`,
       noProviderRequests: true,
     }
   const total = Math.max(options.total, missing.length)
@@ -514,16 +523,8 @@ async function runExplore(
   const size = PLAYLIST_EXPLORE_CHUNK[provider]
   const result =
     provider === 'tidal'
-      ? await readTidalBranchLists(
-          context,
-          plan.missing.tidal.slice(0, size),
-          progress,
-        )
-      : await readLastfmBranchLists(
-          context,
-          plan.missing.lastfm.slice(0, size),
-          progress,
-        )
+      ? await readTidalBranchLists(context, tidal.slice(0, size), progress)
+      : await readLastfmBranchLists(context, lastfm.slice(0, size), progress)
   if (!result.ok || missing.length <= size)
     return branchListOutcome(context, noun, result, progress)
   return { outcome: 'continue', noProviderRequests: false }

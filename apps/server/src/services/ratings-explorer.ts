@@ -689,9 +689,8 @@ export async function ratingsBrowseMembership(
  * without a score, the histogram ranges and the results limit.
  * With candidate IDs, `shown` contains only matching IDs, without positions.
  */
-export async function readRatingsBrowseShown(
+async function ratingsShown(
   request: RatingsRankingRequest,
-  select: SQL,
   candidateIds?: readonly string[],
 ) {
   const sources = await rankingSources(request)
@@ -709,7 +708,19 @@ export async function readRatingsBrowseShown(
     : cap === undefined
       ? sql`select id ${rows} and ${candidates}`
       : sql`select id from (select id ${rows} ${cut}) capped where ${candidates}`
-  const statement = sql`${ctes}, shown as materialized (${shown}) ${select}`
+  return sql`${ctes}, shown as materialized (${shown})`
+}
+
+export async function ratingsBrowsePositions(request: RatingsRankingRequest) {
+  return sql`${await ratingsShown(request)} select id, position from shown`
+}
+
+export async function readRatingsBrowseShown(
+  request: RatingsRankingRequest,
+  select: SQL,
+  candidateIds?: readonly string[],
+) {
+  const statement = sql`${await ratingsShown(request, candidateIds)} ${select}`
   // As the Ratings page: no JIT for the provider predicates, and room for
   // the ranking windows.
   const result = await db.transaction(

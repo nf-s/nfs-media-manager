@@ -194,6 +194,7 @@ export const playlistTabReset = [
   ...browseStateKeys,
   'explorePage',
   'exploreMode',
+  'similarSource',
 ]
 
 /** Tabs of the playlist drawer; `overview` is the default and is left out of URLs. */

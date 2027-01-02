@@ -14,6 +14,7 @@ export default mergeConfig(
         'integration/mixes-library.integration.ts',
         'integration/musicbrainz-series-directory.integration.ts',
         'integration/film-collections.integration.ts',
+        'integration/playlist-lists.integration.ts',
       ],
       fileParallelism: false,
     },

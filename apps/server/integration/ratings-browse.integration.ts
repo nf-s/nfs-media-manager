@@ -13,6 +13,7 @@ import {
   resolveBrowseSelection,
 } from '@/services/browse-selection'
 import { resolveLibraryPlaylistSelection } from '@/services/library-playlist-selection'
+import { musicPlaylistMembers } from '@/services/library-playlist-members'
 import { listAlbumBrowsePage, listFilmBrowsePage } from '@/services/media'
 
 const name = 'ratings_browse_' + randomUUID().replaceAll('-', '')
@@ -296,6 +297,22 @@ it('preserves Album scores and reference rank while narrowing by listening and h
     listeningSort: JSON.stringify({ kind: 'all' }),
   }
   const defaultPage = await listAlbumBrowsePage(AlbumQuerySchema.parse(view))
+  await database.insert(schema.libraryPlaylist).values({
+    id: 'rated',
+    name: 'Rated',
+    library: 'albums',
+    type: 'smart',
+    view: { ...view, limitResults: '1' },
+  })
+  const { members } = await musicPlaylistMembers('rated', true)
+  const ranked = await database.execute(
+    sql`select id, position::int from (${members}) albums`,
+  )
+  expect(ranked.rows).toEqual([{ id: 'album-b', position: 1 }])
+  const listed = await musicPlaylistMembers('rated')
+  expect((await database.execute(listed.members)).rows).toEqual([
+    { id: 'album-b' },
+  ])
   expect(defaultPage.items[0]?.ratings?.album).toEqual({
     trackCount: 0,
     spotifyUrl: null,

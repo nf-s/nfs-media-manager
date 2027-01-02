@@ -1,5 +1,15 @@
 import { createRoute } from '@hono/zod-openapi'
 import {
+  PlaylistAlbumsQuerySchema,
+  PlaylistAlbumsSchema,
+} from '@repo/schemas/playlist-albums'
+import {
+  PlaylistListsQuerySchema,
+  PlaylistListsPageSchema,
+} from '@repo/schemas/playlist-lists'
+import { getPlaylistAlbums } from '@/services/playlist-albums'
+import { getPlaylistLists } from '@/services/playlist-lists'
+import {
   PlaylistExploreParamsSchema,
   PlaylistExploreQuerySchema,
   PlaylistExploreReadQuerySchema,
@@ -38,6 +48,78 @@ import {
 } from '@/services/playlist-explore-match'
 
 const app = createOpenAPIApp()
+
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/{kind}/{id}/albums',
+    middleware: [authMiddleware()],
+    request: {
+      params: PlaylistExploreParamsSchema,
+      query: PlaylistAlbumsQuerySchema,
+    },
+    responses: {
+      200: {
+        description:
+          'Similar albums from shared collections or saved TIDAL lists',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(PlaylistAlbumsSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      404: jsonErrorResponse('Playlist not found'),
+      422: jsonErrorResponse('Unsupported playlist'),
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await getPlaylistAlbums(
+        c.req.valid('param'),
+        c.req.valid('query').source,
+        requireOwnerUser(c).id,
+      ),
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/{kind}/{id}/lists',
+    middleware: [authMiddleware()],
+    request: {
+      params: PlaylistExploreParamsSchema,
+      query: PlaylistListsQuerySchema,
+    },
+    responses: {
+      200: {
+        description:
+          'Collections ranked by shared albums, or the albums shared with one collection',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(PlaylistListsPageSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      404: jsonErrorResponse('Playlist not found'),
+      422: jsonErrorResponse('Unsupported playlist'),
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await getPlaylistLists(
+        c.req.valid('param'),
+        c.req.valid('query'),
+        requireOwnerUser(c).id,
+      ),
+      200,
+    ),
+)
 
 app.openapi(
   createRoute({

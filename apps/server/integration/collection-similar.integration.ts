@@ -13,6 +13,8 @@ import {
   collectionListWeight,
 } from '@repo/schemas/collection-similar'
 import { ManualMediaAddResultSchema } from '@repo/schemas/manual-add'
+import { PlaylistAlbumsSchema } from '@repo/schemas/playlist-albums'
+import { PlaylistListsPageSchema } from '@repo/schemas/playlist-lists'
 import { env } from '@/env'
 import * as schema from '@/schemas/db'
 import { createTaskJob } from '@/services/jobs'
@@ -318,6 +320,114 @@ describe('similar albums from shared lists', () => {
       deleted: 0,
     })
     expect(await latestRunAt()).toBe(before)
+  })
+
+  it('combines collections across a playlist, excluding every member and counting each family once', async () => {
+    await fixture.insert(schema.libraryPlaylist).values([
+      { id: 'saved', library: 'albums', type: 'playlist', name: 'Saved' },
+      {
+        id: 'smart',
+        library: 'albums',
+        type: 'smart',
+        name: 'Smart',
+        view: {
+          q: 'Fixture',
+          sortBy: 'title',
+          direction: 'asc',
+          limitResults: '1',
+        },
+      },
+    ])
+    await fixture.insert(schema.libraryPlaylistEntry).values(
+      ['album-seed', 'album-a', 'album-seed', 'comp-1'].map(
+        (mediaItemId, position) => ({
+          id: 'saved-' + position,
+          mediaItemId,
+          playlistId: 'saved',
+          position,
+          batchId: 'batch',
+        }),
+      ),
+    )
+    const jobs = await jobCount()
+    const read = async (path: string) => {
+      const response = await app.request(
+        '/api/v1/playlist-explore/library-playlist/' + path,
+      )
+      expect(response.status).toBe(200)
+      return z
+        .object({ data: PlaylistAlbumsSchema })
+        .parse(await response.json()).data
+    }
+    const result = await read('saved/albums')
+    if (result.source !== 'lists') throw new Error('Expected lists')
+    const ids = result.items.map((item) => item.id)
+    expect(ids).toContain('comp-2')
+    for (const id of ['album-seed', 'album-a', 'album-hidden', 'comp-1'])
+      expect(ids).not.toContain(id)
+    const d = result.items.find((item) => item.id === 'album-d')
+    expect(d?.shared).toBeCloseTo(family + mixed, 12)
+    expect(d?.listCount).toBe(2)
+    const b = result.items.find((item) => item.id === 'album-b')
+    expect(b?.shared).toBeCloseTo(family, 12)
+    expect(b?.lists.filter((list) => list.counted)).toHaveLength(1)
+    const lists = await app.request(
+      '/api/v1/playlist-explore/library-playlist/saved/lists',
+    )
+    expect(
+      z.object({ data: PlaylistListsPageSchema }).parse(await lists.json()).data
+        .items[0],
+    ).toMatchObject({ id: 'list-mixed', shared: 3 })
+    const smart = await read('smart/albums')
+    if (smart.source !== 'lists') throw new Error('Expected smart lists')
+    expect(smart.items.map((item) => item.id)).toContain('album-seed')
+    expect(smart.items.map((item) => item.id)).not.toContain('album-a')
+    const suggestion = (tidalId: string) => ({
+      title: 'Suggestion ' + tidalId,
+      tidalId,
+      artists: ['Synthetic'],
+      code: null,
+      releaseDate: null,
+      durationSec: null,
+      version: null,
+      url: 'https://tidal.com/browse/album/' + tidalId,
+    })
+    await fixture.insert(schema.tidalSimilar).values([
+      {
+        mediaItemId: 'album-seed',
+        kind: 'album',
+        readAt: new Date(),
+        items: [suggestion('1'), suggestion('2'), suggestion('2')],
+      },
+      {
+        mediaItemId: 'album-a',
+        kind: 'album',
+        readAt: new Date(),
+        items: [
+          suggestion('2'),
+          { ...suggestion('3'), catalogMediaItemId: 'comp-1' },
+        ],
+      },
+      { mediaItemId: 'comp-1', kind: 'album', readAt: new Date(), items: [] },
+    ])
+    const tidal = await read('saved/albums?source=tidal')
+    expect(tidal).toMatchObject({
+      source: 'tidal',
+      read: 3,
+      albums: 3,
+      items: [
+        {
+          item: { tidalId: '2' },
+          links: 2,
+          evidence: [
+            { id: 'album-a', position: 1 },
+            { id: 'album-seed', position: 2 },
+          ],
+        },
+        { item: { tidalId: '1' }, links: 1 },
+      ],
+    })
+    expect(await jobCount()).toBe(jobs)
   })
 
   it('ranks and stores the album’s similar albums with their shared lists and calculation', async () => {

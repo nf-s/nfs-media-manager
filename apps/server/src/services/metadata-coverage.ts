@@ -258,7 +258,7 @@ async function albumCoverage(
 
 // The albums the playlist's album count uses: album entries and the library
 // albums of its track entries.
-function playlistAlbums({
+export function playlistAlbums({
   summary,
   publicEntries,
 }: Awaited<ReturnType<typeof getPlaylistMembership>>) {

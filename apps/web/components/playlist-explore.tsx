@@ -17,6 +17,9 @@ import {
 } from '@repo/schemas/tidal'
 import { Segmented } from '@repo/ui/components/ds/segmented'
 import { PlaylistOverlaps } from './playlist-overlaps'
+import { PlaylistLists } from './playlist-lists'
+import { PlaylistAlbums } from './playlist-albums'
+import { playlistTabReset } from '@/utils/playlist-links'
 import { Notice, Skeleton, State } from '@repo/ui/components/ds/feedback'
 import { FilterLine } from '@repo/ui/components/ds/toolbar'
 import { Button } from '@repo/ui/components/ui/button'
@@ -60,6 +63,7 @@ export type PlaylistExploreProps = {
   }
   name: string
   firstPlaylist?: PlaylistDestination
+  albums?: boolean
   tracksOnly?: boolean
 }
 
@@ -355,10 +359,20 @@ function usePlaylistMatchAction({
 /** Opening Explore only reads saved results. Reads, quotes and matches need separate clicks. */
 export default function PlaylistExploreView(props: PlaylistExploreProps) {
   const detail = useDetailView()
+  const options = [
+    ...(props.albums
+      ? [
+          { value: 'albums', label: 'Albums' },
+          { value: 'lists', label: 'Lists' },
+        ]
+      : []),
+    { value: 'tracks', label: 'Tracks' },
+    ...(!props.tracksOnly ? [{ value: 'playlists', label: 'Playlists' }] : []),
+  ]
+  const preferred = props.albums ? 'albums' : 'tracks'
   const mode =
-    !props.tracksOnly && detail.params.get('exploreMode') === 'playlists'
-      ? 'playlists'
-      : 'tracks'
+    options.find((option) => option.value === detail.params.get('exploreMode'))
+      ?.value ?? preferred
   const { target } = props
   const kind =
     target.kind === 'library-playlist' ? 'library-playlist' : 'playlist'
@@ -369,22 +383,27 @@ export default function PlaylistExploreView(props: PlaylistExploreProps) {
         <FilterLine>
           <Segmented
             label="Explore mode"
+            wrap
             value={mode}
-            options={[
-              { value: 'tracks', label: 'Tracks' },
-              { value: 'playlists', label: 'Playlists' },
-            ]}
+            options={options}
             onChange={(next) => {
+              if (next === mode) return
               const params = new URLSearchParams(detail.params)
-              if (next === 'tracks') params.delete('exploreMode')
-              else params.set('exploreMode', next)
+              for (const key of playlistTabReset) params.delete(key)
+              if (next !== preferred) params.set('exploreMode', next)
               detail.replace(params)
             }}
           />
         </FilterLine>
       )}
-      {mode === 'playlists' ? (
-        <PlaylistOverlaps path={path} id={target.id} />
+      {mode === 'albums' ? (
+        <FirstPlaylistContext.Provider value={props.firstPlaylist}>
+          <PlaylistAlbums path={path} kind={kind} id={target.id} />
+        </FirstPlaylistContext.Provider>
+      ) : mode === 'lists' ? (
+        <PlaylistLists path={path} kind={kind} id={target.id} />
+      ) : mode === 'playlists' ? (
+        <PlaylistOverlaps path={path} kind={kind} id={target.id} />
       ) : (
         <ExploreTracks key={path} {...props} path={path} kind={kind} />
       )}
@@ -436,7 +455,7 @@ function ExploreTracks({
   } | null>(null)
   const page = playlistExplorePage(detail.params)
   // Job completion invalidates playlist reads, including inactive ranked pages.
-  const key = ['playlist', target.id, 'explore', kind]
+  const key = ['playlist', target.id, 'explore', kind, 'tracks']
   const query = useQuery({
     ...detailNetwork,
     queryKey: [...key, page],
